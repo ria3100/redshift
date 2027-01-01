@@ -25,7 +25,7 @@ use redshift_core::log::{self, Who};
 use redshift_core::writing;
 use redshift_protocol::arguments::KEPT_ARGUMENT;
 use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
-use redshift_protocol::link::{Heard, Link, Outlet};
+use redshift_protocol::link::{Heard, Link, Outlet, Watch};
 use redshift_protocol::marks::update::Waits;
 use redshift_protocol::marks::{self, rest, update};
 use redshift_protocol::message::{FromScreen, Report, Speaks, ToScreen};
@@ -45,6 +45,13 @@ const PARTING: Duration = Duration::from_secs(2);
 const LAST_WRITE: Duration = Duration::from_secs(1);
 /// Seconds that the screen of a connection that broke off waits for its app.
 const RETURN: f64 = 120.0;
+/// The end of an app on another machine may never be heard of.
+const FAR: Watch<ToScreen> = Watch {
+    step: Duration::from_secs(5),
+    asks: 3,
+    ends: 9,
+    question: || ToScreen::Ping,
+};
 /// Seconds between looks at whether a command can be told what came of sharing.
 const SHARING_POLL: f64 = 0.25;
 
@@ -268,11 +275,17 @@ fn leave_lock(has_ended: bool, end_writes: impl FnOnce() -> bool) {
     }
 }
 
+/// On this Mac the system tells when the other end is gone, and a command may wait for long.
+fn watch(role: Role) -> Option<Watch<ToScreen>> {
+    (role == Role::Far).then_some(FAR)
+}
+
 fn let_in(stream: &UnixStream, token: Token, role: Role) {
     let id = NEXT.replace(NEXT.get() + 1);
     // The other end can be handed to another process, or that can run another program.
     let trusts = move |stream: &UnixStream| Token::of(stream) == Some(token);
-    let link = Link::new(stream, (TO_SCREEN, FROM_SCREEN), trusts, move |what| {
+    let limits = (TO_SCREEN, FROM_SCREEN);
+    let link = Link::new(stream, limits, watch(role), trusts, move |what| {
         soon(move || {
             // Else it would end the program, as this runs in a block of the system's.
             if catch_unwind(AssertUnwindSafe(|| hear(id, what))).is_err() {
@@ -605,6 +618,8 @@ fn take(at: ScreenId, message: FromScreen) {
         FromScreen::Hello { .. }
         | FromScreen::Return { .. }
         | FromScreen::Ping
+        // It came, which is all that counts.
+        | FromScreen::Pong
         | FromScreen::Leave
         | FromScreen::Bye
         // Only commands ask for these.
@@ -667,6 +682,8 @@ fn carry_out(at: ScreenId, what: ToScreen) {
 
 #[cfg(test)]
 mod tests {
+    use redshift_protocol::link::Sent;
+
     use super::*;
 
     #[test]
@@ -686,5 +703,14 @@ mod tests {
         assert!(!was_free.get() && is_free(), "only once nobody writes");
         assert!(LOCK.with_borrow(Option::is_some), "it is still open here");
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn only_an_app_on_another_machine_is_looked_after_and_it_has_time_to_answer() {
+        assert!(watch(Role::Window).is_none());
+        assert!(watch(Role::Command).is_none());
+        let far = watch(Role::Far).unwrap();
+        assert!((far.question)().answer().is_some());
+        assert!(far.asks < far.ends);
     }
 }

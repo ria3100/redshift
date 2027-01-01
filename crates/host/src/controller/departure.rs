@@ -578,6 +578,7 @@ mod tests {
         for own in [
             FromScreen::Ack { number: 1 },
             FromScreen::Ping,
+            FromScreen::Pong,
             FromScreen::CameForward,
         ] {
             assert!(!own.is_by_user(), "{own:?}");

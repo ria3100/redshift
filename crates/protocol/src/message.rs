@@ -599,6 +599,8 @@ redshift_shape::contract! {
             },
             /// Whether the host still does its work. Answered with [`ToScreen::Pong`].
             Ping,
+            /// Answers [`ToScreen::Ping`].
+            Pong,
             /// Something from the host could not be read. The screen watches its shells anew.
             Lost,
             /// About the shell with this ID.
@@ -644,7 +646,11 @@ redshift_shape::contract! {
             },
             /// The user opened the app once more.
             ComeForward,
+            /// Answers [`FromScreen::Ping`].
             Pong,
+            /// Whether the other machine can still be reached. Its link answers, so this says nothing of
+            /// the app there.
+            Ping,
             /// The [`Revision`] with this ID is saved. If it came with something that was sent, so is that.
             Kept {
                 revision: String,
@@ -985,9 +991,11 @@ impl Work {
 }
 
 impl Sent for FromScreen {
+    type Answer = ToScreen;
+
     fn way(&self) -> Way {
         match self {
-            Self::Ping => Way::First,
+            Self::Ping | Self::Pong => Way::First,
             Self::Shell { .. } => Way::Beside,
             // The host lets go of the connection then.
             Self::Leave | Self::Bye => Way::Last,
@@ -1001,9 +1009,15 @@ impl Sent for FromScreen {
 }
 
 impl<S> Sent for ToScreen<S> {
+    type Answer = FromScreen;
+
+    fn answer(&self) -> Option<FromScreen> {
+        matches!(self, Self::Ping).then_some(FromScreen::Pong)
+    }
+
     fn way(&self) -> Way {
         match self {
-            Self::Pong => Way::First,
+            Self::Ping | Self::Pong => Way::First,
             Self::Shell { .. } => Way::Beside,
             _ => Way::InOrder,
         }
@@ -1075,10 +1089,20 @@ mod tests {
             (write, Way::InOrder),
             (FromScreen::Hold, Way::InOrder),
             (FromScreen::Ping, Way::First),
+            (FromScreen::Pong, Way::First),
             (shell, Way::Beside),
         ] {
             assert_eq!(message.way(), way, "{message:?}");
         }
+    }
+
+    /// Another machine is asked by the host, and the main thread of the host by the app.
+    #[test]
+    fn only_the_question_of_the_host_is_answered_by_the_link() {
+        assert_eq!(ToScreen::<()>::Ping.answer(), Some(FromScreen::Pong));
+        assert_eq!(ToScreen::<()>::Ping.way(), Way::First);
+        assert_eq!(ToScreen::<()>::Pong.answer(), None);
+        assert_eq!(FromScreen::Ping.answer(), None);
     }
 
     /// Apps and hosts of any version have to understand these.

@@ -702,6 +702,7 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         | ToScreen::Menus { .. }
         | ToScreen::Taken { .. }
         | ToScreen::Pong
+        | ToScreen::Ping
         | ToScreen::Kept { .. }
         | ToScreen::Draft { .. }
         | ToScreen::Ask { .. }

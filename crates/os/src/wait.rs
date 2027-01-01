@@ -13,11 +13,59 @@ use std::time::Duration;
 
 /// Waits with `poll` for something to read. A `recv` that waits by itself is sometimes not woken
 /// when the other side shuts the connection down right after it sent something (macOS 26.7).
-pub struct Reading<S>(pub S);
+pub struct Reading<S> {
+    from: S,
+    silence: Option<Silence>,
+}
+
+/// What is told of a time in which nothing comes.
+struct Silence {
+    step: Duration,
+    /// Gets how many steps it is by now. The reading ends once it returns `false`.
+    goes_on: Box<dyn FnMut(u32) -> bool + Send>,
+}
+
+impl<S: Borrow<UnixStream>> Reading<S> {
+    pub fn new(from: S) -> Self {
+        Self {
+            from,
+            silence: None,
+        }
+    }
+
+    /// Calls `goes_on` after each `step` in which nothing came, with how many there were since
+    /// something did. Once it returns `false`, the reading ends with [`ErrorKind::TimedOut`]. Steps
+    /// are counted, so a sleep of the Mac is one at most.
+    pub fn watched(
+        from: S,
+        step: Duration,
+        goes_on: impl FnMut(u32) -> bool + Send + 'static,
+    ) -> Self {
+        let goes_on = Box::new(goes_on);
+        Self {
+            from,
+            silence: Some(Silence { step, goes_on }),
+        }
+    }
+
+    pub fn stream(&self) -> &UnixStream {
+        self.from.borrow()
+    }
+}
 
 impl<S: Borrow<UnixStream>> Read for Reading<S> {
     fn read(&mut self, into: &mut [u8]) -> Result<usize> {
-        let mut stream = self.0.borrow();
+        let mut stream = self.from.borrow();
+        if let Some(silence) = &mut self.silence {
+            let mut steps = 0;
+            while !has_input(stream, Some(silence.step))? {
+                steps += 1;
+                if !(silence.goes_on)(steps) {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+            }
+            return stream.read(into);
+        }
         if has_input(stream, stream.read_timeout()?)? {
             stream.read(into)
         } else {
@@ -235,7 +283,7 @@ mod tests {
         other
             .set_read_timeout(Some(Duration::from_millis(20)))
             .unwrap();
-        let mut reading = Reading(other);
+        let mut reading = Reading::new(other);
         let mut into = [0; 4];
         let error = reading.read(&mut into).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::WouldBlock);
@@ -243,8 +291,33 @@ mod tests {
         assert_eq!(reading.read(&mut into).unwrap(), 2);
         // A program that another test starts has it too for a moment.
         let long = Some(Duration::from_secs(20));
-        reading.0.set_read_timeout(long).unwrap();
+        reading.stream().set_read_timeout(long).unwrap();
         drop(one);
         assert_eq!(reading.read(&mut into).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_silence_in_the_middle_loses_nothing_and_is_counted_anew_after_it() {
+        let (mut one, other) = UnixStream::pair().unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let step = Duration::from_millis(10);
+        let mut reading = Reading::watched(other, step, move |steps| {
+            tell.send(steps).unwrap();
+            steps < 3
+        });
+        one.write_all(b"ab").unwrap();
+        let writes = std::thread::spawn(move || {
+            assert_eq!(told.recv().unwrap(), 1);
+            one.write_all(b"cd").unwrap();
+            (one, told)
+        });
+        let mut into = [0; 4];
+        reading.read_exact(&mut into).unwrap();
+        assert_eq!(&into, b"abcd");
+        let (_one, told) = writes.join().unwrap();
+        while told.try_recv().is_ok() {}
+        let error = reading.read(&mut into).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), [1, 2, 3]);
     }
 }

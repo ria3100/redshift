@@ -131,9 +131,16 @@ mod tests {
         Receiver<Heard<ToScreen<()>>>,
     ) {
         let (host, screen) = UnixStream::pair().unwrap();
-        let own = Link::new(&host, LIMITS, |_| true, |_: Heard<FromScreen>| {}).unwrap();
+        let own = Link::new(&host, LIMITS, None, |_| true, |_: Heard<FromScreen>| {}).unwrap();
         let (to, heard) = channel();
-        let theirs = Link::new(&screen, LIMITS, |_| true, move |what| drop(to.send(what))).unwrap();
+        let theirs = Link::new(
+            &screen,
+            LIMITS,
+            None,
+            |_| true,
+            move |what| drop(to.send(what)),
+        )
+        .unwrap();
         // A screen hears of shells once it is welcome.
         own.send(ToScreen::Welcome {
             speaks: Speaks::own(),

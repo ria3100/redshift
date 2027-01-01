@@ -162,9 +162,15 @@ impl Wire {
         let trusts = reached.trusts();
         let Reached { stream, host, .. } = reached;
         let post = self.post;
-        let link = Link::new(&stream, (FROM_SCREEN, TO_SCREEN), trusts, move |what| {
-            soon(move || post(Post::Heard { number, what }));
-        })?;
+        let link = Link::new(
+            &stream,
+            (FROM_SCREEN, TO_SCREEN),
+            None,
+            trusts,
+            move |what| {
+                soon(move || post(Post::Heard { number, what }));
+            },
+        )?;
         self.link = Some(link);
         self.host = Some(host.clone());
         Ok(host)

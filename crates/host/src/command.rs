@@ -139,7 +139,9 @@ fn find() -> Found {
     let Reached { stream, host, .. } = reached;
     let (hear, heard) = channel();
     let limits = (FROM_SCREEN, TO_SCREEN);
-    let Ok(link) = Link::new(&stream, limits, trusts, move |what| drop(hear.send(what))) else {
+    let Ok(link) = Link::new(&stream, limits, None, trusts, move |what| {
+        drop(hear.send(what));
+    }) else {
         return Found::Silent;
     };
     let mut asked = Asked {

@@ -166,7 +166,7 @@ fn carry(reached: &Reached) -> Result<()> {
     std::thread::Builder::new()
         .name("connect-out".into())
         .spawn(move || {
-            copy(Reading(&from), std::io::stdout(), || trusts(&from));
+            copy(Reading::new(&from), std::io::stdout(), || trusts(&from));
             let _ = ends.send(());
         })?;
     std::thread::Builder::new()

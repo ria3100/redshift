@@ -1268,6 +1268,7 @@
           "panel": "SidePanel?"
         },
         "ping": {},
+        "pong": {},
         "return": {
           "ticket": "text"
         },
@@ -2727,6 +2728,7 @@
           "url": "text"
         },
         "parted": {},
+        "ping": {},
         "pong": {},
         "refused": {
           "number": "u32",

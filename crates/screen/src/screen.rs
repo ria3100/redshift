@@ -204,7 +204,7 @@ impl Screen {
             ToScreen::Parted => return Some(leaving::Event::Parted),
             // Only a command gets a report. After the last the connection ends, and the host soon
             // after.
-            ToScreen::Pong | ToScreen::Report { .. } | ToScreen::Ended => {}
+            ToScreen::Pong | ToScreen::Ping | ToScreen::Report { .. } | ToScreen::Ended => {}
             message => does.push(Effect::Pass(Box::new(message))),
         }
         None

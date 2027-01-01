@@ -6,7 +6,7 @@
 //! slow other side keeps nobody waiting.
 
 use std::collections::VecDeque;
-use std::io::{BufReader, Result, Write};
+use std::io::{BufReader, ErrorKind, Result, Write};
 use std::net::Shutdown;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Weak};
@@ -22,6 +22,9 @@ use crate::envelope::{Lane, Opened, Reader, Sealed};
 
 /// How something is sent.
 pub trait Sent {
+    /// What the other side sends.
+    type Answer;
+
     /// What it goes with.
     fn way(&self) -> Way {
         Way::InOrder
@@ -31,6 +34,24 @@ pub trait Sent {
     fn opens(&self) -> bool {
         false
     }
+
+    /// What the link of the other side answers by itself, even if nobody there has time. It is not
+    /// heard there then.
+    fn answer(&self) -> Option<Self::Answer> {
+        None
+    }
+}
+
+/// Finds out that the other side is gone where nobody tells of that, as over a network. Anything that
+/// comes shows that it is there.
+pub struct Watch<S> {
+    /// Between looks at whether something came.
+    pub step: Duration,
+    /// After so many without anything, `question` is sent, and after so many the connection ends.
+    pub asks: u32,
+    pub ends: u32,
+    /// To be answered by the other side's link.
+    pub question: fn() -> S,
 }
 
 /// What is sent the same way stays in order.
@@ -206,20 +227,23 @@ impl<S: Serialize + Sent> Waiting<S> {
     }
 }
 
-impl<S: Serialize + Sent + 'static> Link<S> {
+impl<S: Serialize + Sent + Send + 'static> Link<S> {
     /// `sent` and `read` are the most bytes of an envelope in each direction. The connection ends if
-    /// `trusts` is false after something came. It and `hear` run on the link's threads.
+    /// `trusts` is false after something came, or by `watch`. It and `hear` run on the link's threads.
     ///
     /// # Errors
     ///
     /// There is no room for another thread or file.
-    pub fn new<R: Readable + Sent>(
+    pub fn new<R: Readable + Sent<Answer = S>>(
         stream: &UnixStream,
         (sent, read): (usize, usize),
+        watch: Option<Watch<S>>,
         trusts: impl Fn(&UnixStream) -> bool + Send + 'static,
         hear: impl Fn(Heard<R>) + Send + Sync + 'static,
     ) -> Result<Self> {
         let (link, waiting) = channel();
+        let link = Arc::new(link);
+        let outlet = Outlet(Arc::downgrade(&link));
         let hear = Arc::new(hear);
         let (mut to, from) = (stream.try_clone()?, stream.try_clone()?);
         let tell = hear.clone();
@@ -236,15 +260,41 @@ impl<S: Serialize + Sent + 'static> Link<S> {
             let _ = to.shutdown(Shutdown::Both);
         })?;
         Builder::new().name("link-in".into()).spawn(move || {
-            let mut from = BufReader::new(Reading(from));
+            let mut from = BufReader::new(match watch {
+                Some(watch) => {
+                    let asks = Outlet(outlet.0.clone());
+                    Reading::watched(from, watch.step, move |steps| {
+                        if steps == watch.asks {
+                            asks.send((watch.question)());
+                        }
+                        steps < watch.ends
+                    })
+                }
+                None => Reading::new(from),
+            });
             let mut reader = Reader::new(read);
-            while let Ok(opened) = reader.next(&mut from, R::read)
-                && trusts(&from.get_ref().0)
-            {
+            loop {
+                let opened = match reader.next(&mut from, R::read) {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        if error.kind() == ErrorKind::TimedOut {
+                            // The sending may wait for the other side, too.
+                            let _ = from.get_ref().stream().shutdown(Shutdown::Both);
+                        }
+                        break;
+                    }
+                };
+                if !trusts(from.get_ref().stream()) {
+                    break;
+                }
                 hear(match opened {
                     Opened::Whole(message) => {
                         if message.opens() {
                             reader.take_large();
+                        }
+                        if let Some(answer) = message.answer() {
+                            outlet.send(answer);
+                            continue;
                         }
                         Heard::Message(message)
                     }
@@ -257,7 +307,7 @@ impl<S: Serialize + Sent + 'static> Link<S> {
             hear(Heard::Closed);
         })?;
         Ok(Self {
-            waiting: Arc::new(link),
+            waiting: link,
             sends,
         })
     }
@@ -267,10 +317,7 @@ impl<S: Serialize + Sent + 'static> Link<S> {
         Outlet(Arc::downgrade(&self.waiting))
     }
 
-    pub fn send(&self, message: S)
-    where
-        S: Send,
-    {
+    pub fn send(&self, message: S) {
         let way = message.way();
         // If the connection ended, that is heard.
         let _ = self.waiting.send((way, Box::new(move || message)));
@@ -330,6 +377,12 @@ mod tests {
     }
 
     impl Sent for Said {
+        type Answer = Self;
+
+        fn answer(&self) -> Option<Self> {
+            (self.0 == "!are you there").then(|| "!yes".into())
+        }
+
         fn way(&self) -> Way {
             match self.0.as_bytes().first() {
                 Some(b'!') => Way::First,
@@ -396,8 +449,17 @@ mod tests {
     }
 
     fn link(stream: &UnixStream, limits: (usize, usize)) -> (Link<Said>, Receiver<Heard<Said>>) {
+        watched(stream, limits, None)
+    }
+
+    fn watched(
+        stream: &UnixStream,
+        limits: (usize, usize),
+        watch: Option<Watch<Said>>,
+    ) -> (Link<Said>, Receiver<Heard<Said>>) {
         let (hear, heard) = channel();
-        let link = Link::new(stream, limits, |_| true, move |what| drop(hear.send(what))).unwrap();
+        let hear = move |what| drop(hear.send(what));
+        let link = Link::new(stream, limits, watch, |_| true, hear).unwrap();
         (link, heard)
     }
 
@@ -489,6 +551,70 @@ mod tests {
             let expected = Heard::Message(text.into());
             assert_eq!(heard.recv_timeout(PATIENCE), Ok(expected));
         }
+        assert_eq!(heard.recv_timeout(PATIENCE), Ok(Heard::Closed));
+    }
+
+    const WATCH: Watch<Said> = Watch {
+        step: Duration::from_millis(20),
+        asks: 2,
+        ends: 50,
+        question: || "!are you there".into(),
+    };
+
+    #[test]
+    fn who_is_there_answers_by_itself_and_the_connection_stays() {
+        let (one, other) = UnixStream::pair().unwrap();
+        let (here, own) = watched(&one, LIMITS, Some(WATCH));
+        let (_there, heard) = link(&other, LIMITS);
+        for _ in 0..3 {
+            let yes = Heard::Message("!yes".into());
+            assert_eq!(own.recv_timeout(PATIENCE), Ok(yes));
+        }
+        here.send("last".into());
+        let last = Heard::Message("last".into());
+        assert_eq!(
+            heard.recv_timeout(PATIENCE),
+            Ok(last),
+            "nobody has to answer"
+        );
+    }
+
+    #[test]
+    fn a_connection_ends_if_nothing_comes_even_if_the_other_side_takes_nothing() {
+        let (one, other) = UnixStream::pair().unwrap();
+        let watch = Watch { ends: 4, ..WATCH };
+        let (here, own) = watched(&one, LIMITS, Some(watch));
+        // More than the socket holds.
+        here.send("open".into());
+        here.send(large("0", 30));
+        assert_eq!(own.recv_timeout(PATIENCE), Ok(Heard::Closed));
+        let start = Instant::now();
+        here.finish(PATIENCE);
+        assert!(start.elapsed() < PATIENCE, "it still sends");
+        drop(other);
+    }
+
+    #[test]
+    fn who_is_watched_is_asked_once_in_a_silence() {
+        let (one, other) = UnixStream::pair().unwrap();
+        let watch = Watch { ends: 8, ..WATCH };
+        let (_here, own) = watched(&one, LIMITS, Some(watch));
+        assert_eq!(own.recv_timeout(PATIENCE), Ok(Heard::Closed));
+        let mut from = BufReader::new(&other);
+        let mut reader = Reader::new(1 << 20);
+        let Ok(Opened::Whole(question)) = reader.next(&mut from, Said::read) else {
+            panic!("it does not ask");
+        };
+        assert_eq!(question, "!are you there".into());
+        assert!(reader.next(&mut from, Said::read).is_err());
+    }
+
+    #[test]
+    fn a_link_that_watches_ends_when_it_is_dropped() {
+        let (one, other) = UnixStream::pair().unwrap();
+        let (here, _own) = watched(&one, LIMITS, Some(WATCH));
+        let (_there, heard) = link(&other, LIMITS);
+        drop(here);
         assert_eq!(heard.recv_timeout(PATIENCE), Ok(Heard::Closed));
     }
 

@@ -138,7 +138,7 @@ fn carry_in(stream: UnixStream, report: &(impl Fn(Report) + Clone + Send + 'stat
     };
     let send = report.clone();
     on_main(move || send(Report::Relay(out)));
-    for line in BufReader::new(Reading(stream))
+    for line in BufReader::new(Reading::new(stream))
         .lines()
         .map_while(Result::ok)
     {
@@ -175,7 +175,7 @@ pub fn carry(socket: &Path, protocol: Option<&OsStr>) {
     let (ends, ended) = std::sync::mpsc::channel();
     let other = ends.clone();
     std::thread::spawn(move || {
-        copy_lines(BufReader::new(Reading(from_app)), std::io::stdout());
+        copy_lines(BufReader::new(Reading::new(from_app)), std::io::stdout());
         let _ = ends.send(());
     });
     std::thread::spawn(move || {

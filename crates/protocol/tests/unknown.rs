@@ -12,6 +12,7 @@ use redshift_os::local::UnixStream;
 use redshift_protocol::contract::Action;
 use redshift_protocol::link::{Heard, Link, Readable, Sent};
 use redshift_protocol::message::{FromScreen, Part, Question, Shown, ToScreen};
+use serde::Serialize;
 
 const PATIENCE: Duration = Duration::from_secs(10);
 const MAIN: u8 = 0;
@@ -19,11 +20,20 @@ const SHELL: u8 = 1;
 
 /// What is heard of envelopes in these lanes.
 #[expect(clippy::unwrap_used, reason = "only tests send them")]
-fn heard<R: Readable + Sent + Send + 'static>(all: &[(u8, &str)]) -> Vec<Heard<R>> {
+fn heard<R>(all: &[(u8, &str)]) -> Vec<Heard<R>>
+where
+    R: Readable + Sent<Answer: Serialize + Sent + Send> + Send + 'static,
+{
     let (one, other) = UnixStream::pair().unwrap();
     let (tell, told): (_, Receiver<Heard<R>>) = channel();
     let limits = (1 << 20, 1 << 20);
-    let link = Link::<FromScreen>::new(&one, limits, |_| true, move |what| drop(tell.send(what)));
+    let link = Link::<R::Answer>::new(
+        &one,
+        limits,
+        None,
+        |_| true,
+        move |what| drop(tell.send(what)),
+    );
     let _link = link.unwrap();
     for (lane, json) in all {
         let length = u16::try_from(json.len()).unwrap().to_be_bytes();
