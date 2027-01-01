@@ -26,7 +26,7 @@ struct RenewedRow: View {
     let toggle: () -> Void
 
     var body: some View {
-        RequestRow(title: L10n.lostRenewed(turns: Int(turns)), symbol: "bubble.left.and.bubble.right", text: text, isOpen: isOpen, stop: stop, toggle: toggle)
+        RequestRow(title: L10n.lostRenewed(turns: Int(turns)), symbol: "bubble.left.and.bubble.right", help: L10n.watchRowShow, text: text, isOpen: isOpen, stop: stop, toggle: toggle)
     }
 }
 

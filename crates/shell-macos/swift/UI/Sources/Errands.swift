@@ -10,6 +10,8 @@ import SwiftUI
 
 /// Of a worker that is no bot.
 let workerSymbol = "person.crop.circle"
+/// Stands for the name in a line, in the private use area of Unicode.
+private let namePlace = "\u{E000}"
 
 extension ErrandItem {
     fileprivate var symbol: String { bot?.symbol.name ?? workerSymbol }
@@ -19,8 +21,10 @@ extension ErrandItem {
         spokenDuration(state == .running ? max(Int(now.timeIntervalSince1970 - began), 0) : Int(seconds))
     }
 
-    func line(at now: Date) -> String {
-        let state = status(at: now)
+    func line(at now: Date) -> String { line(at: now, name: name) }
+
+    fileprivate func line(at now: Date, name: String, isShort: Bool = false) -> String {
+        let state = isShort && state == .cutOff ? L10n.stateCutOff : status(at: now)
         return isWorker ? L10n.delegationRow(worker: name, state: state) : L10n.errandRow(bot: name, state: state)
     }
 
@@ -38,16 +42,38 @@ extension ErrandItem {
 }
 
 /// Text that counts the time while the errand goes on.
-private struct ErrandText: View {
+private struct ErrandText<Content: View>: View {
     let errand: ErrandItem
-    let text: (Date) -> String
+    @ViewBuilder let content: (Date) -> Content
 
     var body: some View {
-        if errand.state == .running {
-            TimelineView(.periodic(from: Date(timeIntervalSince1970: errand.began), by: 1)) { Text(text($0.date)).monospacedDigit() }
-        } else {
-            Text(text(.now)).monospacedDigit()
+        Group {
+            if errand.state == .running {
+                TimelineView(.periodic(from: Date(timeIntervalSince1970: errand.began), by: 1)) { content($0.date) }
+            } else {
+                content(.now)
+            }
         }
+        .monospacedDigit()
+    }
+}
+
+/// The line of an errand. Where it does not fit, only the name is cut, so that the state always shows.
+private struct ErrandLine: View {
+    let errand: ErrandItem
+    let now: Date
+    let isShort: Bool
+
+    var body: some View {
+        let parts = errand.line(at: now, name: namePlace, isShort: isShort).components(separatedBy: namePlace)
+        HStack(spacing: 0) {
+            Text(verbatim: parts[0]).layoutPriority(1)
+            Text(verbatim: errand.name)
+            Text(verbatim: parts.dropFirst().joined()).layoutPriority(1)
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(errand.line(at: now))
     }
 }
 
@@ -61,19 +87,12 @@ struct ErrandRow: View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             HStack(spacing: Spacing.standard) {
                 Button { press(.main) } label: {
-                    HStack(spacing: Spacing.standard) {
-                        Image(systemName: errand.symbol)
-                            .frame(width: Sizing.icon)
-                            .accessibilityHidden(true)
-                        ErrandText(errand: errand) { errand.line(at: $0) }.lineLimit(1)
-                        if errand.remembered > 0 {
-                            Text(L10n.errandRemembered(count: Int(errand.remembered)))
-                                .textRole(.caption)
-                                .fixedSize()
+                    ViewThatFits(in: .horizontal) {
+                        line(isShort: false)
+                        VStack(alignment: .leading, spacing: Spacing.small) {
+                            line(isShort: true)
+                            remembered.padding(.leading, Sizing.icon + Spacing.standard)
                         }
-                        Image(systemName: "chevron.right")
-                            .textRole(.caption, weight: .semibold)
-                            .accessibilityHidden(true)
                     }
                     .textRole(.body)
                     .foregroundStyle(ColorRole.secondaryText)
@@ -81,7 +100,8 @@ struct ErrandRow: View {
                 }
                 .buttonStyle(.bare())
                 .listStop(model.stop(.main))
-                .help(L10n.errandShow(bot: errand.name))
+                // The time in a tooltip would stand still.
+                .help(errand.state == .running ? L10n.errandShow(bot: errand.name) : errand.line(at: .now))
                 if errand.canStop {
                     IconButton(L10n.errandStop(name: errand.name), symbol: "stop.circle") { press(.stop) }
                         .listStop(model.stop(.stop))
@@ -93,6 +113,28 @@ struct ErrandRow: View {
                     .foregroundStyle(ColorRole.secondaryText)
                     .help(L10n.errandOwedTooltip)
             }
+        }
+    }
+
+    private func line(isShort: Bool) -> some View {
+        HStack(spacing: Spacing.standard) {
+            Image(systemName: errand.symbol)
+                .frame(width: Sizing.icon)
+                .accessibilityHidden(true)
+            ErrandText(errand: errand) { ErrandLine(errand: errand, now: $0, isShort: isShort) }
+            if !isShort { remembered }
+            Image(systemName: "chevron.right")
+                .textRole(.caption, weight: .semibold)
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private var remembered: some View {
+        if errand.remembered > 0 {
+            Text(L10n.errandRemembered(count: Int(errand.remembered)))
+                .textRole(.caption)
+                .fixedSize()
         }
     }
 }
@@ -202,7 +244,7 @@ struct ErrandsScreen: View {
                 StateWord(meaning: meaning, text: text)
                 if meaning == .working || meaning == .done {
                     Text(verbatim: "·").accessibilityHidden(true)
-                    ErrandText(errand: errand) { errand.time(at: $0) }
+                    ErrandText(errand: errand) { Text(errand.time(at: $0)) }
                 }
             }
             .foregroundStyle(ColorRole.secondaryText)

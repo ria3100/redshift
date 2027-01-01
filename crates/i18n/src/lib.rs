@@ -229,12 +229,14 @@ mod tests {
     /// See "Words" in the `redshift-ui` skill.
     #[test]
     fn japanese_keeps_to_its_words_and_forms() {
-        const AVOIDED: [&str; 7] = [
+        const AVOIDED: [&str; 9] = [
             "承認",
             "版",
             "据え置",
             "手元",
             "シェル",
+            "サーバー",
+            "クライアント",
             "後片付け",
             "プルリクエスト",
         ];

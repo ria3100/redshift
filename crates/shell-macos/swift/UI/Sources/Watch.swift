@@ -168,6 +168,7 @@ private struct RemarkRow: View {
 struct RequestRow: View {
     let title: String
     let symbol: String
+    let help: String
     let text: String
     let isOpen: Bool
     let stop: ListStop
@@ -190,7 +191,7 @@ struct RequestRow: View {
             }
             .buttonStyle(.bare())
             .listStop(stop)
-            .help(L10n.watchRowShow)
+            .help(help)
             if isOpen {
                 Text(verbatim: text)
                     .textRole(.caption)

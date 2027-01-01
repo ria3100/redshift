@@ -157,9 +157,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   with "Project" before it. A chosen one is marked in the text, in the composer and in the bubble, with a light gray
   fill. Before a message goes to a project's bot for the first time, the agreement sheet says "Agree and
   Send"; Cancel puts the message back.
-- **An errand** (`ErrandRow` in `Errands.swift`) is one row with the bot's symbol: "Request to Critic · Working for 2m",
+- **An errand** (`ErrandRow` in `Errands.swift`) is one row with the bot's symbol: "Request to “Critic” · Working for 2m",
   with a stop button after it while the host says that it can be stopped alone, then
-  "Request to Critic · Done in 2m" or how it ended, and small what was remembered. An answer that the agent does not have yet is
+  "Request to “Critic” · Done in 2m" or how it ended, and small what was remembered. Where that does not fit, what
+  was remembered goes below, and only the name is cut: the state always shows. The tooltip has all of it. An answer that the agent does not have yet is
   a second, small line. It is no session in the sidebar and has no notification of its own.
 - **A Worker** has the same row with a person in a circle, or the symbol of the bot that it is: "Request to
   Worker “Fix the cart” · Working for 2m", its title in quotes, with the same stop button; then how it ended. A report that the agent does not have yet
@@ -229,8 +230,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Approval card**: in the timeline, last. What is asked, then all of the command or change, then Deny, Allow and a
   menu with Allow for This Session, which says what it covers: the agent's rules, only this same command, or edits in
   the folder and where not. No key equivalents; no input until its buttons were in view for 0.6 s. That of a bot on an errand has the bot's
-  name, that of a Worker "Worker" and its title, and the menu covers only the errand. The texts for Workers are keys of
-  their own, since Japanese has no space after the title.
+  name, that of a Worker "Worker" and its title, and the menu covers only the errand. The texts for bots and Workers are
+  keys of their own, since only their names are in quotes.
 - **What was said before**: ↑ in an empty composer brings back the last message, ↑ again the one before, ↓ the one after and
   at last the empty field. In a text of several lines ↑ and ↓ move first, and go on from its first and last line. A change ends it, and what
   the user writes is never replaced. The list of completions and an input method have the keys first, and a name at the end of

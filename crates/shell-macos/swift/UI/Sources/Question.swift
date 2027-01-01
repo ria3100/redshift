@@ -5,10 +5,24 @@
 import DesignSystem
 import SwiftUI
 
+/// Who asks, by name. The texts for each are their own, as only some names are in quotes.
+enum Speaker {
+    case agent(String), bot(String), worker(String)
+
+    /// `asker` is `nil` for the session's own agent.
+    init(_ asker: Asker?, in session: SessionHeader) {
+        self = if let asker {
+            asker.isWorker ? .worker(asker.name) : .bot(asker.name)
+        } else {
+            session.bot.map { .bot($0.name) } ?? .agent(session.agent)
+        }
+    }
+}
+
 /// The agent's questions, each with its choices and a field for another answer.
 struct QuestionCard: View {
     let inquiry: InquiryItem
-    let agent: String
+    let speaker: Speaker
     let session: String
     /// What is filled in, once Rust told of it.
     let state: InquiryState?
@@ -54,8 +68,11 @@ struct QuestionCard: View {
     }
 
     private var title: String {
-        if let asker = inquiry.asker, asker.isWorker { return L10n.questionTitleWorker(worker: asker.name) }
-        return L10n.questionTitle(agent: agent)
+        switch speaker {
+        case let .agent(name): L10n.questionTitle(agent: name)
+        case let .bot(name): L10n.questionTitleBot(bot: name)
+        case let .worker(name): L10n.questionTitleWorker(worker: name)
+        }
     }
 
     private func answer(_ index: Int) -> WrittenAnswer {

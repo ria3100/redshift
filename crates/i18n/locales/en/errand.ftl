@@ -6,7 +6,7 @@ errand-changed = The files of “{ $bot }” have changed since you agreed to th
 errand-no-bot = “{ $bot }” does not exist any more.
 errand-limit = The usage limit was reached. It resets { $time }.
 errand-timed-out = Stopped, as it was not done after { $minutes } minutes.
-errand-row = Request to { $bot } · { $state }
+errand-row = Request to “{ $bot }” · { $state }
 errand-stop = Stop “{ $name }”
 errand-remembered =
     { $count ->
@@ -15,7 +15,7 @@ errand-remembered =
     }
 errand-owed = Answer not passed on yet
 errand-owed-tooltip = The agent gets it with your next message
-errand-show = Show What { $bot } Did
+errand-show = Show What “{ $bot }” Did
 errand-close = Close
 errand-choose = Choose Request
 errand-show-menu = Show Request

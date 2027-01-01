@@ -16,6 +16,7 @@ delegation-fixed = 作業が終わると変更可能
 delegation-row = Worker「{ $worker }」への依頼 · { $state }
 delegation-waits = Worker の作業を待機中 · { $time }
 delegation-reported = Worker からの報告
+delegation-reported-show = 報告の内容を表示
 delegation-more = Coordinator からの追加の依頼
 delegation-owed = 報告はまだ届いていません
 delegation-stop-menu = Worker を停止

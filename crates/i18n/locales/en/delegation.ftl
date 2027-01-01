@@ -16,6 +16,7 @@ delegation-fixed = Can be changed once the work is done
 delegation-row = Request to Worker “{ $worker }” · { $state }
 delegation-waits = Waiting for the Worker for { $time }
 delegation-reported = Report from Workers
+delegation-reported-show = Show the report
 delegation-more = Further request from the Coordinator
 delegation-owed = Report not passed on yet
 delegation-stop-menu = Stop Worker

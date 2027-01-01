@@ -286,6 +286,8 @@ extension AppReason {
         }
     }
 
+    var help: String { self == .workers ? L10n.delegationReportedShow : L10n.watchRowShow }
+
     var symbol: String {
         switch self {
         case .watch: "eye"
@@ -820,14 +822,14 @@ private struct Conversation: View {
                 VStack(alignment: .leading, spacing: Spacing.large) {
                     if !model.list.rows.isEmpty { RowsView(list: model.list, actions: actions).equatable() }
                     ForEach(snapshot.approvals, id: \.key) { approval in
-                        ApprovalCard(approval: approval, agent: session.bot?.name ?? session.agent, isReady: model.canAnswer(approval)) {
+                        ApprovalCard(approval: approval, speaker: Speaker(approval.asker, in: session), isReady: model.canAnswer(approval)) {
                             rust.send(.decide(session: session.id, errand: approval.asker?.errand, approval: approval.id, decision: $0))
                         } see: {
                             rust.send(.seeApproval(session: session.id, errand: approval.asker?.errand, approval: approval.id, inView: $0))
                         }
                     }
                     ForEach(snapshot.inquiries, id: \.key) { inquiry in
-                        QuestionCard(inquiry: inquiry, agent: inquiry.asker?.name ?? session.bot?.name ?? session.agent, session: session.id, state: model.state(of: inquiry), current: model.current(in: inquiry)) {
+                        QuestionCard(inquiry: inquiry, speaker: Speaker(inquiry.asker, in: session), session: session.id, state: model.state(of: inquiry), current: model.current(in: inquiry)) {
                             model.own(at: $0, of: inquiry, in: session.id)
                         } onTyping: {
                             model.answers(inquiry, isTyped: $0)
@@ -892,7 +894,7 @@ struct RowView: View, Equatable {
                 }
             }
         case let .app(_, text, reason):
-            RequestRow(title: reason.title, symbol: reason.symbol, text: text, isOpen: model.showsRequest, stop: model.stop(.main)) { press(.main) }
+            RequestRow(title: reason.title, symbol: reason.symbol, help: reason.help, text: text, isOpen: model.showsRequest, stop: model.stop(.main)) { press(.main) }
         case let .notAsked(_, text):
             note(text, symbol: "xmark.circle")
         case let .noWorkers(_, text):
@@ -1223,7 +1225,7 @@ extension WorkingRow {
 /// What the agent asks to do, all of it, with the answers. No key allows it.
 private struct ApprovalCard: View {
     let approval: ApprovalItem
-    let agent: String
+    let speaker: Speaker
     /// It was in view for long enough that a press is about it.
     let isReady: Bool
     let decide: (Decision) -> Void
@@ -1293,28 +1295,37 @@ private struct ApprovalCard: View {
     }
 
     private var title: String {
-        if let asker = approval.asker, asker.isWorker { return title(of: asker.name) }
-        let agent = approval.asker?.name ?? agent
-        return switch approval.kind {
-        case .command: L10n.approvalCommand(agent: agent)
-        case .edit: L10n.approvalEdit(agent: agent)
-        case .read: L10n.approvalRead(agent: agent)
-        case .search: L10n.approvalSearch(agent: agent)
-        case .memory: L10n.approvalMemory(agent: agent)
-        case .other: L10n.approvalOther(agent: agent, tool: approval.tool)
-        case .unknown: L10n.approvalUnknown(agent: agent)
-        }
-    }
-
-    private func title(of worker: String) -> String {
-        switch approval.kind {
-        case .command: L10n.approvalWorkerCommand(worker: worker)
-        case .edit: L10n.approvalWorkerEdit(worker: worker)
-        case .read: L10n.approvalWorkerRead(worker: worker)
-        case .search: L10n.approvalWorkerSearch(worker: worker)
-        case .memory: L10n.approvalWorkerMemory(worker: worker)
-        case .other: L10n.approvalWorkerOther(worker: worker, tool: approval.tool)
-        case .unknown: L10n.approvalWorkerUnknown(worker: worker)
+        switch speaker {
+        case let .agent(name):
+            switch approval.kind {
+            case .command: L10n.approvalCommand(agent: name)
+            case .edit: L10n.approvalEdit(agent: name)
+            case .read: L10n.approvalRead(agent: name)
+            case .search: L10n.approvalSearch(agent: name)
+            case .memory: L10n.approvalMemory(agent: name)
+            case .other: L10n.approvalOther(agent: name, tool: approval.tool)
+            case .unknown: L10n.approvalUnknown(agent: name)
+            }
+        case let .bot(name):
+            switch approval.kind {
+            case .command: L10n.approvalBotCommand(bot: name)
+            case .edit: L10n.approvalBotEdit(bot: name)
+            case .read: L10n.approvalBotRead(bot: name)
+            case .search: L10n.approvalBotSearch(bot: name)
+            case .memory: L10n.approvalBotMemory(bot: name)
+            case .other: L10n.approvalBotOther(bot: name, tool: approval.tool)
+            case .unknown: L10n.approvalBotUnknown(bot: name)
+            }
+        case let .worker(name):
+            switch approval.kind {
+            case .command: L10n.approvalWorkerCommand(worker: name)
+            case .edit: L10n.approvalWorkerEdit(worker: name)
+            case .read: L10n.approvalWorkerRead(worker: name)
+            case .search: L10n.approvalWorkerSearch(worker: name)
+            case .memory: L10n.approvalWorkerMemory(worker: name)
+            case .other: L10n.approvalWorkerOther(worker: name, tool: approval.tool)
+            case .unknown: L10n.approvalWorkerUnknown(worker: name)
+            }
         }
     }
 }

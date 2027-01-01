@@ -3,11 +3,11 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 chat-no-projects-title = プロジェクトなし
-chat-no-projects-message = フォルダを追加して、エージェントに作業を頼みます。
+chat-no-projects-message = フォルダを追加して、エージェントに作業を依頼します。
 chat-no-session-title = セッション未選択
 chat-no-session-message = サイドバーでセッションを選ぶか、新しく始めます。
 chat-empty-title = { $project } で何をしますか？
-chat-empty-bot-title = { $project } で{ $bot }に何を頼みますか？
+chat-empty-bot-title = { $project } で「{ $bot }」に何を依頼しますか？
 chat-placeholder = 質問や作業の内容
 chat-placeholder-working = 追加の指示（{ $key } で後から送信）
 chat-placeholder-approval = 拒否して別の指示（{ $key } で後から送信）
@@ -31,7 +31,7 @@ chat-interrupted = エージェントを停止しました
 chat-cut-off-quit = Redshift の終了で作業が中断されました
 chat-cut-off-crash = Redshift が予期せず終了したため、作業が中断されました
 chat-continue = 作業を続ける
-chat-continued = 中断した作業の続きを依頼
+chat-continued = 中断した作業を再開
 chat-failed = エージェントがエラーで停止しました
 chat-unprepared = 作業を始められませんでした
 chat-unreadable = 会話のこの部分を読み込めません
