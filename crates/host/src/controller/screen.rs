@@ -372,7 +372,8 @@ mod tests {
     use crate::changes::Loaded;
     use redshift_protocol::contract::Action;
     use redshift_protocol::contract::{
-        AgentMode, BotChoice, OperationDraft, OperationKind, ScheduleDraft, ScheduleTrigger,
+        AgentMode, BotChoice, OperationDraft, OperationKind, ScheduleDraft, SchedulePlace,
+        ScheduleTrigger,
     };
     use redshift_protocol::contract::{
         ChangesScope, ChangesState, ChatRow, ChatSnapshot, SessionStatus,
@@ -1161,6 +1162,7 @@ mod tests {
                 }),
                 project: project.clone(),
                 instruction: instruction.into(),
+                place: SchedulePlace::Worktree,
                 trigger: ScheduleTrigger::Every { minutes: 60 },
                 agent: AgentId::ClaudeCode.into(),
                 model: None,

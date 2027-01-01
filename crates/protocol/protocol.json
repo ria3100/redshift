@@ -1851,6 +1851,7 @@
         "instruction": "text",
         "mode": "AgentMode",
         "model": "text?",
+        "place": "SchedulePlace",
         "project": "text",
         "schedule": "text?",
         "trigger": "ScheduleTrigger"
@@ -1890,11 +1891,13 @@
         "name": "text",
         "next": "f64?",
         "on": "bool",
+        "place": "SchedulePlace",
         "problem": "text?",
         "project": "text",
         "projectName": "text?",
         "sessions": "u32",
-        "trigger": "ScheduleTrigger"
+        "trigger": "ScheduleTrigger",
+        "waitsForFolder": "bool"
       }
     },
     "ScheduleList": {
@@ -1909,8 +1912,15 @@
         "agent": {},
         "instruction": {},
         "mode": {},
+        "place": {},
         "project": {},
         "time": {}
+      }
+    },
+    "SchedulePlace": {
+      "oneOf": {
+        "folder": {},
+        "worktree": {}
       }
     },
     "ScheduleProject": {
@@ -1918,8 +1928,10 @@
         "bots": "[ScheduleBot]",
         "id": "text",
         "name": "text",
+        "needsFolder": "bool",
         "problem": "text?",
-        "refusesAuto": "[text]"
+        "refusesAuto": "[text]",
+        "refusesAutoInFolder": "[text]"
       }
     },
     "ScheduleRefused": {

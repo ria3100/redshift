@@ -13,7 +13,7 @@ use redshift_core::attention::Snooze;
 use redshift_core::id::new_id;
 use redshift_core::schedule::{BotRef, Schedule};
 use redshift_core::text::visible;
-use redshift_core::workspace::Mode;
+use redshift_core::workspace::{Mode, Place};
 use redshift_os::{after, time_offset};
 
 use super::removal::{Going, Tidied};
@@ -335,11 +335,27 @@ impl State {
     }
 
     fn question_of_tidying(&self, goes: &[Tidied]) -> Option<Question> {
-        let goes = goes.iter().filter(|(session, _)| self.may_tidy(session));
-        let count = goes.count();
+        let goes: Vec<&String> = (goes.iter())
+            .map(|(session, _)| session)
+            .filter(|session| self.may_tidy(session))
+            .collect();
+        let count = goes.len();
+        let in_folder = goes.iter().filter(|id| {
+            let session = self.workspace.session(id);
+            session.is_some_and(|session| matches!(session.place, Place::Folder))
+        });
+        let message = match in_folder.count() {
+            0 => tr!("schedules-tidy-message"),
+            all if all == count => tr!("schedules-tidy-in-folder"),
+            _ => format!(
+                "{}\n\n{}",
+                tr!("schedules-tidy-message"),
+                tr!("schedules-tidy-some-in-folder")
+            ),
+        };
         (count > 0).then(|| Question::Confirm {
             title: tr!("schedules-tidy-title", count = count),
-            message: tr!("schedules-tidy-message"),
+            message,
             button: tr!("dialog-delete-button"),
         })
     }

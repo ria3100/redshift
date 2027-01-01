@@ -739,6 +739,7 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
     public var project: String
     public var projectName: String?
     public var instruction: String
+    public var place: SchedulePlace
     public var trigger: ScheduleTrigger
     public var agent: String
     public var agentName: String
@@ -749,6 +750,7 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
     public var isPast: Bool
     public var next: Double?
     public var isOwed: Bool
+    public var waitsForFolder: Bool
     public var problem: String?
     public var limitResetsAt: Double?
     public var canReview: Bool
@@ -758,13 +760,14 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
     public var isBusy: Bool
     public var last: ScheduleRun?
 
-    public init(id: String, name: String, bot: ScheduleBot?, project: String, projectName: String?, instruction: String, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, isPast: Bool, next: Double?, isOwed: Bool, problem: String?, limitResetsAt: Double?, canReview: Bool, sessions: UInt32, canTidy: Bool, checksWorktrees: Bool, isBusy: Bool, last: ScheduleRun?) {
+    public init(id: String, name: String, bot: ScheduleBot?, project: String, projectName: String?, instruction: String, place: SchedulePlace, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, isPast: Bool, next: Double?, isOwed: Bool, waitsForFolder: Bool, problem: String?, limitResetsAt: Double?, canReview: Bool, sessions: UInt32, canTidy: Bool, checksWorktrees: Bool, isBusy: Bool, last: ScheduleRun?) {
         self.id = id
         self.name = name
         self.bot = bot
         self.project = project
         self.projectName = projectName
         self.instruction = instruction
+        self.place = place
         self.trigger = trigger
         self.agent = agent
         self.agentName = agentName
@@ -775,6 +778,7 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
         self.isPast = isPast
         self.next = next
         self.isOwed = isOwed
+        self.waitsForFolder = waitsForFolder
         self.problem = problem
         self.limitResetsAt = limitResetsAt
         self.canReview = canReview
@@ -832,15 +836,19 @@ nonisolated public struct ScheduleProject: Codable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var problem: String?
+    public var needsFolder: Bool
     public var bots: [ScheduleBot]
     public var refusesAuto: [String]
+    public var refusesAutoInFolder: [String]
 
-    public init(id: String, name: String, problem: String?, bots: [ScheduleBot], refusesAuto: [String]) {
+    public init(id: String, name: String, problem: String?, needsFolder: Bool, bots: [ScheduleBot], refusesAuto: [String], refusesAutoInFolder: [String]) {
         self.id = id
         self.name = name
         self.problem = problem
+        self.needsFolder = needsFolder
         self.bots = bots
         self.refusesAuto = refusesAuto
+        self.refusesAutoInFolder = refusesAutoInFolder
     }
 }
 
@@ -906,18 +914,20 @@ nonisolated public struct ScheduleDraft: Codable, Hashable, Sendable {
     public var bot: BotChoice?
     public var project: String
     public var instruction: String
+    public var place: SchedulePlace
     public var trigger: ScheduleTrigger
     public var agent: String
     public var model: String?
     public var effort: String?
     public var mode: AgentMode
 
-    public init(id: String, schedule: String?, bot: BotChoice?, project: String, instruction: String, trigger: ScheduleTrigger, agent: String, model: String?, effort: String?, mode: AgentMode) {
+    public init(id: String, schedule: String?, bot: BotChoice?, project: String, instruction: String, place: SchedulePlace, trigger: ScheduleTrigger, agent: String, model: String?, effort: String?, mode: AgentMode) {
         self.id = id
         self.schedule = schedule
         self.bot = bot
         self.project = project
         self.instruction = instruction
+        self.place = place
         self.trigger = trigger
         self.agent = agent
         self.model = model
@@ -2611,9 +2621,41 @@ nonisolated public enum SkipReason: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public enum SchedulePlace: Codable, Hashable, Sendable {
+    case worktree
+    case folder
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "worktree":
+            self = .worktree
+        case "folder":
+            self = .folder
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .worktree:
+            try container.encode("worktree", forKey: .type)
+        case .folder:
+            try container.encode("folder", forKey: .type)
+        }
+    }
+}
+
 nonisolated public enum SchedulePart: Codable, Hashable, Sendable {
     case instruction
     case project
+    case place
     case time
     case agent
     case mode
@@ -2629,6 +2671,8 @@ nonisolated public enum SchedulePart: Codable, Hashable, Sendable {
             self = .instruction
         case "project":
             self = .project
+        case "place":
+            self = .place
         case "time":
             self = .time
         case "agent":
@@ -2647,6 +2691,8 @@ nonisolated public enum SchedulePart: Codable, Hashable, Sendable {
             try container.encode("instruction", forKey: .type)
         case .project:
             try container.encode("project", forKey: .type)
+        case .place:
+            try container.encode("place", forKey: .type)
         case .time:
             try container.encode("time", forKey: .type)
         case .agent:

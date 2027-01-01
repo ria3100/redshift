@@ -18,6 +18,13 @@ schedules-edit-named = Edit “{ $name }” in { $project }
 schedules-on-named = “{ $name }” in { $project } is on
 schedules-bot = Bot
 schedules-project = Project
+schedules-place = Where it works
+schedules-place-worktree = New worktree
+schedules-place-worktree-note = A folder and a branch of its own each time
+schedules-place-folder = Project folder
+schedules-place-folder-note = It may change files that are not committed
+schedules-place-needed = There is no commit, so no worktree can be made. Choose the project folder to use it.
+schedules-folder-busy = Begins when the work in the folder is done
 schedules-bot-none = None
 schedules-bot-of-project = This bot comes with the repository. It does not run until you have looked at its files
 schedules-instruction = Instruction
@@ -127,6 +134,8 @@ schedules-tidy-title =
        *[other] Delete { $count } sessions of this schedule?
     }
 schedules-tidy-message = Their conversations are deleted, with what the agent reported there. So are their worktrees, with the files that Git ignores. Commits stay on their branches. Sessions stay that you have not looked at, that have changes that are not committed or commits that are on no branch, that stopped at a usage limit, or where something still goes on.
+schedules-tidy-in-folder = Only their conversations are deleted, with what the agent reported there. The files in the project folder stay as they are. Sessions stay that you have not looked at, that stopped at a usage limit, or where something still goes on.
+schedules-tidy-some-in-folder = Of sessions that worked in the project folder only the conversation is deleted. The files there stay as they are.
 schedules-tidy-none-title = No session can be deleted
 schedules-tidy-none = Those that are left are ones you have not looked at, have changes that are not committed or commits that are on no branch, stopped at a usage limit, are still in use, or are the one you are looking at.
 schedules-bot-gone = Its folder is no longer there.

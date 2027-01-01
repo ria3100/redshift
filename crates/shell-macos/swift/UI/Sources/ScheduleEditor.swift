@@ -28,6 +28,7 @@ private struct Choices: Equatable {
     /// Without one the agent works alone.
     var bot: BotChoice?
     var instruction = ""
+    var place = SchedulePlace.worktree
     var when = When.days
     var days = workdays
     var at = morning
@@ -48,6 +49,7 @@ private struct Choices: Equatable {
         project = item.project
         bot = item.bot?.choice
         instruction = item.instruction
+        place = item.place
         agent = item.agent
         model = item.model
         effort = item.effort
@@ -175,6 +177,13 @@ struct ScheduleEditor: View {
                     }
                     .fixedSize()
                 }
+                SettingsRow(L10n.schedulesPlace, description: choices.place == .folder ? L10n.schedulesPlaceFolderNote : L10n.schedulesPlaceWorktreeNote) {
+                    Picker(L10n.schedulesPlace, selection: $choices.place) {
+                        Text(L10n.schedulesPlaceWorktree).tag(SchedulePlace.worktree)
+                        Text(L10n.schedulesPlaceFolder).tag(SchedulePlace.folder)
+                    }
+                    .fixedSize()
+                }
                 SettingsRow(L10n.schedulesBot, description: needsReview ? L10n.schedulesBotOfProject : nil) {
                     Picker(L10n.schedulesBot, selection: $choices.bot) {
                         Text(L10n.schedulesBotNone).tag(BotChoice?.none)
@@ -197,7 +206,11 @@ struct ScheduleEditor: View {
                     .buttonStyle(.normal)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            refusal(.project)
+            if project?.needsFolder == true, choices.place == .worktree {
+                Problem(L10n.schedulesPlaceNeeded)
+            } else {
+                refusal(.project, .place)
+            }
         }
     }
 
@@ -263,7 +276,15 @@ struct ScheduleEditor: View {
                 SettingsRow(L10n.agentTitle, description: agent?.problem) {
                     Picker(L10n.agentTitle, selection: $choices.agent) {
                         if agent == nil { Text(verbatim: item?.agentName ?? choices.agent).tag(choices.agent) }
-                        ForEach(sheet.agents, id: \.id) { Text(verbatim: $0.name).tag($0.id) }
+                        ForEach(sheet.agents, id: \.id) { agent in
+                            // As a button, the second text stands below the first.
+                            Button {} label: {
+                                Text(verbatim: agent.name)
+                                if let problem = agent.problem { Text(verbatim: problem) }
+                            }
+                            .tag(agent.id)
+                            .selectionDisabled(agent.problem != nil)
+                        }
                     }
                     .fixedSize()
                 }
@@ -315,7 +336,10 @@ struct ScheduleEditor: View {
     private var models: [ModelItem] { agent?.models ?? [] }
     private var efforts: [EffortItem] { agent?.efforts.first { $0.model == choices.model }?.efforts ?? [] }
     private var modes: [AgentMode] { agent?.modes ?? [choices.mode] }
-    private var refusesAuto: Bool { project?.refusesAuto.contains(choices.agent) ?? false }
+    private var refusesAuto: Bool {
+        let refusing = choices.place == .folder ? project?.refusesAutoInFolder : project?.refusesAuto
+        return refusing?.contains(choices.agent) ?? false
+    }
 
     private var buttons: some View {
         HStack(spacing: Spacing.standard) {
@@ -342,7 +366,7 @@ struct ScheduleEditor: View {
         refused = nil
         send(.saveSchedule(draft: ScheduleDraft(
             id: id, schedule: item?.id, bot: choices.bot, project: choices.project,
-            instruction: choices.instruction, trigger: choices.trigger, agent: choices.agent, model: choices.model,
+            instruction: choices.instruction, place: choices.place, trigger: choices.trigger, agent: choices.agent, model: choices.model,
             effort: choices.effort, mode: choices.mode
         )))
     }

@@ -261,6 +261,10 @@ impl Running {
         }
     }
 
+    pub(crate) fn leaves_work(&self) -> bool {
+        self.connection.leaves_work()
+    }
+
     pub(crate) fn onward(&self) -> Onward {
         self.connection.onward()
     }

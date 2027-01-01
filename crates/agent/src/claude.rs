@@ -969,6 +969,10 @@ impl Connection for Claude {
         self.background.onward()
     }
 
+    fn leaves_work(&self) -> bool {
+        self.background.runs_any()
+    }
+
     fn awaits(&self) -> Option<(u64, Duration)> {
         self.background.awaits()
     }
@@ -1969,6 +1973,19 @@ mod tests {
         assert_eq!(spent(&mut claude, &lines), [Some(1)]);
         let ends = [listed(&[]), result_at(OF_TASK, 0, 9), state("idle")];
         assert_eq!(spent(&mut claude, &ends), [Some(3)], "it was told");
+    }
+
+    #[test]
+    fn a_command_in_the_background_is_told_but_not_waited_for() {
+        let mut claude = asked();
+        hear(
+            &mut claude,
+            &[listed(&[("local_bash", "x")]), result(None, 1)],
+        );
+        assert!(claude.leaves_work());
+        assert_eq!(claude.onward(), Onward::Nothing);
+        hear(&mut claude, &[listed(&[])]);
+        assert!(!claude.leaves_work());
     }
 
     fn listed(tasks: &[(&str, &str)]) -> Value {

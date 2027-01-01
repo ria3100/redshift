@@ -138,7 +138,7 @@ private struct ScheduleRow: View {
         .contextMenu {
             Button(L10n.schedulesEdit, action: edit).disabled(!item.canEdit)
             Button(L10n.schedulesHistory) { send(.showScheduleHistory(schedule: item.id)) }
-            Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }.disabled(item.isBusy || !item.canEdit)
+            Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }.disabled(item.isBusy || item.waitsForFolder || !item.canEdit)
             Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }.disabled(item.sessions == 0 || item.checksWorktrees)
             Divider()
             Button(L10n.schedulesDelete, role: .destructive) { send(.deleteSchedule(schedule: item.id)) }
@@ -172,15 +172,17 @@ struct ScheduleOutlook: View {
     let item: ScheduleItem
 
     var body: some View {
-        if !item.on, item.isPast {
+        if !item.on, item.isPast, !item.waitsForFolder {
             Text(L10n.schedulesOnceOff)
-        } else if !item.isBusy, item.on, item.problem == nil {
+        } else if !item.isBusy, item.on || item.waitsForFolder, item.problem == nil {
             if let reset = item.limitResetsAt {
                 Label(
                     L10n.limitReached(time: shortTime(reset, in: .middleOfSentence)),
                     systemImage: "gauge.with.dots.needle.100percent"
                 )
                 .fixedSize(horizontal: false, vertical: true)
+            } else if item.waitsForFolder {
+                Text(L10n.schedulesFolderBusy)
             } else if item.isOwed {
                 Text(L10n.schedulesOwed)
             } else if let next = item.next {

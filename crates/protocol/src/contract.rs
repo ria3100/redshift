@@ -531,6 +531,7 @@ redshift_shape::contract! {
         /// `None` if the project is gone.
         project_name: Option<String>,
         instruction: String,
+        place: SchedulePlace,
         trigger: ScheduleTrigger,
         agent: String,
         agent_name: String,
@@ -544,6 +545,8 @@ redshift_shape::contract! {
         next: Option<f64>,
         /// Its time has come, and it has not begun yet.
         is_owed: bool,
+        /// It is to begin, and something else goes on in the project's folder.
+        waits_for_folder: bool,
         /// Why it cannot run.
         problem: Option<String>,
         /// Its time has come, but its agent is at the usage limit until then, in seconds since 1970.
@@ -594,9 +597,13 @@ redshift_shape::contract! {
         name: String,
         /// Why nothing can run there by itself.
         problem: Option<String>,
+        /// It has no commit, so there are no worktrees.
+        needs_folder: bool,
         bots: Vec<ScheduleBot>,
-        /// The agents that would not work in the automatic mode there.
+        /// The agents that would not work in the automatic mode in its worktrees.
         refuses_auto: Vec<String>,
+        /// The same for its folder.
+        refuses_auto_in_folder: Vec<String>,
     }
 
     struct ScheduleBot {
@@ -640,6 +647,7 @@ redshift_shape::contract! {
         bot: Option<BotChoice>,
         project: String,
         instruction: String,
+        place: SchedulePlace,
         trigger: ScheduleTrigger,
         agent: String,
         model: Option<String>,
@@ -1295,8 +1303,11 @@ redshift_shape::contract! {
         InUse,
     }
 
+    /// Where the sessions of a schedule work.
+    enum SchedulePlace { Worktree, Folder }
+
     /// What the user decides about a schedule.
-    enum SchedulePart { Instruction, Project, Time, Agent, Mode }
+    enum SchedulePart { Instruction, Project, Place, Time, Agent, Mode }
 
     enum WatchMark { Quiet, Working, AwaitsPush, Paused, Stuck, Ended }
 

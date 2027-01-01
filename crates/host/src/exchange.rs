@@ -128,6 +128,11 @@ impl Exchange {
         self.ending.take()
     }
 
+    /// Something that the agent left in the background still runs.
+    pub(crate) fn leaves_work(&self) -> bool {
+        self.agent.as_ref().is_some_and(Running::leaves_work)
+    }
+
     /// Nothing waits for the user any more.
     pub(crate) fn settle(&mut self) {
         self.approvals.clear();

@@ -7,9 +7,10 @@
 //! focus.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use redshift_agent::Standing;
+use redshift_agent::meets;
 use redshift_core::agent::AgentId;
 use redshift_core::clearing::is_time;
 use redshift_core::id::new_id;
@@ -25,7 +26,7 @@ use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Reason, Timeline};
 use redshift_core::trigger::{Flaw, LEAST_APART, MOST_APART, Trigger};
 use redshift_core::workspace::{
-    Activity, Mode, Outcome, Project, Session, Workspace, Worktree, title_of,
+    Activity, Mode, Outcome, Place, Project, Session, Workspace, Worktree, title_of,
 };
 use redshift_os::{after, on_main, time_offset, time_offset_in, time_zone};
 
@@ -47,8 +48,8 @@ use redshift_protocol::contract::Action;
 use redshift_protocol::contract::{
     BotChoice, BotItem, BotSheetPurpose, ModelItem, RunResult, ScheduleAgent, ScheduleBot,
     ScheduleDraft, ScheduleEfforts, ScheduleHistory, ScheduleItem, ScheduleList, SchedulePart,
-    ScheduleProject, ScheduleRefused, ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace,
-    SkipReason, SkippedTimes,
+    SchedulePlace, ScheduleProject, ScheduleRefused, ScheduleRun, ScheduleSheet, ScheduleTrigger,
+    SidebarPlace, SkipReason, SkippedTimes,
 };
 use redshift_protocol::message::ToScreen;
 
@@ -130,6 +131,7 @@ struct Examined {
 #[derive(Default)]
 struct Ground {
     problem: Option<Obstacle>,
+    has_commit: bool,
     bots: Vec<Found>,
 }
 
@@ -163,6 +165,8 @@ pub(super) struct Scheduling {
     obstacles: HashMap<String, Obstacle>,
     /// Those with too many worktrees, and what is to begin once some of them are gone.
     needs_room: BTreeMap<String, Option<Cause>>,
+    /// Those that the user began while something else went on in the folder they work in.
+    by_hand: HashSet<String>,
     /// When making room was last tried without knowing that it helped, in seconds since 1970.
     tried_room: HashMap<String, i64>,
     notified: HashSet<String>,
@@ -290,6 +294,9 @@ impl State {
             Action::SetScheduleOn { schedule, on } => {
                 if let Some(entry) = self.scheduling.kept.get_mut(&schedule) {
                     entry.turn(on, now());
+                    if !on {
+                        self.scheduling.by_hand.remove(&schedule);
+                    }
                     let _ = self.save_schedules();
                     self.examine(&schedule, None);
                     if !on {
@@ -375,6 +382,15 @@ impl State {
         if now < self.scheduling.not_before || self.is_departing() {
             return false;
         }
+        let by_hand = self.scheduling.by_hand.iter();
+        let ready: Vec<String> = by_hand
+            .filter(|id| !self.is_busy(id) && !self.waits_for_folder(id))
+            .cloned()
+            .collect();
+        for id in ready {
+            self.scheduling.by_hand.remove(&id);
+            self.examine(&id, Some(Cause::Hand));
+        }
         let owed = self.scheduling.kept.all.iter().filter(|s| s.on && s.owed);
         let owed: Vec<String> = owed.map(|schedule| schedule.id.clone()).collect();
         let mut skipped = false;
@@ -386,7 +402,10 @@ impl State {
                 if let Some(schedule) = self.scheduling.kept.get_mut(&id) {
                     skipped |= schedule.skip(why);
                 }
-            } else if !self.is_held(&id, now) && self.working_runs() < MOST_AT_ONCE {
+            } else if !self.is_held(&id, now)
+                && !self.waits_for_folder(&id)
+                && self.working_runs() < MOST_AT_ONCE
+            {
                 self.examine(&id, Some(Cause::Time));
             }
         }
@@ -414,6 +433,45 @@ impl State {
         let last = schedule.runs.iter().find_map(activity);
         last.is_some_and(|last| last != Activity::Idle)
             .then_some(Why::InUse)
+    }
+
+    /// The schedule works in its project's folder, and something else goes on there.
+    fn waits_for_folder(&self, id: &str) -> bool {
+        let Some(schedule) = self.scheduling.kept.get(id) else {
+            return false;
+        };
+        let project = self.workspace.project(&schedule.plan.project);
+        schedule.plan.place == RunPlace::Folder
+            && project.is_some_and(|project| self.is_worked_in(&project.path))
+    }
+
+    /// Whether an agent, or what it left in the background, works in `folder` or waits for the user
+    /// there. Worktrees are apart.
+    fn is_worked_in(&self, folder: &Path) -> bool {
+        self.workspace.sessions.iter().any(|session| {
+            let is_there = matches!(session.place, Place::Folder)
+                && (self.workspace.project(&session.project))
+                    .is_some_and(|project| meets(&project.path, folder));
+            is_there && (self.is_about_to_run(&session.id) || self.works(&session.id))
+        })
+    }
+
+    fn works(&self, session: &str) -> bool {
+        self.lives.get(session).is_some_and(|live| {
+            let mut talks = live.errands.talks.values();
+            live.activity() != Activity::Idle
+                || live.exchange.leaves_work()
+                || talks.any(|talk| talk.exchange.leaves_work())
+        })
+    }
+
+    /// Its run is being saved before the agent hears of it.
+    fn is_about_to_run(&self, session: &str) -> bool {
+        self.scheduling.begins.iter().any(|id| {
+            let schedule = self.scheduling.kept.get(id);
+            let run = schedule.and_then(Schedule::running);
+            run.is_some_and(|run| run.session.as_deref() == Some(session))
+        })
     }
 
     /// Its agent reached the usage limit. The time that has come waits for the reset.
@@ -524,6 +582,17 @@ impl State {
             self.note(id, obstacle, None);
             return;
         };
+        if obstacle.is_none() && self.waits_for_folder(id) {
+            let is_owed = self
+                .scheduling
+                .kept
+                .get(id)
+                .is_some_and(|it| it.on && it.owed);
+            if cause == Cause::Hand && !is_owed {
+                self.scheduling.by_hand.insert(id.to_owned());
+            }
+            return self.note(id, None, None);
+        }
         // Only now, so that one with something in its way does not hold up the others.
         if obstacle.is_none()
             && cause == Cause::Time
@@ -549,7 +618,8 @@ impl State {
         if !examined.has_folder {
             return Some(Obstacle::NoFolder(project.path.clone()));
         }
-        if !examined.has_commit {
+        let has_worktrees = plan.place == RunPlace::Worktree;
+        if has_worktrees && !examined.has_commit {
             return Some(Obstacle::NoRepository);
         }
         if let Some(Err(reason)) = &examined.bot {
@@ -570,12 +640,13 @@ impl State {
         }
         match plan.mode {
             Mode::Full => return Some(Obstacle::FullAccess),
-            Mode::Auto if auto_is_refused(&plan.agent, project) => {
+            Mode::Auto if auto_is_refused(&plan.agent, project, plan.place) => {
                 return Some(Obstacle::AutoWithBot(plan.agent.clone()));
             }
             Mode::Ask | Mode::AcceptEdits | Mode::Auto => {}
         }
-        (examined.worktrees >= MOST_WORKTREES).then_some(Obstacle::TooManyWorktrees)
+        (has_worktrees && examined.worktrees >= MOST_WORKTREES)
+            .then_some(Obstacle::TooManyWorktrees)
     }
 
     pub(super) fn worktrees_of(&self, schedule: &str) -> Vec<Worktree> {
@@ -908,6 +979,7 @@ impl State {
             self.show_once_saved();
         }
         let kept = &self.scheduling.kept;
+        self.scheduling.by_hand.retain(|id| kept.get(id).is_some());
         for screen in self.screens.iter_mut() {
             screen.schedule_sheet.take_if(|sheet| {
                 let edited = sheet.schedule.as_deref();
@@ -1016,6 +1088,13 @@ impl State {
         let Some(project) = self.workspace.project(&draft.project) else {
             return refusal(SchedulePart::Project, tr!("schedules-incomplete"));
         };
+        let place = match draft.place {
+            SchedulePlace::Worktree => RunPlace::Worktree,
+            SchedulePlace::Folder => RunPlace::Folder,
+        };
+        if place == RunPlace::Worktree && self.has_no_commit(&project.id) {
+            return refusal(SchedulePart::Place, tr!("schedules-place-needed"));
+        }
         let before = draft.schedule.as_ref();
         let before = before.and_then(|id| Some(&self.scheduling.kept.get(id)?.plan.trigger));
         let trigger = match chosen_trigger(&draft.trigger, before, now()) {
@@ -1041,7 +1120,7 @@ impl State {
         if !known.abilities().modes.contains(&mode) {
             return refusal(SchedulePart::Mode, tr!("schedules-incomplete"));
         }
-        if mode == Mode::Auto && auto_is_refused(&agent, project) {
+        if mode == Mode::Auto && auto_is_refused(&agent, project, place) {
             return refusal(SchedulePart::Mode, auto_with_bot(&agent));
         }
         let plan = Plan {
@@ -1054,7 +1133,7 @@ impl State {
             }),
             project: draft.project.clone(),
             instruction: draft.instruction.trim().to_owned(),
-            place: RunPlace::Worktree,
+            place,
             trigger,
             agent,
             model: draft.model.clone(),
@@ -1301,6 +1380,10 @@ impl State {
             project: plan.project.clone(),
             project_name: project.map(|project| project.name.clone()),
             instruction: plan.instruction.clone(),
+            place: match plan.place {
+                RunPlace::Worktree => SchedulePlace::Worktree,
+                RunPlace::Folder => SchedulePlace::Folder,
+            },
             trigger: trigger_item(&plan.trigger),
             agent: plan.agent.clone().into(),
             agent_name: agent_name(&plan.agent),
@@ -1311,6 +1394,9 @@ impl State {
             is_past: schedule.has_passed(now()),
             next: schedule.next(now(), time_offset).map(seconds),
             is_owed: schedule.on && schedule.owed,
+            waits_for_folder: ((schedule.on && schedule.owed)
+                || self.scheduling.by_hand.contains(&schedule.id))
+                && self.waits_for_folder(&schedule.id),
             problem: if schedule.gave_up() {
                 Some(tr!("schedules-gave-up"))
             } else {
@@ -1364,6 +1450,13 @@ impl State {
             let item = snapshot::bot(&found.folder, &bot.name, &look);
             Some(schedule_bot(project, item))
         };
+        let refuses = |project: &Project, place| {
+            let agents = AgentId::KNOWN.into_iter();
+            agents
+                .filter(|agent| auto_is_refused(agent, project, place))
+                .map(String::from)
+                .collect()
+        };
         let of = |project: &Project| {
             let ground = self.scheduling.grounds.get(&project.id);
             let theirs = ground.into_iter().flat_map(|ground| &ground.bots);
@@ -1378,15 +1471,19 @@ impl State {
                 problem: ground
                     .and_then(|ground| ground.problem.as_ref())
                     .map(Obstacle::text),
+                needs_folder: self.has_no_commit(&project.id),
                 bots: theirs.chain(own).collect(),
-                refuses_auto: AgentId::KNOWN
-                    .into_iter()
-                    .filter(|agent| auto_is_refused(agent, project))
-                    .map(String::from)
-                    .collect(),
+                refuses_auto: refuses(project, RunPlace::Worktree),
+                refuses_auto_in_folder: refuses(project, RunPlace::Folder),
             }
         };
         self.workspace.projects.iter().map(of).collect()
+    }
+
+    /// As last read, so there are no worktrees of it.
+    fn has_no_commit(&self, project: &str) -> bool {
+        let ground = self.scheduling.grounds.get(project);
+        ground.is_some_and(|ground| !ground.has_commit && ground.problem.is_none())
     }
 
     pub(super) fn schedule_agents(&self) -> Vec<ScheduleAgent> {
@@ -1465,22 +1562,22 @@ fn schedule_bot(project: Option<&Project>, bot: BotItem) -> ScheduleBot {
 }
 
 fn ground(folder: PathBuf) -> Ground {
-    let problem = if !folder.is_dir() {
-        Some(Obstacle::NoFolder(folder.clone()))
-    } else if work::repository(&folder).is_some_and(|repository| repository.has_commit()) {
-        None
-    } else {
-        Some(Obstacle::NoRepository)
-    };
+    let has_folder = folder.is_dir();
     Ground {
-        problem,
+        problem: (!has_folder).then(|| Obstacle::NoFolder(folder.clone())),
+        has_commit: work::repository(&folder).is_some_and(|repository| repository.has_commit()),
         bots: bots::read_all(&Home::Project(folder)),
     }
 }
 
 /// Whether the agent would not work by itself, since the bot's files are where it works.
-fn auto_is_refused(agent: &AgentId, project: &Project) -> bool {
-    let folder = real(profile::worktrees()).join(redshift_git::folder_name(&project.name));
+fn auto_is_refused(agent: &AgentId, project: &Project, place: RunPlace) -> bool {
+    let folder = match place {
+        RunPlace::Worktree => {
+            real(profile::worktrees()).join(redshift_git::folder_name(&project.name))
+        }
+        RunPlace::Folder => real(project.path.clone()),
+    };
     redshift_agent::agent(agent).is_some_and(|agent| refuses_auto(agent, &folder))
 }
 
@@ -1539,12 +1636,10 @@ fn skipped_item(skipped: Skipped) -> SkippedTimes {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::process::Command;
 
     use redshift_agent::{Approval, Event};
     use redshift_core::timeline::ToolKind;
-    use redshift_core::workspace::Place;
 
     use super::super::attention::seen;
     use super::super::clearing::finish;
@@ -1651,6 +1746,18 @@ mod tests {
         .collect()
     }
 
+    fn approval() -> Approval {
+        Approval {
+            id: "x".into(),
+            tool: "Bash".into(),
+            kind: ToolKind::Command,
+            detail: "ls".into(),
+            text: "ls".into(),
+            reason: None,
+            session_scope: Vec::new(),
+        }
+    }
+
     fn blocked() -> Vec<String> {
         vec![tr!("schedules-notify-blocked")]
     }
@@ -1717,16 +1824,7 @@ mod tests {
         on(|state| state.lives.get_mut("a").unwrap().working_since = Some(1));
         assert_eq!(app.next(2), [(SkipReason::Running, 1)]);
         assert_eq!(app.next(3), [(SkipReason::Running, 2)]);
-        let approval = Approval {
-            id: "x".into(),
-            tool: "Bash".into(),
-            kind: ToolKind::Command,
-            detail: "ls".into(),
-            text: "ls".into(),
-            reason: None,
-            session_scope: Vec::new(),
-        };
-        on(|state| state.happened("a", Event::ApprovalRequested(approval)));
+        on(|state| state.happened("a", Event::ApprovalRequested(approval())));
         let running = (SkipReason::Running, 2);
         assert_eq!(app.next(4), [running.clone(), (SkipReason::Waiting, 1)]);
         let waiting = (SkipReason::Waiting, 2);
@@ -1955,6 +2053,7 @@ mod tests {
             }),
             project: item.project,
             instruction: item.instruction,
+            place: item.place,
             trigger: item.trigger,
             agent: item.agent,
             model: item.model,
@@ -1988,6 +2087,125 @@ mod tests {
     }
 
     type Change = fn(&mut ScheduleDraft);
+
+    /// The schedule works in the project's folder, and its last run is over.
+    fn in_folder() -> (App, Box<dyn Fn(Cause)>) {
+        let app = App::new();
+        app.edit(|entry| {
+            entry.finish("a", Ending::Done, 1);
+            entry.plan.place = RunPlace::Folder;
+            entry.plan.bot = None;
+        });
+        let schedule = app.schedule.clone();
+        let examined = move |cause| {
+            let found = Examined {
+                has_folder: true,
+                has_commit: false,
+                bot: None,
+                worktrees: MOST_WORKTREES,
+            };
+            on(|state| state.examined(&schedule, Some(cause), found));
+        };
+        (app, Box::new(examined))
+    }
+
+    fn began(app: &App) -> usize {
+        on(|state| state.workspace.begun_by(&app.schedule).count())
+    }
+
+    fn waits_for_folder(app: &App) -> bool {
+        on(|state| {
+            let entry = state.scheduling.kept.get(&app.schedule).unwrap();
+            state.schedule_item(entry).waits_for_folder
+        })
+    }
+
+    #[test]
+    fn a_run_in_the_folder_waits_until_nothing_else_works_there() {
+        let (app, examined) = in_folder();
+        app.edit(|entry| entry.owed = true);
+        for waits in [false, true] {
+            on(|state| {
+                let live = state.lives.get_mut("b").unwrap();
+                live.working_since = (!waits).then_some(1);
+                if waits {
+                    live.exchange.approvals.push(approval());
+                }
+            });
+            examined(Cause::Time);
+            assert!(waits_for_folder(&app) && began(&app) == 0);
+            assert!(!on(|state| state.begin_what_is_owed(now())));
+            assert!(app.edit(|entry| entry.owed), "it is not skipped");
+        }
+        on(|state| {
+            state.lives.get_mut("b").unwrap().exchange.approvals.clear();
+            state.workspace.session_mut("b").unwrap().limit = Some(Limit {
+                resets_at: 0,
+                stage: Stage::Booked { at: i64::MAX },
+                refused: 0,
+                for_watch: false,
+                frees_queue: false,
+            });
+        });
+        assert!(!waits_for_folder(&app), "a usage limit is no work");
+        examined(Cause::Time);
+        assert_eq!(began(&app), 1);
+        let place = on(|state| {
+            let mut sessions = state.workspace.begun_by(&app.schedule);
+            sessions.next().unwrap().place.clone()
+        });
+        assert_eq!(place, Place::Folder);
+    }
+
+    #[test]
+    fn work_in_a_worktree_does_not_hold_up_the_folder() {
+        let (app, examined) = in_folder();
+        on(|state| {
+            state.lives.get_mut("b").unwrap().working_since = Some(1);
+            state.workspace.session_mut("b").unwrap().place = Place::NewWorktree;
+        });
+        examined(Cause::Hand);
+        assert_eq!(began(&app), 1);
+    }
+
+    #[test]
+    fn what_the_user_begins_waits_for_the_folder_too_and_is_forgotten_with_the_app() {
+        let (app, examined) = in_folder();
+        let work = |since| on(|state| state.lives.get_mut("b").unwrap().working_since = since);
+        work(Some(1));
+        examined(Cause::Hand);
+        assert!(waits_for_folder(&app) && began(&app) == 0);
+        work(None);
+        on(|state| state.begin_what_is_owed(now()));
+        assert!(on(|state| state.scheduling.begins.contains(&app.schedule)));
+        examined(Cause::Hand);
+        assert_eq!(began(&app), 1, "once");
+        assert!(on(|state| state.scheduling.by_hand.is_empty()));
+
+        let (app, examined) = in_folder();
+        work(Some(1));
+        examined(Cause::Hand);
+        restart();
+        assert!(!waits_for_folder(&app));
+    }
+
+    #[test]
+    fn without_a_commit_the_folder_has_to_be_chosen() {
+        let app = App::new();
+        let mut draft = draft(&app);
+        on(|state| {
+            let ground = Ground::default();
+            state
+                .scheduling
+                .grounds
+                .insert(draft.project.clone(), ground);
+        });
+        let (part, _) = on(|state| state.keep_schedule(&draft)).unwrap_err();
+        assert_eq!(part, Some(SchedulePart::Place));
+        draft.place = SchedulePlace::Folder;
+        assert!(on(|state| state.keep_schedule(&draft)).is_ok());
+        assert_eq!(app.edit(|entry| entry.plan.place), RunPlace::Folder);
+    }
 
     #[test]
     fn a_draft_is_refused_with_where_that_can_be_changed() {

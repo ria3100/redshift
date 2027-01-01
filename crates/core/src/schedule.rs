@@ -59,6 +59,8 @@ pub enum RunPlace {
     /// Each in a worktree of its own.
     #[default]
     Worktree,
+    /// All in the project's own folder, one at a time.
+    Folder,
 }
 
 /// Why a run began.
@@ -623,6 +625,7 @@ impl Workspace {
             mode: plan.mode,
             place: match plan.place {
                 RunPlace::Worktree => Place::NewWorktree,
+                RunPlace::Folder => Place::Folder,
             },
             schedule: Some(schedule.id.clone()),
             ..Session::new(&plan.project, &plan.agent, now)

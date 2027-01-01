@@ -301,7 +301,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   and agreed to in a sheet above the editor, which keeps what was typed. It can always save; what is missing or wrong is said below the group that it is about, and goes
   with the next change. Runs repeat on days, chosen with a round button each, at an interval of hours and minutes, whose
   menus offer only what is allowed, or not at all. One without a time to come is off, says so in its row and in the
-  editor, and its switch cannot be used until it gets another time. If something was changed, Cancel and Esc ask once whether that is to go,
+  editor, and its switch cannot be used until it gets another time. An agent that something is in the way of cannot be chosen, and
+  the menu says why below its name, as in the message field; one that was chosen before stays, with the reason in its row. If something was changed, Cancel and Esc ask once whether that is to go,
   and Return keeps it.
 - **Steps to GitHub** (`Publish.swift`) stand in the top bar before the changes button and keep their width; title and
   path give way. First the pull request as a button with a mark and its number, which opens it in the browser: red

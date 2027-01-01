@@ -87,7 +87,7 @@ struct ScheduleHistoryView: View {
                 .disabled(!item.canEdit)
             Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }
                 .buttonStyle(.normal)
-                .disabled(item.isBusy || !item.canEdit)
+                .disabled(item.isBusy || item.waitsForFolder || !item.canEdit)
             Spacer()
             Button(L10n.schedulesHistoryClose, action: close)
                 .buttonStyle(.primary)

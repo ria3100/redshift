@@ -356,6 +356,12 @@ pub trait Connection: Send {
         false
     }
 
+    /// Whether anything that it left in the background still runs, also what is not waited for, as a
+    /// command. `false` too if it does not tell.
+    fn leaves_work(&self) -> bool {
+        false
+    }
+
     /// Holds from the next edit on. An agent with a [`Gate`] hears it there.
     fn set_edits(&mut self, _edits: Edits) {}
 

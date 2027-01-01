@@ -36,6 +36,8 @@ pub(super) struct Background {
     works: HashSet<String>,
     /// Those that the user stopped, as long as they are still listed.
     stopped: HashSet<String>,
+    /// Anything runs, of whatever kind.
+    any: bool,
     /// Another turn may come after this one.
     due: bool,
     /// It says when it is idle, so nothing has to be guessed.
@@ -55,6 +57,10 @@ impl Background {
         } else {
             Onward::Nothing
         }
+    }
+
+    pub(super) fn runs_any(&self) -> bool {
+        self.any
     }
 
     pub(super) fn has_turn(&self) -> bool {
@@ -95,8 +101,10 @@ impl Background {
 
     /// `tasks` is everything that runs in the background now.
     pub(super) fn listed(&mut self, tasks: &Value) {
-        let tasks = tasks.as_array().into_iter().flatten();
+        let tasks = tasks.as_array().map_or_default(Vec::as_slice);
+        self.any = !tasks.is_empty();
         let mut works: HashSet<String> = tasks
+            .iter()
             .filter(|task| WAITED.iter().any(|kind| task["task_type"] == *kind))
             .filter_map(|task| task["task_id"].as_str().map(str::to_owned))
             .collect();
