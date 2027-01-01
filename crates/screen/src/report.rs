@@ -11,7 +11,7 @@ use std::time::Duration;
 use redshift_protocol::contract::ReportSnapshot;
 use redshift_protocol::message::FoundAgent;
 
-use crate::log::Version;
+use crate::log::{Past, Version};
 
 /// Where the user puts it. Nothing of the report is in the address, as that would send it.
 pub const PAGE: &str = "https://github.com/ria3100/redshift/issues/new?template=bug_report.yml";
@@ -38,12 +38,12 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    /// `system` is the version of macOS, and `lines` are all of the log since [`LOOKS_BACK`].
+    /// `system` is the version of macOS, and `past` is the log since [`LOOKS_BACK`].
     pub(crate) fn new(
         system: &Version,
         language: &str,
         host: Option<&Host<'_>>,
-        lines: &[String],
+        past: &Past,
     ) -> Self {
         let app = Version::of(env!("CARGO_PKG_VERSION"));
         let (host, agents) = match host {
@@ -61,7 +61,7 @@ impl Report {
             about: format!(
                 "Redshift {app}\nmacOS {system}, {language}\nHost: {host}\nAgents: {agents}\n"
             ),
-            log: log(lines),
+            log: log(past),
             has_log: true,
         }
     }
@@ -105,20 +105,29 @@ fn agents(found: &[FoundAgent]) -> String {
     all.join(", ")
 }
 
-fn log(lines: &[String]) -> String {
-    let all = lines.len();
-    let last = &lines[all.saturating_sub(MOST)..];
+fn log(past: &Past) -> String {
+    let all = past.lines.len();
+    let last = &past.lines[all.saturating_sub(MOST)..];
     let count = match last.len() {
         0 => "nothing".to_owned(),
-        shown if shown < all => format!("the last {shown} of {all} lines"),
-        1 => "1 line".to_owned(),
-        shown => format!("{shown} lines"),
+        shown if shown < all || past.is_cut => format!("the last {shown} lines"),
+        shown => lines(shown),
     };
     let mut text = format!("Log, last {HOURS} hours ({count})\n");
+    if past.left_out > 0 {
+        let _ = writeln!(text, "{} left out", lines(past.left_out));
+    }
     for line in last {
         let _ = writeln!(text, "{line}");
     }
     text
+}
+
+fn lines(count: usize) -> String {
+    match count {
+        1 => "1 line".into(),
+        _ => format!("{count} lines"),
+    }
 }
 
 #[cfg(test)]
@@ -133,12 +142,15 @@ mod tests {
         }
     }
 
-    fn lines(count: usize) -> Vec<String> {
-        (0..count).map(|number| format!("line {number}")).collect()
+    fn past(count: usize) -> Past {
+        Past {
+            lines: (0..count).map(|number| format!("line {number}")).collect(),
+            ..Past::default()
+        }
     }
 
     fn report(host: Option<&Host<'_>>, count: usize) -> Report {
-        Report::new(&Version::of("26.3"), "ja", host, &lines(count))
+        Report::new(&Version::of("26.3"), "ja", host, &past(count))
     }
 
     #[test]
@@ -183,11 +195,51 @@ mod tests {
     fn of_a_long_log_the_last_lines_are_shown() {
         assert!(report(None, MOST).text().contains("(200 lines)\nline 0\n"));
         let text = report(None, MOST + 50).text();
-        let expected = "(the last 200 of 250 lines)\nline 50\n";
+        let expected = "(the last 200 lines)\nline 50\n";
         assert!(
             text.contains(expected) && text.ends_with("line 249\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn what_is_not_in_it_is_told_as_a_number() {
+        let text = |left_out, is_cut| {
+            log(&Past {
+                left_out,
+                is_cut,
+                ..past(2)
+            })
+        };
+        assert!(text(1, false).contains("(2 lines)\n1 line left out\nline 0\n"));
+        assert!(text(3, true).contains("(the last 2 lines)\n3 lines left out\nline 0\n"));
+    }
+
+    /// From the files to the text that the user copies.
+    #[test]
+    fn nothing_that_somebody_wrote_into_the_log_is_in_the_report() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let folder = std::env::temp_dir().join(format!("redshift-report-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let time = "2027-01-01T00:00:01.000Z";
+        let text = format!(
+            "{time} 7 ended\n\
+             Please look at the login page\n\
+             {time} 7 could-not what=rm -rf build\n\
+             {time} 7 could-not what=/Users/jane/shop\n\
+             {time} 7 host is=janes-mac.local\n"
+        );
+        std::fs::write(folder.join("app-2027-01-01.log"), text).unwrap();
+        let noted = crate::log::since(&folder, UNIX_EPOCH + Duration::from_hours(499_656));
+        std::fs::remove_dir_all(&folder).unwrap();
+        let text = Report::new(&Version::of("26.3"), "en", None, &noted).text();
+        assert!(
+            text.ends_with(&format!("(1 line)\n4 lines left out\n{time} app 7 ended\n")),
+            "{text}"
+        );
+        for word in ["login", "rm ", "Users", "shop", "jane"] {
+            assert!(!text.contains(word), "{word}: {text}");
+        }
     }
 
     #[test]

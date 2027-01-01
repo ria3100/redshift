@@ -100,9 +100,19 @@ pub fn refused(what: &'static str, why: Option<&'static str>, who: impl Display)
     tell(Entry::Refused { what, why }, words);
 }
 
-/// What the app and its hosts noted in `folder` from `at` on, without any line that none of them
-/// writes. Reads the disk.
-pub fn since(folder: &Path, at: SystemTime) -> Vec<String> {
+/// What was noted of late.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Past {
+    /// By their time, each with who wrote it.
+    pub lines: Vec<String>,
+    /// How many others there were, which are as no [`Entry`] is written.
+    pub left_out: usize,
+    /// There are more before these.
+    pub is_cut: bool,
+}
+
+/// What the app and its hosts noted in `folder` from `at` on. Reads the disk.
+pub fn since(folder: &Path, at: SystemTime) -> Past {
     book::since(folder, at)
 }
 

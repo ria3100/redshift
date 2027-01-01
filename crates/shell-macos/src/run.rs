@@ -73,7 +73,7 @@ fn arrive(post: Post) {
                 user: user(),
             },
             Post::Looks(look) => Event::Looks(look),
-            Post::Noted { system, lines } => Event::Noted { system, lines },
+            Post::Noted { system, past } => Event::Noted { system, past },
             Post::Machine(event) => Event::Machine(event),
         });
     });

@@ -8,7 +8,7 @@
 use std::process::Child;
 use std::time::{Duration, SystemTime};
 
-use redshift_core::log::{self, Entry, Version};
+use redshift_core::log::{self, Entry, Past, Version};
 use redshift_os::{after, soon};
 use redshift_protocol::contract::Action;
 use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
@@ -39,7 +39,7 @@ pub enum Post {
     Looks(Look),
     Noted {
         system: Version,
-        lines: Vec<String>,
+        past: Past,
     },
     Machine(machine::Event),
 }
@@ -191,10 +191,15 @@ impl Wire {
         let look = move || {
             let now = SystemTime::now();
             let since = now.checked_sub(time).unwrap_or(now);
-            let lines = log::since(&place::logs(), since);
+            let noted = log::since(&place::logs(), since);
             let system = redshift_os::process::system_version().unwrap_or_default();
             let system = Version::of(&system);
-            soon(move || post(Post::Noted { system, lines }));
+            soon(move || {
+                post(Post::Noted {
+                    system,
+                    past: noted,
+                });
+            });
         };
         let thread = std::thread::Builder::new().name("look-back".into());
         if let Err(error) = thread.spawn(look) {

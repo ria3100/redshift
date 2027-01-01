@@ -4,7 +4,7 @@
 
 //! What can be noted, and how it reads.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::io;
 use std::panic::Location;
 use std::process::ExitStatus;
@@ -92,38 +92,73 @@ pub enum Entry {
     DayIsFull,
 }
 
+macro_rules! names {
+    ($($name:ident = $text:literal,)*) => {
+        /// The first word of a line: of those that are written, and of those that are known again.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(super) enum Name {
+            $($name,)*
+        }
+
+        impl Name {
+            pub(super) const ALL: &[Self] = &[$(Self::$name,)*];
+
+            pub(super) fn text(self) -> &'static str {
+                match self {
+                    $(Self::$name => $text,)*
+                }
+            }
+        }
+    };
+}
+
+names! {
+    Began = "began",
+    Vanished = "vanished",
+    Ended = "ended",
+    LetGo = "let-go",
+    Failed = "failed",
+    Panicked = "panicked",
+    SaveFailed = "save-failed",
+    CouldNot = "could-not",
+    Refused = "refused",
+    Message = "message",
+    Unended = "unended",
+    Host = "host",
+    OtherHost = "other-host",
+    AgentEnded = "agent-ended",
+    Again = "again",
+    LeftOut = "left-out",
+    DayIsFull = "day-is-full",
+}
+
 impl Entry {
-    /// The first word of its line.
-    fn name(&self) -> &'static str {
+    fn name(&self) -> Name {
         match self {
-            Self::Began { .. } => BEGAN,
-            Self::Vanished => "vanished",
-            Self::Ended => ENDED,
-            Self::LetGo => "let-go",
-            Self::Failed { .. } => FAILED,
-            Self::Panicked { .. } => "panicked",
-            Self::SaveFailed { .. } => "save-failed",
-            Self::CouldNot { .. } => "could-not",
-            Self::Refused { .. } => "refused",
-            Self::Message { .. } => "message",
-            Self::Unended { .. } => "unended",
-            Self::Host { .. } => "host",
-            Self::OtherHost { .. } => "other-host",
-            Self::AgentEnded { .. } => "agent-ended",
-            Self::Again { .. } => "again",
-            Self::LeftOut { .. } => "left-out",
-            Self::DayIsFull => "day-is-full",
+            Self::Began { .. } => Name::Began,
+            Self::Vanished => Name::Vanished,
+            Self::Ended => Name::Ended,
+            Self::LetGo => Name::LetGo,
+            Self::Failed { .. } => Name::Failed,
+            Self::Panicked { .. } => Name::Panicked,
+            Self::SaveFailed { .. } => Name::SaveFailed,
+            Self::CouldNot { .. } => Name::CouldNot,
+            Self::Refused { .. } => Name::Refused,
+            Self::Message { .. } => Name::Message,
+            Self::Unended { .. } => Name::Unended,
+            Self::Host { .. } => Name::Host,
+            Self::OtherHost { .. } => Name::OtherHost,
+            Self::AgentEnded { .. } => Name::AgentEnded,
+            Self::Again { .. } => Name::Again,
+            Self::LeftOut { .. } => Name::LeftOut,
+            Self::DayIsFull => Name::DayIsFull,
         }
     }
 }
 
-const BEGAN: &str = "began";
-const ENDED: &str = "ended";
-const FAILED: &str = "failed";
-
 impl fmt::Display for Entry {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(self.name())?;
+        out.write_str(self.name().text())?;
         match self {
             Self::Began { version, system } => write!(out, " version={version} macos={system}"),
             Self::Failed { fault } => write!(out, " {fault}"),
@@ -137,7 +172,7 @@ impl fmt::Display for Entry {
                 }
                 Ok(())
             }
-            Self::SaveFailed { what, fault } => write!(out, " what={what} {fault}"),
+            Self::SaveFailed { what, fault } => write!(out, " what={} {fault}", Joined(what)),
             Self::CouldNot { what, fault } => {
                 write!(out, " what={}", Joined(what))?;
                 fault.map_or(Ok(()), |fault| write!(out, " {fault}"))
@@ -163,7 +198,7 @@ impl fmt::Display for Entry {
                 is_asked,
             } => {
                 let after = after.as_secs_f64();
-                write!(out, " session={session} agent={agent} {exit}")?;
+                write!(out, " session={session} agent={} {exit}", Joined(agent))?;
                 write!(out, " after={after:.1}s asked={is_asked}")
             }
             Self::Again { times } => write!(out, " times={times}"),
@@ -176,16 +211,17 @@ impl fmt::Display for Entry {
     }
 }
 
-/// Words from the code as one.
+/// Words from the code as one, of letters, digits and hyphens alone.
 struct Joined(&'static str);
 
 impl fmt::Display for Joined {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (at, word) in self.0.split(' ').enumerate() {
-            if at > 0 {
-                out.write_str("-")?;
+        for letter in self.0.chars() {
+            match letter {
+                ' ' | '-' => out.write_char('-')?,
+                _ if letter.is_ascii_alphanumeric() => out.write_char(letter)?,
+                _ => {}
             }
-            out.write_str(word)?;
         }
         Ok(())
     }
@@ -367,8 +403,12 @@ pub(super) fn is_cut_off(lines: &str) -> bool {
         .lines()
         .rev()
         .filter_map(|line| line.split(' ').nth(2));
-    let mut ends = names.filter(|name| [BEGAN, ENDED, FAILED].contains(name));
-    ends.next() == Some(BEGAN)
+    let mut ends = names.filter(|name| {
+        [Name::Began, Name::Ended, Name::Failed]
+            .iter()
+            .any(|one| one.text() == *name)
+    });
+    ends.next() == Some(Name::Began.text())
 }
 
 fn since_1970(at: SystemTime) -> Duration {
@@ -402,17 +442,17 @@ mod tests {
     use crate::id::new_id;
     use crate::workspace::Session;
 
+    const SECRET: &str = "/Users/me/secret token=abc";
+
     fn at(seconds: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(seconds)
     }
 
-    #[test]
-    fn a_line_has_the_time_and_only_what_is_known_to_be_harmless() {
-        let secret = "/Users/me/secret token=abc";
-        let fault = Fault::from(&io::Error::new(io::ErrorKind::StorageFull, secret));
+    /// What goes wrong, and when the log and its process begin and end.
+    fn first_examples() -> Vec<(Entry, &'static str)> {
+        let fault = Fault::from(&io::Error::new(io::ErrorKind::StorageFull, SECRET));
         let full = Fault::from(&io::Error::from_raw_os_error(28));
-        let session = Tag::of("3f2a91c0-1111-4111-8111-111111111111");
-        for (entry, text) in [
+        vec![
             (
                 Entry::Began {
                     version: Version::of("0.1.0 /Users/me"),
@@ -422,6 +462,14 @@ mod tests {
             ),
             (Entry::Vanished, "vanished"),
             (Entry::Ended, "ended"),
+            (Entry::LetGo, "let-go"),
+            (
+                Entry::CouldNot {
+                    what: "remove a bot's .git",
+                    fault: None,
+                },
+                "could-not what=remove-a-bots-git",
+            ),
             (Entry::DayIsFull, "day-is-full"),
             (Entry::Again { times: 2 }, "again times=2"),
             (
@@ -453,6 +501,12 @@ mod tests {
                 },
                 "could-not what=look-at-a-pull-request",
             ),
+        ]
+    }
+
+    fn other_examples() -> Vec<(Entry, &'static str)> {
+        let session = Tag::of("3f2a91c0-1111-4111-8111-111111111111");
+        vec![
             (
                 Entry::Refused {
                     what: "the relay",
@@ -498,7 +552,17 @@ mod tests {
                 },
                 "panicked at=crates/core/src/a.rs:7 said=\"not\\nso\"",
             ),
-        ] {
+        ]
+    }
+
+    #[test]
+    fn a_line_has_the_time_and_only_what_is_known_to_be_harmless() {
+        let examples = [first_examples(), other_examples()].concat();
+        for name in Name::ALL {
+            let has = examples.iter().any(|(entry, _)| entry.name() == *name);
+            assert!(has, "{name:?} needs an example here");
+        }
+        for (entry, text) in examples {
             let time = at(1_798_785_662) + Duration::from_millis(114);
             let line = line(time, 7, &entry);
             assert_eq!(line, format!("2027-01-01T06:41:02.114Z 7 {text}\n"));

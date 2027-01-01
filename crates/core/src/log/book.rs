@@ -5,15 +5,15 @@
 //! The files of the log: one a day for each kind of process, and no more than a certain age and size.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use redshift_os::files::{Opening as _, free_space, make_folders};
 
-use super::Who;
 use super::entry::{Entry, Version, date, is_cut_off, line, stamp};
-use super::known::known;
+use super::known::{known, time_of};
+use super::{Past, Who};
 
 const DAY: Duration = Duration::from_hours(24);
 /// With today.
@@ -31,6 +31,8 @@ const LOOK_AFTER: u64 = 64 << 10;
 const LEAST_FREE: u64 = 64 << 20;
 /// Until it is tried again after a write failed.
 const REST: Duration = Duration::from_secs(60);
+/// Bytes of one file that are read to look back.
+const MOST_READ: u64 = 256 << 10;
 /// How long the same entry is only counted.
 const REPEAT: Duration = Duration::from_secs(60);
 
@@ -238,25 +240,49 @@ fn open(path: &Path) -> io::Result<File> {
     options.append(true).create(true).private().open(path)
 }
 
-/// The whole lines of all files from `at` on, by their time, each with who wrote it.
-pub(super) fn since(folder: &Path, at: SystemTime) -> Vec<String> {
+/// Reads only the end of each file. Of a line that no entry is written as, nothing is told.
+pub(super) fn since(folder: &Path, at: SystemTime) -> Past {
     let (day, first) = (date(at), stamp(at));
-    let mut lines = Vec::new();
+    let first = first.as_str();
+    let mut past = Past::default();
     for file in files(folder) {
         if file.date < day {
             continue;
         }
-        let bytes = std::fs::read(file.path).unwrap_or_default();
-        for line in String::from_utf8_lossy(&bytes).lines() {
-            if let Some((time, rest)) = known(line)
-                && time >= first.as_str()
-            {
-                lines.push(format!("{time} {} {rest}", file.who.name()));
+        let bytes = end_of(&file.path).unwrap_or_default();
+        let mut reaches_back = file.bytes <= MOST_READ;
+        for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+            let whole = line.strip_suffix(b"\n");
+            let text = whole.and_then(|line| std::str::from_utf8(line).ok());
+            let text = text.unwrap_or("?");
+            if time_of(text).is_some_and(|time| time < first) {
+                reaches_back = true;
+            } else if let Some((time, rest)) = known(text) {
+                let who = file.who.name();
+                past.lines.push(format!("{time} {who} {rest}"));
+            } else if !text.is_empty() {
+                past.left_out += 1;
             }
         }
+        past.is_cut |= !reaches_back;
     }
-    lines.sort_by(|one, other| one[..first.len()].cmp(&other[..first.len()]));
-    lines
+    let time = |line: &String| line[..first.len()].to_owned();
+    past.lines.sort_by_key(time);
+    past
+}
+
+/// The last lines of a file, as many as may be read.
+fn end_of(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    let begin = file.metadata()?.len().saturating_sub(MOST_READ);
+    file.seek(SeekFrom::Start(begin))?;
+    let mut bytes = Vec::new();
+    file.take(MOST_READ).read_to_end(&mut bytes)?;
+    if begin > 0 {
+        let line = bytes.iter().position(|byte| *byte == b'\n');
+        bytes.drain(..line.map_or(bytes.len(), |line| line + 1));
+    }
+    Ok(bytes)
 }
 
 struct Kept {
@@ -567,15 +593,73 @@ mod tests {
             std::fs::write(trial.folder.join(name), text).unwrap();
         }
         let half_a_day = Duration::from_hours(12);
-        let lines = since(&trial.folder, at(0) - half_a_day);
+        let past = since(&trial.folder, at(0) - half_a_day);
         let expected = [
             "2026-12-31T12:00:00.000Z host 2 ended",
             "2027-01-01T00:00:01.000Z app 3 again times=1",
             "2027-01-01T00:00:02.000Z host 4 vanished",
             "2027-01-01T00:00:02.000Z host 4 ended",
         ];
-        assert_eq!(lines, expected);
-        assert_eq!(since(&trial.folder.join("none"), at(0)).len(), 0);
+        assert_eq!(past.lines, expected);
+        assert_eq!((past.left_out, past.is_cut), (3, false));
+        assert_eq!(since(&trial.folder.join("none"), at(0)), Past::default());
+    }
+
+    /// The names are of what is in the line.
+    #[test]
+    fn nothing_that_somebody_else_wrote_is_told() {
+        let mut trial = Trial::begun();
+        trial.book.note(at(1), ended(1));
+        let path = trial.folder.join("host-2027-01-01.log");
+        let mut text = trial.read("host-2027-01-01.log");
+        let time = "2027-01-01T00:00:02.000Z";
+        for foreign in [
+            "Please look at the login page".to_owned(),
+            format!("{time} 7 said Please look at the login page"),
+            format!("{time} 7 could-not what=rm -rf build"),
+            format!("{time} 7 could-not what=/Users/jane/work/shop"),
+            format!("{time} 7 ended project=shop"),
+            format!("{time} 7 began version=0.1.0 macos=26.3 user=jane"),
+            format!("{time} 7 host is=janes-mac.local"),
+            format!("{time} 7 refused what=jane@example.com"),
+            format!("{time} 7 host is=\u{202e}tsol"),
+            format!("{time} 7 panicked at=/Users/jane/a.rs:1 said=\"no\""),
+            format!("{time} 7 host is={}", "shop".repeat(1000)),
+            format!("{time} 7 ended{time} 8 ended"),
+        ] {
+            text.push_str(&foreign);
+            text.push('\n');
+        }
+        let mut bytes = text.into_bytes();
+        bytes.extend_from_slice(b"\xff\xfe\n");
+        // It may still be written.
+        bytes.extend_from_slice(format!("{time} 7 ended").as_bytes());
+        std::fs::write(path, bytes).unwrap();
+        let past = since(&trial.folder, at(0));
+        let names: Vec<_> = past.lines.iter().map(|line| &line[25..]).collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(
+            names[0].starts_with("host 7 began ") && names[1].starts_with("host 7 agent-ended ")
+        );
+        assert_eq!((past.left_out, past.is_cut), (14, false));
+    }
+
+    #[test]
+    fn of_a_large_file_only_the_end_is_read() {
+        let trial = Trial::new();
+        std::fs::create_dir(&trial.folder).unwrap();
+        let of = |second: u64| line(at(second), 7, &Entry::Ended);
+        let text: String = (0..10_000).map(of).collect();
+        assert!(text.len() as u64 > MOST_READ);
+        std::fs::write(trial.folder.join("host-2027-01-01.log"), &text).unwrap();
+        let past = since(&trial.folder, at(0));
+        let read: usize = past.lines.iter().map(|line| line.len() - 4).sum();
+        assert!(read as u64 <= MOST_READ && read > 200_000, "{read}");
+        assert!(past.lines.last().unwrap().starts_with(&stamp(at(9_999))));
+        assert_eq!((past.left_out, past.is_cut), (0, true));
+        // All of the last minute is in what is read.
+        let past = since(&trial.folder, at(9_940));
+        assert_eq!((past.lines.len(), past.is_cut), (60, false));
     }
 
     #[test]

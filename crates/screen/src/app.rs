@@ -15,7 +15,7 @@ use crate::connection::{self, OwnHost, Quits, State, Trouble, User, Who};
 use crate::dialog::Dialog;
 use crate::drafts::Key;
 use crate::leaving::{self, About, Host, How, Leaving, Reply};
-use crate::log::Version;
+use crate::log::{Past, Version};
 use crate::machine::{self, Machines};
 use crate::menus::{self, Answering, Command, Item, List, Row, Seen};
 use crate::quitting;
@@ -89,7 +89,7 @@ pub enum Event {
     /// Answers [`Order::LookBack`].
     Noted {
         system: Version,
-        lines: Vec<String>,
+        past: Past,
     },
 }
 
@@ -221,8 +221,8 @@ impl App {
             Event::Did(Action::CloseReport) => does.push(Effect::CloseReport),
             Event::Did(action) => self.own.act(action, now, does),
             Event::Reports => does.push(Order::LookBack(report::LOOKS_BACK).into()),
-            Event::Noted { system, lines } => {
-                let report = self.make_report(&system, &lines);
+            Event::Noted { system, past } => {
+                let report = self.make_report(&system, &past);
                 does.push(Effect::OpenReport(report.snapshot()));
                 self.report = Some(report);
             }
@@ -265,14 +265,14 @@ impl App {
         effects
     }
 
-    fn make_report(&self, system: &Version, lines: &[String]) -> Report {
+    fn make_report(&self, system: &Version, past: &Past) -> Report {
         let connection = self.own.connection();
         let host = connection.version().map(|version| report::Host {
             version,
             is_silent: connection.is_silent(),
             agents: &self.menus().agents,
         });
-        let mut report = Report::new(system, &self.language, host.as_ref(), lines);
+        let mut report = Report::new(system, &self.language, host.as_ref(), past);
         if let Some(last) = &self.report {
             report.include_log(last.has_log());
         }
@@ -1178,7 +1178,10 @@ mod tests {
             );
             let noted = Event::Noted {
                 system: Version::of("26.3"),
-                lines: vec!["a line".into()],
+                past: Past {
+                    lines: vec!["a line".into()],
+                    ..Past::default()
+                },
             };
             match &self.app.on(noted, self.now)[..] {
                 [Effect::OpenReport(report)] => report.text.clone(),
