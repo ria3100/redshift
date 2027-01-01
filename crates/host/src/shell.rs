@@ -311,8 +311,8 @@ impl Shell {
         report: &Report,
     ) {
         // One of an earlier launch may have the port.
-        leftovers::wait();
-        if let Some((size, cell)) = carrier.await_fit(|| self.state().closes) {
+        let may_begin = leftovers::wait();
+        if let Some((size, cell)) = carrier.await_fit(|| !may_begin || self.state().closes) {
             match start(command, size, cell) {
                 Ok((device, child)) => {
                     let mut state = self.state();
@@ -1435,5 +1435,30 @@ pub(crate) mod tests {
         tried.told("ready");
         tried.enter(&"x".repeat(300_000));
         assert_eq!(tried.told("count"), "300000");
+    }
+
+    #[test]
+    fn a_shell_that_waits_for_leftovers_does_not_begin_when_the_host_ends() {
+        leftovers::testing::run_alone("shell::tests::waits_while_the_host_ends");
+    }
+
+    #[test]
+    #[ignore = "it is run by the test above"]
+    fn waits_while_the_host_ends() {
+        if !leftovers::testing::is_alone() {
+            return;
+        }
+        leftovers::testing::hold_up();
+        let (shell, carrier) = Shell::with_carrier().unwrap();
+        shell.0.reports.store(true, Ordering::Release);
+        let theirs = shell.clone();
+        let (command, report): (_, Report) = (Command::new("/bin/sh"), Arc::new(|| {}));
+        std::thread::spawn(move || {
+            let start: Start = |_, _, _| panic!("it begins");
+            theirs.supervise("s", command, start, Box::new(look), carrier, &report);
+        });
+        assert!(leftovers::let_nothing_begin());
+        assert!(shell.wait(), "it is over without being closed");
+        shell.line().let_go();
     }
 }

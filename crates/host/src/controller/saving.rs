@@ -142,6 +142,15 @@ impl State {
 
     /// Saves everything before the host ends, and waits for that.
     pub(super) fn save_at_last(&mut self) {
+        self.begin_last_save();
+        self.store.end();
+        // It is to say what conversations that could not be saved lack.
+        self.save_workspace();
+        self.tell_kept_drafts();
+    }
+
+    /// Has everything saved as it is now, without waiting for that.
+    pub(super) fn begin_last_save(&mut self) {
         for (session, live) in &self.lives {
             if !live.exchange.timeline.is_empty() {
                 self.save_items(session);
@@ -149,10 +158,6 @@ impl State {
         }
         self.save_workspace();
         self.save_all_drafts();
-        self.store.end();
-        // It is to say what conversations that could not be saved lack.
-        self.save_workspace();
-        self.tell_kept_drafts();
     }
 
     /// The screen may part once what is being written is saved, or cannot be.

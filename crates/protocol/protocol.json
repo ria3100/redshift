@@ -301,13 +301,13 @@
           "id": "text",
           "session": "text"
         },
-        "renameMachine": {
-          "machine": "text",
-          "name": "text"
-        },
         "removeQuote": {
           "quote": "text",
           "session": "text"
+        },
+        "renameMachine": {
+          "machine": "text",
+          "name": "text"
         },
         "renewConversation": {
           "session": "text"

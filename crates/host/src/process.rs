@@ -446,11 +446,11 @@ fn run(
     shared: &Arc<Mutex<Shared>>,
     report: &(impl Fn(Report) + Clone + Send + 'static),
 ) -> Report {
-    crate::leftovers::wait();
+    let may_begin = crate::leftovers::wait();
     if let Some(before) = spawn.after.take() {
         let _ = before.join();
     }
-    if lock(shared).stopped {
+    if !may_begin || lock(shared).stopped {
         return Report::Exited(String::new());
     }
     if !spawn.folder.is_dir() {
@@ -903,6 +903,27 @@ mod tests {
             guard: None,
         };
         Process::spawn(spawn, |_| {}).unwrap()
+    }
+
+    #[test]
+    fn an_agent_that_waits_for_leftovers_does_not_begin_when_the_host_ends() {
+        crate::leftovers::testing::run_alone("process::tests::waits_while_the_host_ends");
+    }
+
+    #[test]
+    #[ignore = "it is run by the test above"]
+    fn waits_while_the_host_ends() {
+        use crate::leftovers::testing::{hold_up, is_alone};
+        if !is_alone() {
+            return;
+        }
+        hold_up();
+        let order = order();
+        let process = that_says("begun", &order, None);
+        assert!(crate::leftovers::let_nothing_begin());
+        assert!(has_ended(&process));
+        assert!(!order.exists());
+        std::fs::remove_dir_all(order.parent().unwrap()).unwrap();
     }
 
     /// Waits for the thread of an agent, which ends once its end was told.

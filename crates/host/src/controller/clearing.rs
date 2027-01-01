@@ -87,7 +87,9 @@ fn tick() {
 fn put_right() {
     let cut_off = with(|state| state.maybe_cut_off()).unwrap_or_default();
     work::spawn(move || {
-        leftovers::wait();
+        if !leftovers::wait() {
+            return;
+        }
         let mended: Vec<_> = cut_off
             .into_iter()
             .filter(|(_, _, cleared)| cleared.worktree.root.exists())

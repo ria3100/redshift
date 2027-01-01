@@ -46,6 +46,8 @@ struct State {
     operations_left: Vec<LaunchedGroup>,
     /// Those of earlier launches are being ended.
     settles: bool,
+    /// The host ends, so nothing is to begin.
+    ends: bool,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -56,6 +58,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     operations: Vec::new(),
     operations_left: Vec::new(),
     settles: false,
+    ends: false,
 });
 static SETTLED: Condvar = Condvar::new();
 
@@ -139,14 +142,28 @@ fn settled(left: Vec<Launched>, operations: Vec<LaunchedGroup>) {
     SETTLED.notify_all();
 }
 
-/// Waits until no agent of an earlier launch is being ended. Not for the main thread.
-pub(crate) fn wait() {
-    let state = lock();
-    drop(
-        SETTLED
-            .wait_while(state, |state| state.settles)
-            .unwrap_or_else(PoisonError::into_inner),
-    );
+/// Waits until no agent of an earlier launch is being ended. Returns whether what waits may begin: if
+/// not, the host ends, and who asked does not hear of it any more. Not for the main thread.
+#[must_use]
+pub(crate) fn wait() -> bool {
+    let state = SETTLED
+        .wait_while(lock(), |state| state.settles && !state.ends)
+        .unwrap_or_else(PoisonError::into_inner);
+    !state.ends
+}
+
+/// The host ends: nothing that waits begins any more. Returns whether something may have waited.
+pub(crate) fn let_nothing_begin() -> bool {
+    let mut state = lock();
+    state.ends = true;
+    SETTLED.notify_all();
+    state.settles
+}
+
+/// Whether those of earlier launches are still being ended, which the system may hold up. They are on
+/// record for the next launch.
+pub(crate) fn is_settling() -> bool {
+    lock().settles
 }
 
 /// Whether an agent or an operation of an earlier launch may still work for `session`.
@@ -569,6 +586,38 @@ pub(crate) fn is_running_below(pid: i32, agent: u32, own: &Path) -> bool {
 
 pub(crate) fn is_program(pid: i32, own: &Path) -> bool {
     program(pid).is_some_and(|program| program == own)
+}
+
+/// What a host does that ends cannot be taken back in its process, so such a test has one of its own.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::process::Command;
+
+    use super::lock;
+
+    const ALONE: &str = "REDSHIFT_TEST_ALONE";
+
+    /// Runs the test `name`, which is ignored otherwise and begins with [`is_alone`].
+    pub(crate) fn run_alone(name: &str) {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--ignored", "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{said}{errors}");
+        assert!(said.contains("1 passed"), "{said}");
+    }
+
+    pub(crate) fn is_alone() -> bool {
+        std::env::var_os(ALONE).is_some()
+    }
+
+    /// As if the system did not return from a look at what an earlier launch left.
+    pub(crate) fn hold_up() {
+        lock().settles = true;
+    }
 }
 
 #[cfg(test)]

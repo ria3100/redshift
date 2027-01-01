@@ -170,9 +170,9 @@ impl Run {
 
     fn supervise(&self, order: &Order, look: Look, report: &Arc<dyn Fn() + Send + Sync>) {
         // One of an earlier launch may have the port.
-        leftovers::wait();
+        let may_begin = leftovers::wait();
         let began = Instant::now();
-        if !self.state().stops {
+        if may_begin && !self.state().stops {
             match start(order) {
                 Ok((child, reader)) => self.follow(order, child, reader, look, report),
                 Err(error) => self.state().problem = Some(error.to_string()),

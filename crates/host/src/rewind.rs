@@ -43,6 +43,12 @@ pub(crate) fn settle() {
     drop(writing());
 }
 
+/// As if Git wrote files until this is dropped.
+#[cfg(test)]
+pub(crate) fn hold_up() -> MutexGuard<'static, ()> {
+    writing()
+}
+
 /// What taking the files back does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Plan {
@@ -122,6 +128,9 @@ pub(crate) fn look(
 /// `report` runs on the main thread.
 pub(crate) fn begin(job: Job, report: impl FnOnce(Outcome) + Send + 'static) {
     spawn(move || {
+        if !leftovers::wait() {
+            return;
+        }
         let outcome = run(job).unwrap_or_else(|outcome| outcome);
         on_main(move || report(outcome));
     });
@@ -196,7 +205,6 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
         undoes,
         ..
     } = job;
-    leftovers::wait();
     if !has_ended(&job.agents, &session) {
         return Err(refused(tr!("rewind-not-stopped")));
     }

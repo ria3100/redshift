@@ -213,6 +213,9 @@ pub(crate) fn prepare(
     let running = Arc::new(Mutex::new(Running::default()));
     let theirs = running.clone();
     spawn(move || {
+        if !crate::leftovers::wait() {
+            return;
+        }
         let prepared = run(&preparation, &theirs);
         on_main(move || report(prepared));
     });
@@ -223,7 +226,6 @@ pub(crate) fn prepare(
 }
 
 fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
-    crate::leftovers::wait();
     let Some(repository) = repository(&preparation.folder) else {
         return without_git(preparation);
     };

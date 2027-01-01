@@ -199,7 +199,9 @@ impl State {
         let permissions = std::mem::take(&mut self.watching.permissions);
         self.watching.looks = true;
         crate::work::spawn(move || {
-            leftovers::wait();
+            if !leftovers::wait() {
+                return;
+            }
             let looked = watch::look(&folder, &watch, known, permissions);
             on_main(move || {
                 with(|state| state.looked(&session, watch.pull, stirs, looked));

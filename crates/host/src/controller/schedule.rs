@@ -37,7 +37,7 @@ use super::looking::Group;
 use super::notices::Notice;
 use super::question::{About, is_with};
 use super::screen::{Screen, ScreenId};
-use super::{From, Message, State, now, refresh_soon, report_error, with, worktree_of};
+use super::{From, Live, Message, State, now, refresh_soon, report_error, with, worktree_of};
 use crate::bots::{self, Found, Home, Read};
 use crate::leftovers;
 use crate::profile;
@@ -550,7 +550,8 @@ impl State {
             let worktrees = count_there(&worktrees);
             if worktrees >= MOST_WORKTREES {
                 // Until then none of them can go.
-                leftovers::wait();
+                // If the host ends, nobody hears what is found.
+                let _ = leftovers::wait();
             }
             Examined {
                 worktrees,
@@ -810,6 +811,28 @@ impl State {
         let _ = self.save_schedules();
         self.save_workspace();
         self.forget(session);
+    }
+
+    /// The host ends, and runs whose time had come still waited for what an earlier launch left. Their
+    /// time is to come again. One that the user began stays, so that they see that it was cut off.
+    pub(super) fn take_unbegun_runs_back(&mut self) {
+        let is_unbegun = |live: &Live| {
+            live.preparing.is_some()
+                && !live.begins
+                && live.waiting.iter().all(|message| message.from == From::App)
+        };
+        let all = self.scheduling.kept.all.iter();
+        let unbegun: Vec<(String, String)> = all
+            .filter_map(|schedule| {
+                let run = schedule.running().filter(|run| run.cause == Cause::Time)?;
+                let session = run.session.clone()?;
+                let live = self.lives.get(&session)?;
+                is_unbegun(live).then(|| (schedule.id.clone(), session))
+            })
+            .collect();
+        for (schedule, session) in unbegun {
+            self.take_run_back(&schedule, Cause::Time, &session);
+        }
     }
 
     /// Archives the sessions of earlier runs that the user has read and that left nothing to do.
@@ -1695,8 +1718,11 @@ fn skipped_item(skipped: Skipped) -> SkippedTimes {
 #[cfg(test)]
 mod tests {
     use std::process::Command;
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
 
     use redshift_agent::{Approval, Event};
+    use redshift_core::operation::{Kind, Operation};
     use redshift_core::timeline::ToolKind;
     use redshift_core::workspace::{BotAgent, Look};
 
@@ -1704,9 +1730,13 @@ mod tests {
     use super::super::attention::seen;
     use super::super::clearing::finish;
     use super::super::testing::{take, with_sessions};
-    use super::super::{STATE, add_screen, close_screen, open_screen, part_screen};
+    use super::super::{
+        STATE, add_screen, close_screen, open_screen, part_screen, perform, shut_down,
+    };
     use super::*;
     use crate::agent::testing::leaver;
+    use crate::leftovers::testing::{is_alone, run_alone};
+    use crate::operation::Run;
     use crate::process::testing::idle;
     use redshift_protocol::contract::{AgentMode, Departure};
     use redshift_protocol::message::Sight;
@@ -2921,5 +2951,103 @@ mod tests {
         finish(|_| {});
         assert_eq!(runs.gone(), ["r0"], "the user began it");
         assert!(runs.begins());
+    }
+
+    #[test]
+    fn nothing_is_lost_that_waits_for_leftovers_when_the_host_ends() {
+        run_alone("controller::schedule::tests::ends_while_leftovers_are_held_up");
+    }
+
+    #[test]
+    #[ignore = "it is run by the test above"]
+    fn ends_while_leftovers_are_held_up() {
+        if !is_alone() {
+            return;
+        }
+        let app = App::new();
+        let root = app.data.join("data");
+        let mark = app.data.join("mark");
+        leftovers::testing::hold_up();
+        on(|state| {
+            state.store = Store::in_line(&root, Box::new(|_| ())).unwrap();
+            state.say_for_schedule("a", "Look".into());
+            // Said by the user.
+            let agent = state.agent_of("b").unwrap();
+            let live = state.lives.get_mut("b").unwrap();
+            live.working_since = Some(now());
+            live.waiting = vec![Message::new(From::User, agent, "Fix it", &[])];
+            live.exchange.timeline.push(Item::user("Fix it"));
+            state.prepare("b");
+            state.workspace.projects[0].operations = vec![Operation {
+                id: "o".into(),
+                name: "Mark".into(),
+                command: format!("touch '{}'", mark.display()),
+                kind: Kind::Ends,
+            }];
+        });
+        let (session, operation) = ("c".into(), "o".into());
+        perform(AT, Action::RunOperation { session, operation });
+        assert!(on(|state| state.operations.all().any(Run::is_active)));
+        let began = Instant::now();
+        assert!(!shut_down(), "what is held up did not end");
+        assert!(began.elapsed() < Duration::from_secs(15));
+
+        let store = Store::new(&root);
+        let schedules = store.load_schedules(|_| 0).unwrap().unwrap();
+        let schedule = &schedules.all[0];
+        assert!(schedule.on && schedule.owed && schedule.runs.is_empty());
+        assert_eq!(schedule.failures, 0);
+        let workspace = store.load_workspace().unwrap().unwrap();
+        assert!(workspace.session("a").is_none(), "its run did not begin");
+        assert!(workspace.session("b").unwrap().cut_off);
+        let said = Timeline::restore(store.load_items("b").unwrap().unwrap());
+        assert_eq!(said.unheard()[0], Item::user("Fix it"));
+        assert!(!mark.exists());
+    }
+
+    #[test]
+    fn all_is_saved_before_the_end_waits_for_git() {
+        run_alone("controller::schedule::tests::ends_while_git_is_held_up");
+    }
+
+    #[test]
+    #[ignore = "it is run by the test above"]
+    fn ends_while_git_is_held_up() {
+        if !is_alone() {
+            return;
+        }
+        let app = App::new();
+        let root = app.data.join("data");
+        on(|state| {
+            state.store = Store::in_line(&root, Box::new(|_| ())).unwrap();
+            let live = state.lives.get_mut("b").unwrap();
+            live.working_since = Some(now());
+            live.exchange.timeline.push(Item::user("Fix it"));
+        });
+        let (holds, held) = channel();
+        let git = std::thread::spawn({
+            let root = root.clone();
+            move || {
+                let _writes = crate::rewind::hold_up();
+                holds.send(()).unwrap();
+                let store = Store::new(&root);
+                let began = Instant::now();
+                while began.elapsed() < Duration::from_secs(20) {
+                    if let Ok(Some(items)) = store.load_items("b") {
+                        return items;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Vec::new()
+            }
+        });
+        held.recv().unwrap();
+        assert!(shut_down());
+        assert_eq!(git.join().unwrap(), [Item::user("Fix it")]);
+        let store = Store::new(&root);
+        let last = Timeline::restore(store.load_items("b").unwrap().unwrap());
+        assert!(last.cut_off_at().is_some(), "what came later is saved too");
+        let workspace = store.load_workspace().unwrap().unwrap();
+        assert_eq!(workspace.session("b").unwrap().at_work, None);
     }
 }

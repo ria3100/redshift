@@ -609,6 +609,11 @@ pub fn set_terminal_shown(at: ScreenId, shown: bool) {
 #[must_use]
 pub fn shut_down() -> bool {
     with(|state| state.screens.iter_mut().for_each(Screen::hold));
+    if leftovers::let_nothing_begin() {
+        with(State::take_unbegun_runs_back);
+    }
+    // What is waited for below may be held up, and this process be killed then.
+    with(State::begin_last_save);
     let runs: Vec<Run> = with(|state| {
         let runs = state.operations.all().filter(|run| run.is_active());
         runs.cloned().collect()
@@ -657,6 +662,7 @@ pub fn shut_down() -> bool {
     // Dropped while it is not borrowed. That ends the agents.
     drop(STATE.take());
     has_ended &= crate::process::settle();
+    has_ended &= !leftovers::is_settling();
     // The data may go now, and the log with it.
     log::finish(log::Entry::Ended);
     redshift_protocol::place::discard_temporary();
