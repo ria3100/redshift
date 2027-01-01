@@ -37,6 +37,7 @@ pub mod saving;
 pub mod schedule;
 pub mod settings;
 pub mod spent;
+pub mod start;
 pub mod store;
 pub mod text;
 pub mod timeline;

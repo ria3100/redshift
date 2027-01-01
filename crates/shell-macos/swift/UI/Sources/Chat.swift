@@ -388,6 +388,16 @@ struct ChatScreen: View {
         .sheet(item: commands) { sheet in
             CommandEditor(sheet: sheet) { rust.send($0) }
         }
+        .sheet(item: pick) { pick in
+            if let session = model.snapshot.session { PullPicker(pick: pick, session: session.id) { rust.send($0) } }
+        }
+    }
+
+    private var pick: Binding<PullPick?> {
+        let session = model.snapshot.session?.id
+        return Binding { model.snapshot.pick } set: { new in
+            if new == nil, let session { rust.send(.pickPull(session: session, query: nil)) }
+        }
     }
 
     private var commands: Binding<CommandSheet?> {
@@ -1877,6 +1887,7 @@ private struct Composer: View {
                 Text(worktreeDetail)
             }
             Button(L10n.placeBranchChoose) { rust.send(.listBranches(session: session.id, query: "")) }
+            Button(L10n.startMenu) { rust.send(.pickPull(session: session.id, query: "")) }
             Toggle(isOn: Binding(get: { inFolder }, set: { _ in rust.send(.setPlace(session: session.id, inFolder: true)) })) {
                 Text(L10n.placeFolder)
                 Text(L10n.placeFolderDetail)

@@ -364,7 +364,7 @@ fn steps_to_sign_in(guide: Guide) -> Vec<SetupStep> {
     vec![setup_step(SetupKind::SignIn, guide.sign_in)]
 }
 
-fn trouble_item(trouble: &Trouble) -> GithubTrouble {
+pub(crate) fn trouble_item(trouble: &Trouble) -> GithubTrouble {
     let guide = github::GUIDE;
     let (kind, steps, said) = match trouble {
         Trouble::Missing => (TroubleKind::Missing, steps_to_install(guide), None),
@@ -385,6 +385,30 @@ fn trouble_item(trouble: &Trouble) -> GithubTrouble {
 
 pub(crate) fn activity_of(lives: &HashMap<String, Live>, session: &str) -> Activity {
     lives.get(session).map_or_default(Live::activity)
+}
+
+fn progress(session: Option<&Session>, live: Option<&Live>) -> SessionProgress {
+    if live
+        .and_then(|live| live.redo.as_ref())
+        .is_some_and(|redo| redo.runs)
+    {
+        SessionProgress::Rewinding
+    } else if session
+        .is_some_and(|session| matches!(session.place, Place::NewWorktree | Place::Cleared(_)))
+        && live.is_some_and(Live::prepares)
+    {
+        SessionProgress::Preparing
+    } else if live.is_some_and(Live::can_force_stop) {
+        SessionProgress::StopIsLate
+    } else if live.is_some_and(Live::is_stopping) {
+        SessionProgress::Stopping
+    } else if live.is_some_and(|live| live.working_since.is_none() && live.workers() > 0) {
+        SessionProgress::Workers
+    } else if live.is_some_and(|live| live.waits_for_subagents() && !live.errands.is_running()) {
+        SessionProgress::Subagents
+    } else {
+        SessionProgress::Agent
+    }
 }
 
 /// The chat with all of its rows (`keep` is 0).
@@ -457,32 +481,12 @@ pub(crate) fn chat(
         attachments: Vec::new(),
         completion: visit.and_then(|visit| visit.completion.clone()),
         branches: None,
+        pick: None,
         queue: session.map_or_else(Vec::new, |session| {
             session.queue.items().iter().map(queued).collect()
         }),
         queue_state: QueueState::Goes,
-        progress: if live
-            .and_then(|live| live.redo.as_ref())
-            .is_some_and(|redo| redo.runs)
-        {
-            SessionProgress::Rewinding
-        } else if session
-            .is_some_and(|session| matches!(session.place, Place::NewWorktree | Place::Cleared(_)))
-            && live.is_some_and(Live::prepares)
-        {
-            SessionProgress::Preparing
-        } else if live.is_some_and(Live::can_force_stop) {
-            SessionProgress::StopIsLate
-        } else if live.is_some_and(Live::is_stopping) {
-            SessionProgress::Stopping
-        } else if live.is_some_and(|live| live.working_since.is_none() && live.workers() > 0) {
-            SessionProgress::Workers
-        } else if live.is_some_and(|live| live.waits_for_subagents() && !live.errands.is_running())
-        {
-            SessionProgress::Subagents
-        } else {
-            SessionProgress::Agent
-        },
+        progress: progress(session, live),
         panels: screen.panels(),
         memory: screen.memory.as_ref().map(Remembered::item),
         commands: None,

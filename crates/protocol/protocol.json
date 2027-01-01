@@ -31,6 +31,7 @@
           "data": "text",
           "session": "text"
         },
+        "beginFromPull": {},
         "beginRedo": {
           "row": "u32",
           "session": "text"
@@ -234,6 +235,10 @@
         },
         "pickChoice": {
           "number": "u32",
+          "session": "text"
+        },
+        "pickPull": {
+          "query": "text?",
           "session": "text"
         },
         "queue": {
@@ -525,6 +530,10 @@
         "snooze": {
           "session": "text",
           "until": "SnoozeUntil"
+        },
+        "startPull": {
+          "number": "u32",
+          "session": "text"
         },
         "stop": {
           "session": "text"
@@ -932,6 +941,7 @@
         "memory": "MemorySheet?",
         "othersWaiting": "u32",
         "panels": "Panels",
+        "pick": "PullPick?",
         "progress": "SessionProgress",
         "queue": "[QueuedItem]",
         "queueState": "QueueState",
@@ -1748,6 +1758,31 @@
         "terminal": "bool"
       }
     },
+    "PickItem": {
+      "fields": {
+        "author": "text",
+        "branch": "text",
+        "canBegin": "bool",
+        "canPush": "bool",
+        "hasSession": "bool",
+        "isFork": "bool",
+        "number": "u32",
+        "state": "PullState",
+        "title": "text"
+      }
+    },
+    "PickMiss": {
+      "oneOf": {
+        "elsewhere": {},
+        "issue": {
+          "number": "u32"
+        },
+        "noSuch": {
+          "number": "u32"
+        },
+        "nothing": {}
+      }
+    },
     "PointedBot": {
       "fields": {
         "bot": "BotItem",
@@ -1916,6 +1951,17 @@
         "title": "text",
         "unreadFailures": "u32",
         "work": "PullWork?"
+      }
+    },
+    "PullPick": {
+      "fields": {
+        "id": "text",
+        "isCut": "bool",
+        "isLoading": "bool",
+        "items": "[PickItem]",
+        "miss": "PickMiss?",
+        "query": "text",
+        "trouble": "GithubTrouble?"
       }
     },
     "PullSnapshot": {

@@ -114,6 +114,8 @@ pub(super) fn chosen(
                 .map_err(|error| super::no_worktree(&error));
         }
         StartPoint::Local { branch } => (repository.base_here(branch).ok(), branch.clone()),
+        // `gh` checks it out.
+        StartPoint::Pull { pull } => (None, pull.head.clone()),
         StartPoint::Remote { remote, branch } => {
             let branch = RemoteBranch {
                 remote: remote.clone(),
@@ -141,6 +143,13 @@ pub(super) fn chosen(
         Ok(true) => Ok(base),
         Ok(false) => Err(tr!("place-branch-no-folder", branch = name)),
         Err(error) => Err(super::no_worktree(&error)),
+    }
+}
+
+/// Brings what is known here of `branch` up to date, if the remote answers in time.
+pub(super) fn freshen(repository: &Repository, branch: &RemoteBranch, running: &Mutex<Running>) {
+    if let Ok(shared) = repository.shared_dir() {
+        fetch(repository, &shared, branch).wait(running, Instant::now() + LIMIT);
     }
 }
 

@@ -40,6 +40,7 @@ mod saving;
 pub(crate) mod schedule;
 pub mod screen;
 mod show;
+mod start;
 mod stop;
 mod terminal;
 #[cfg(test)]
@@ -1171,6 +1172,9 @@ impl State {
             Action::EndDraft { session, number } => self.begin_end_draft(session, number),
             Action::ListBranches { session, query } => self.list_branches(at, &session, query),
             Action::SetStart { session, start } => self.set_start(at, &session, &start),
+            Action::PickPull { session, query } => self.pick_pull(at, &session, query),
+            Action::StartPull { session, number } => self.start_pull(at, &session, number),
+            Action::BeginFromPull {} => self.begin_from_pull(at),
             Action::DeleteComment { session, id } => {
                 if let Some(session) = self.workspace.session_mut(&session) {
                     session.comments.retain(|comment| comment.id != id);
@@ -2504,6 +2508,9 @@ impl State {
         if let Some(place) = prepared.place {
             entry.place = place;
             entry.starts_at = None;
+            if let Some(pull) = prepared.pull {
+                entry.pulls.remember(pull);
+            }
             self.read_publish(session);
             self.read_branches();
             self.save_workspace();
@@ -3243,6 +3250,7 @@ impl State {
                 session.latest_main = main.map(|main| snapshot::shown(main));
                 session.starts_at = self.start_name(&session.id);
                 chat.branches = self.branch_list(screen, &session.id);
+                chat.pick = self.pull_pick(screen, &session.id);
             }
             session.archive_stops = self.archive_stops(&session.id);
             session.usage = self.usage_item(&session.id);

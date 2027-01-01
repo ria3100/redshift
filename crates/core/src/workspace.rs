@@ -23,6 +23,7 @@ use crate::queue::{Queue, Saying};
 use crate::rewind::{Cut, Halfway};
 use crate::schedule::BotRef;
 use crate::settings::Defaults;
+use crate::start::PullStart;
 use crate::watch::{News, Watch};
 
 /// Characters of the first message used as a session's title.
@@ -166,6 +167,8 @@ pub enum StartPoint {
     Local { branch: String },
     /// A branch as it is at the remote when it begins.
     Remote { remote: String, branch: String },
+    /// The branch of a pull request, which is checked out under its own name.
+    Pull { pull: PullStart },
 }
 
 /// What an agent may do without asking, the strictest first.

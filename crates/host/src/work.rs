@@ -17,6 +17,7 @@ use redshift_agent::{Agent, Event};
 use redshift_core::clearing::Cleared;
 use redshift_core::completion::with_folders;
 use redshift_core::log;
+use redshift_core::pull::PullRef;
 use redshift_core::rewind::{Cut, Moment};
 use redshift_core::text::visible;
 use redshift_core::timeline::TurnChanges;
@@ -36,6 +37,7 @@ use crate::process::{command_of, find_program};
 use crate::rewind::from_git;
 
 pub(crate) mod latest;
+mod pull;
 
 /// A branch is named by the first message after this long without an answer.
 const NAMING_LIMIT: Duration = Duration::from_secs(15);
@@ -143,6 +145,8 @@ pub(crate) struct Prepared {
     pub(crate) moment: Option<Moment>,
     /// What to call the session.
     pub(crate) title: Option<String>,
+    /// The pull request that the worktree began with.
+    pub(crate) pull: Option<PullRef>,
     /// What the user should know about a worktree that was made.
     pub(crate) note: Option<String>,
     /// Why the turn cannot begin.
@@ -218,24 +222,7 @@ pub(crate) fn prepare(
 fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
     crate::leftovers::wait();
     let Some(repository) = repository(&preparation.folder) else {
-        if let Some(cleared) = &preparation.again {
-            let reason = tr!("clearing-no-branch", branch = cleared.branch.clone());
-            return Prepared {
-                problem: Some(tr!("clearing-not-made", reason = reason)),
-                ..Prepared::default()
-            };
-        }
-        if preparation.is_scheduled {
-            return Prepared {
-                problem: Some(tr!("schedules-no-repository")),
-                ..Prepared::default()
-            };
-        }
-        // Without Git there is nothing to prepare.
-        return Prepared {
-            place: preparation.worktree_for.is_some().then_some(Place::Folder),
-            ..Prepared::default()
-        };
+        return without_git(preparation);
     };
     if let Some(cleared) = &preparation.again {
         return make_again(preparation, &repository, cleared, running);
@@ -268,6 +255,9 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
             before: before(&repository, session),
             ..Prepared::default()
         };
+    }
+    if let Some(StartPoint::Pull { pull }) = &preparation.starts_at {
+        return pull::begin(preparation, &repository, pull, running);
     }
     let ((name, title), beginning) = std::thread::scope(|scope| {
         let beginning = scope.spawn(|| match &preparation.starts_at {
@@ -315,6 +305,22 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
         title,
         note,
         ..begin_in(preparation, &repository, worktree, running)
+    }
+}
+
+fn without_git(preparation: &Preparation) -> Prepared {
+    let problem = if let Some(cleared) = &preparation.again {
+        let reason = tr!("clearing-no-branch", branch = cleared.branch.clone());
+        Some(tr!("clearing-not-made", reason = reason))
+    } else {
+        (preparation.is_scheduled).then(|| tr!("schedules-no-repository"))
+    };
+    // There is nothing to prepare.
+    let goes_on = problem.is_none() && preparation.worktree_for.is_some();
+    Prepared {
+        place: goes_on.then_some(Place::Folder),
+        problem,
+        ..Prepared::default()
     }
 }
 

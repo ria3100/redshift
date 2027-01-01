@@ -182,6 +182,20 @@ private struct TroubleButton: View {
 
     private var guide: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
+            TroubleGuide(trouble: trouble)
+            Button(L10n.agentCheckAgain, action: check).buttonStyle(.normal)
+        }
+        .padding(Spacing.large)
+        .frame(width: troubleWidth, alignment: .leading)
+    }
+}
+
+/// What keeps GitHub from answering, and what to do about it.
+struct TroubleGuide: View {
+    let trouble: GithubTrouble
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
             VStack(alignment: .leading, spacing: Spacing.small) {
                 Text(trouble.title).textRole(.body, weight: .semibold)
                 if trouble.kind != .noAnswer { caption(L10n.githubNeeded) }
@@ -190,10 +204,8 @@ private struct TroubleButton: View {
             if !trouble.steps.isEmpty {
                 SetupGuide(steps: trouble.steps, name: L10n.githubName, page: trouble.page)
             }
-            Button(L10n.agentCheckAgain, action: check).buttonStyle(.normal)
         }
-        .padding(Spacing.large)
-        .frame(width: troubleWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func caption(_ text: String) -> some View {

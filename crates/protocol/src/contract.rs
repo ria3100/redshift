@@ -1003,6 +1003,36 @@ redshift_shape::contract! {
         is_chosen: bool,
     }
 
+    /// Pull requests that a new worktree can begin with.
+    struct PullPick {
+        id: String,
+        /// A number, an address or words.
+        query: String,
+        /// Those of an earlier query while it loads.
+        items: Vec<PickItem>,
+        is_loading: bool,
+        /// There are more than these.
+        is_cut: bool,
+        /// Why there is none.
+        miss: Option<PickMiss>,
+        trouble: Option<GithubTrouble>,
+    }
+
+    struct PickItem {
+        number: u32,
+        title: String,
+        author: String,
+        /// Its name on GitHub.
+        branch: String,
+        state: PullState,
+        is_fork: bool,
+        /// The user may push to its branch.
+        can_push: bool,
+        /// Another session has it, which is shown instead.
+        has_session: bool,
+        can_begin: bool,
+    }
+
     /// What the user may mean by what is typed.
     struct CompletionList {
         of: Completing,
@@ -1081,6 +1111,8 @@ redshift_shape::contract! {
         completion: Option<CompletionList>,
         /// While the user chooses the branch that the worktree begins at.
         branches: Option<BranchList>,
+        /// While the user chooses the pull request that the worktree begins with.
+        pick: Option<PullPick>,
         queue: Vec<QueuedItem>,
         queue_state: QueueState,
         progress: SessionProgress,
@@ -1512,6 +1544,15 @@ redshift_shape::contract! {
         Local { branch: String },
         /// As it is at the remote when it begins.
         Remote { remote: String, branch: String },
+    }
+
+    enum PickMiss {
+        Nothing {},
+        /// The number is that of an issue.
+        Issue { number: u32 },
+        NoSuch { number: u32 },
+        /// The address is of another repository.
+        Elsewhere {},
     }
 
     enum RunResult {
@@ -2009,6 +2050,12 @@ redshift_shape::contract! {
         ListBranches { session: String, query: Option<String> },
         /// One of `branches`, for a worktree of its own. That ends the list.
         SetStart { session: String, start: BranchStart },
+        /// Asks for the pull requests that `query` finds; without it, ends that.
+        PickPull { session: String, query: Option<String> },
+        /// One of `pick`, for a worktree of its own. That ends the list.
+        StartPull { session: String, number: u32 },
+        /// Lists them in a new session of the project that is shown.
+        BeginFromPull {},
         /// Shows all schedules, or those of a bot, which is one of the user's own without `project`.
         ShowSchedules { project: Option<String>, bot: Option<String> },
         /// Opens the sheet of a schedule, or of a new one.

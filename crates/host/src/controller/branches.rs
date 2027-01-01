@@ -29,7 +29,7 @@ pub(super) struct Listing {
 
 impl State {
     /// The session, if it can still be chosen where it works, and the folder of its project.
-    fn unsettled(&self, session: &str) -> Option<(&Session, PathBuf)> {
+    pub(super) fn unsettled(&self, session: &str) -> Option<(&Session, PathBuf)> {
         let entry = self.workspace.session(session)?;
         let project = self.workspace.project(&entry.project)?;
         (!entry.has_begun() && entry.place.is_open()).then(|| (entry, project.path.clone()))
@@ -108,6 +108,7 @@ impl State {
             StartPoint::Current => self.branches.get(&project)?.clone(),
             StartPoint::Local { branch } => branch.clone(),
             StartPoint::Remote { remote, branch } => format!("{remote}/{branch}"),
+            StartPoint::Pull { pull } => format!("#{}", pull.number),
         };
         Some(visible(&name).into_owned())
     }
@@ -120,15 +121,16 @@ impl State {
         let latest = self.latest_mains.get(&project);
         let current = self.branches.get(&project);
         let chosen = match &entry.starts_at {
-            None if latest.is_some() => BranchStart::LatestMain {},
-            None | Some(StartPoint::Current) => BranchStart::Current {},
-            Some(StartPoint::Local { branch }) => BranchStart::Local {
+            None if latest.is_some() => Some(BranchStart::LatestMain {}),
+            None | Some(StartPoint::Current) => Some(BranchStart::Current {}),
+            Some(StartPoint::Local { branch }) => Some(BranchStart::Local {
                 branch: branch.clone(),
-            },
-            Some(StartPoint::Remote { remote, branch }) => BranchStart::Remote {
+            }),
+            Some(StartPoint::Remote { remote, branch }) => Some(BranchStart::Remote {
                 remote: remote.clone(),
                 branch: branch.clone(),
-            },
+            }),
+            Some(StartPoint::Pull { .. }) => None,
         };
         let found = listing.found.iter();
         let local = found.clone().flat_map(|found| &found.local);
@@ -160,7 +162,7 @@ impl State {
             .filter(|(_, name)| has_all(name))
             .take(MAX_BRANCHES + 1)
             .map(|(start, name)| BranchItem {
-                is_chosen: start == chosen,
+                is_chosen: chosen.as_ref() == Some(&start),
                 start,
                 name: visible(&name).into_owned(),
             })

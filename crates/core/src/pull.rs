@@ -52,6 +52,12 @@ impl Pulls {
         self.0.iter().find(|pull| pull.branch == branch)
     }
 
+    pub fn has(&self, host: &str, repository: &str, number: u32) -> bool {
+        self.0
+            .iter()
+            .any(|pull| pull.host == host && pull.repository == repository && pull.number == number)
+    }
+
     /// `pull` takes the place of what its branch had. Returns whether that is new.
     pub fn remember(&mut self, pull: PullRef) -> bool {
         if self.on(&pull.branch) == Some(&pull) {

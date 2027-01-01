@@ -1478,6 +1478,50 @@ nonisolated public struct BranchItem: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct PullPick: Codable, Hashable, Sendable {
+    public var id: String
+    public var query: String
+    public var items: [PickItem]
+    public var isLoading: Bool
+    public var isCut: Bool
+    public var miss: PickMiss?
+    public var trouble: GithubTrouble?
+
+    public init(id: String, query: String, items: [PickItem], isLoading: Bool, isCut: Bool, miss: PickMiss?, trouble: GithubTrouble?) {
+        self.id = id
+        self.query = query
+        self.items = items
+        self.isLoading = isLoading
+        self.isCut = isCut
+        self.miss = miss
+        self.trouble = trouble
+    }
+}
+
+nonisolated public struct PickItem: Codable, Hashable, Sendable {
+    public var number: UInt32
+    public var title: String
+    public var author: String
+    public var branch: String
+    public var state: PullState
+    public var isFork: Bool
+    public var canPush: Bool
+    public var hasSession: Bool
+    public var canBegin: Bool
+
+    public init(number: UInt32, title: String, author: String, branch: String, state: PullState, isFork: Bool, canPush: Bool, hasSession: Bool, canBegin: Bool) {
+        self.number = number
+        self.title = title
+        self.author = author
+        self.branch = branch
+        self.state = state
+        self.isFork = isFork
+        self.canPush = canPush
+        self.hasSession = hasSession
+        self.canBegin = canBegin
+    }
+}
+
 nonisolated public struct CompletionList: Codable, Hashable, Sendable {
     public var of: Completing
     public var items: [CompletionItem]
@@ -1566,6 +1610,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var attachments: [AttachmentItem]
     public var completion: CompletionList?
     public var branches: BranchList?
+    public var pick: PullPick?
     public var queue: [QueuedItem]
     public var queueState: QueueState
     public var progress: SessionProgress
@@ -1583,7 +1628,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var isRecalled: Bool
     public var unsaved: String?
 
-    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, find: FindItem?, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, branches: BranchList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, takesMessage: Bool, canSendQueued: Bool, stop: StopItem?, departure: DepartureItem?, hearsWhileAsking: Bool, isRecalled: Bool, unsaved: String?) {
+    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, find: FindItem?, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, branches: BranchList?, pick: PullPick?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, takesMessage: Bool, canSendQueued: Bool, stop: StopItem?, departure: DepartureItem?, hearsWhileAsking: Bool, isRecalled: Bool, unsaved: String?) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -1601,6 +1646,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.attachments = attachments
         self.completion = completion
         self.branches = branches
+        self.pick = pick
         self.queue = queue
         self.queueState = queueState
         self.progress = progress
@@ -2860,6 +2906,49 @@ nonisolated public enum BranchStart: Codable, Hashable, Sendable {
             try container.encode("remote", forKey: .type)
             try container.encode(remote, forKey: .remote)
             try container.encode(branch, forKey: .branch)
+        }
+    }
+}
+
+nonisolated public enum PickMiss: Codable, Hashable, Sendable {
+    case nothing
+    case issue(number: UInt32)
+    case noSuch(number: UInt32)
+    case elsewhere
+
+    private enum CodingKeys: String, CodingKey {
+        case type, number
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "nothing":
+            self = .nothing
+        case "issue":
+            self = .issue(number: try container.decode(UInt32.self, forKey: .number))
+        case "noSuch":
+            self = .noSuch(number: try container.decode(UInt32.self, forKey: .number))
+        case "elsewhere":
+            self = .elsewhere
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .nothing:
+            try container.encode("nothing", forKey: .type)
+        case let .issue(number):
+            try container.encode("issue", forKey: .type)
+            try container.encode(number, forKey: .number)
+        case let .noSuch(number):
+            try container.encode("noSuch", forKey: .type)
+            try container.encode(number, forKey: .number)
+        case .elsewhere:
+            try container.encode("elsewhere", forKey: .type)
         }
     }
 }
@@ -5315,6 +5404,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setPlace(session: String, inFolder: Bool)
     case listBranches(session: String, query: String?)
     case setStart(session: String, start: BranchStart)
+    case pickPull(session: String, query: String?)
+    case startPull(session: String, number: UInt32)
+    case beginFromPull
     case showSchedules(project: String?, bot: String?)
     case editSchedule(schedule: String?)
     case closeSchedule(sheet: String)
@@ -5560,6 +5652,12 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .listBranches(session: try container.decode(String.self, forKey: .session), query: try container.decodeIfPresent(String.self, forKey: .query))
         case "setStart":
             self = .setStart(session: try container.decode(String.self, forKey: .session), start: try container.decode(BranchStart.self, forKey: .start))
+        case "pickPull":
+            self = .pickPull(session: try container.decode(String.self, forKey: .session), query: try container.decodeIfPresent(String.self, forKey: .query))
+        case "startPull":
+            self = .startPull(session: try container.decode(String.self, forKey: .session), number: try container.decode(UInt32.self, forKey: .number))
+        case "beginFromPull":
+            self = .beginFromPull
         case "showSchedules":
             self = .showSchedules(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot))
         case "editSchedule":
@@ -6045,6 +6143,16 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("setStart", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(start, forKey: .start)
+        case let .pickPull(session, query):
+            try container.encode("pickPull", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encodeIfPresent(query, forKey: .query)
+        case let .startPull(session, number):
+            try container.encode("startPull", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(number, forKey: .number)
+        case .beginFromPull:
+            try container.encode("beginFromPull", forKey: .type)
         case let .showSchedules(project, bot):
             try container.encode("showSchedules", forKey: .type)
             try container.encodeIfPresent(project, forKey: .project)

@@ -39,6 +39,15 @@ pub struct NewWorktree {
     pub base_branch: Option<String>,
 }
 
+/// A worktree without a branch, until one is checked out in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detached {
+    pub root: PathBuf,
+    /// The folder in it that corresponds to the project's. It is not there if what is checked out
+    /// has none.
+    pub folder: PathBuf,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stats {
     pub files: usize,
@@ -390,6 +399,47 @@ impl Repository {
 
     fn uncommitted(&self) -> io::Result<usize> {
         self.count_changes(None)
+    }
+
+    /// Makes a worktree in `parent` at the current commit, without a branch. Its folder is called
+    /// as with [`Self::add_worktree_at`].
+    pub fn add_detached_worktree(
+        &self,
+        parent: &Path,
+        name: &str,
+        reserved: &[PathBuf],
+    ) -> io::Result<Detached> {
+        let prefix = self.run(&["rev-parse", "--show-prefix"])?;
+        std::fs::create_dir_all(parent)?;
+        let name = folder_name(name);
+        let root = (1..=MAX_ATTEMPTS)
+            .map(|attempt| match attempt {
+                1 => parent.join(&name),
+                n => parent.join(format!("{name}-{n}")),
+            })
+            .find(|root| !reserved.contains(root) && root.symlink_metadata().is_err())
+            .ok_or_else(|| io::Error::from(ErrorKind::AlreadyExists))?;
+        let path = text_of(&root)?;
+        self.run(&["worktree", "add", "--quiet", "--detach", "--", path])?;
+        let folder = match prefix.trim_end_matches('/') {
+            "" => root.clone(),
+            prefix => root.join(prefix),
+        };
+        Ok(Detached { root, folder })
+    }
+
+    /// The worktree that has `branch` checked out, if there is one.
+    pub fn worktree_on(&self, branch: &str) -> io::Result<Option<PathBuf>> {
+        let wanted = format!("branch refs/heads/{branch}");
+        let mut root = None;
+        for line in self.worktrees()? {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                root = Some(PathBuf::from(path));
+            } else if line == wanted {
+                return Ok(root);
+            }
+        }
+        Ok(None)
     }
 
     /// The files with changes that would be lost with the folder. As [`Self::uncommitted`], and also
@@ -1356,6 +1406,41 @@ pub(crate) mod tests {
             .unwrap();
         assert!(repository.commit("refs/heads/fix").is_ok(), "it stays");
         assert!(repository.commit("refs/heads/work").is_err(), "unused");
+    }
+
+    #[test]
+    fn a_detached_worktree_takes_a_folder_and_no_branch() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let add = |reserved: &[PathBuf]| {
+            let made = repository.add_detached_worktree(parent, "fix/keys", reserved);
+            made.unwrap()
+        };
+        let first = add(&[]);
+        assert_eq!(first.root, parent.join("fix-keys"));
+        assert_eq!(first.folder, parent.join("fix-keys/sub"));
+        assert!(first.folder.join("a.txt").is_file(), "checked out");
+        assert_eq!(repository.at(&first.folder).branch(), None);
+        assert_eq!(
+            add(&[parent.join("fix-keys-2")]).root,
+            parent.join("fix-keys-3")
+        );
+        assert_eq!(repository.branches().unwrap().local, ["main"]);
+    }
+
+    #[test]
+    fn the_worktree_that_uses_a_branch_is_found() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let made = repository.add_worktree(parent, "fix", &[]).unwrap();
+        repository.run(&["branch", "free"]).unwrap();
+        let on = |branch: &str| repository.worktree_on(branch).unwrap();
+        let project = repository.folder.parent().unwrap().to_path_buf();
+        assert_eq!(on("fix"), Some(made.root));
+        assert_eq!(on("main"), Some(project));
+        assert_eq!((on("free"), on("fi")), (None, None));
     }
 
     #[test]

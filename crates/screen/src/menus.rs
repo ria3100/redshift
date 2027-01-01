@@ -30,6 +30,7 @@ pub enum Command {
     QuitAndStop,
     NewSession,
     NewSessionInFolder,
+    NewSessionFromPull,
     AddProject,
     NewSchedule,
     FindInChat,
@@ -159,6 +160,8 @@ pub enum Choice {
     NewWorktree,
     /// Opens the list of branches that a worktree can start from.
     StartBranch,
+    /// Opens the list of pull requests that it can start with.
+    StartPull,
     ProjectFolder,
 }
 
@@ -325,6 +328,7 @@ fn choices(list: List, setup: &Setup) -> Vec<(String, Choice)> {
         List::Places => vec![
             (tr!("place-worktree"), Choice::NewWorktree),
             (tr!("place-branch-choose"), Choice::StartBranch),
+            (tr!("start-menu"), Choice::StartPull),
             (tr!("place-folder"), Choice::ProjectFolder),
         ],
     }
@@ -356,7 +360,7 @@ impl Choice {
                 (can, current == Some(choice))
             }
             Self::NewWorktree => (setup.can_choose_place, setup.place != SessionPlace::Folder),
-            Self::StartBranch => return Item::enabled(setup.can_choose_place),
+            Self::StartBranch | Self::StartPull => return Item::enabled(setup.can_choose_place),
             Self::ProjectFolder => (setup.can_choose_place, setup.place == SessionPlace::Folder),
         };
         Item::enabled(can).marked(is_on)
@@ -375,6 +379,10 @@ impl Choice {
             Self::NewWorktree | Self::ProjectFolder => Action::SetPlace {
                 session,
                 in_folder: *self == Self::ProjectFolder,
+            },
+            Self::StartPull => Action::PickPull {
+                session,
+                query: Some(String::new()),
             },
             Self::StartBranch => Action::ListBranches {
                 session,
@@ -466,9 +474,10 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         | Command::ToggleChanges
         | Command::TogglePull
         | Command::ToggleTerminal => true,
-        Command::NewSession | Command::NewSessionInFolder | Command::NewSchedule => {
-            !menus.projects.is_empty()
-        }
+        Command::NewSession
+        | Command::NewSessionInFolder
+        | Command::NewSessionFromPull
+        | Command::NewSchedule => !menus.projects.is_empty(),
         Command::ShowSessions => return Item::enabled(true).marked(!menus.shows_schedules),
         Command::ShowSchedules => return Item::enabled(true).marked(menus.shows_schedules),
         Command::NextWaiting => menus.others_wait,
@@ -646,6 +655,7 @@ impl Command {
             self,
             Self::NewSession
                 | Self::NewSessionInFolder
+                | Self::NewSessionFromPull
                 | Self::AddProject
                 | Self::NewSchedule
                 | Self::FindInChat
@@ -668,7 +678,7 @@ impl Command {
                 | Self::RunOperation(_)
                 | Self::NewTerminal
                 | Self::EditCommands
-                | Self::Choose(Choice::StartBranch)
+                | Self::Choose(Choice::StartBranch | Choice::StartPull)
                 | Self::RemoveProject(_)
                 | Self::RunAgain(_)
                 | Self::QuoteRun(_)
@@ -687,6 +697,7 @@ impl Command {
                 bot: None,
                 in_folder: *self == Self::NewSessionInFolder,
             },
+            Self::NewSessionFromPull => Action::BeginFromPull {},
             Self::AddProject => Action::AddProject,
             Self::RemoveProject(project) => Action::RemoveProject {
                 project: project.clone(),
@@ -787,6 +798,7 @@ impl Command {
             | Self::QuitAndStop
             | Self::NewSession
             | Self::NewSessionInFolder
+            | Self::NewSessionFromPull
             | Self::AddProject
             | Self::RemoveProject(_)
             | Self::NewSchedule
@@ -864,7 +876,7 @@ mod tests {
     use crate::drafts::Drafts;
     use crate::questions::{Inquiry, Questions};
 
-    fn all() -> [Command; 68] {
+    fn all() -> [Command; 69] {
         [
             Command::OpenLicenses,
             Command::OpenHelp,
@@ -874,6 +886,7 @@ mod tests {
             Command::QuitAndStop,
             Command::NewSession,
             Command::NewSessionInFolder,
+            Command::NewSessionFromPull,
             Command::AddProject,
             Command::NewSchedule,
             Command::FindInChat,
@@ -1112,6 +1125,7 @@ mod tests {
                 &[
                     Command::NewSession,
                     Command::NewSessionInFolder,
+                    Command::NewSessionFromPull,
                     Command::NewSchedule,
                 ],
             ),
@@ -1575,6 +1589,7 @@ mod tests {
             Command::OpenSettings,
             Command::NewSession,
             Command::NewSessionInFolder,
+            Command::NewSessionFromPull,
             Command::AddProject,
             Command::NewSchedule,
             Command::ShowSessions,
@@ -1777,12 +1792,22 @@ mod tests {
             (
                 List::Places,
                 |_| {},
-                &["*New worktree", "Choose Starting Branch…", "Project folder"],
+                &[
+                    "*New worktree",
+                    "Choose Starting Branch…",
+                    "From a Pull Request…",
+                    "Project folder",
+                ],
             ),
             (
                 List::Places,
                 |it| it.place = SessionPlace::Folder,
-                &["New worktree", "Choose Starting Branch…", "*Project folder"],
+                &[
+                    "New worktree",
+                    "Choose Starting Branch…",
+                    "From a Pull Request…",
+                    "*Project folder",
+                ],
             ),
             (
                 List::Places,
@@ -1790,6 +1815,7 @@ mod tests {
                 &[
                     "(*New worktree)",
                     "(Choose Starting Branch…)",
+                    "(From a Pull Request…)",
                     "(Project folder)",
                 ],
             ),
@@ -1866,9 +1892,10 @@ mod tests {
                 1,
                 json!({ "type": "listBranches", "query": "" }),
             ),
+            (List::Places, 2, json!({ "type": "pickPull", "query": "" })),
             (
                 List::Places,
-                2,
+                3,
                 json!({ "type": "setPlace", "inFolder": true }),
             ),
         ];

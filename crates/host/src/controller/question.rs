@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use redshift_core::attention::Snooze;
 use redshift_core::id::new_id;
 use redshift_core::schedule::{BotRef, Schedule};
+use redshift_core::start::PullStart;
 use redshift_core::text::visible;
 use redshift_core::workspace::{Mode, Place};
 use redshift_os::{after, time_offset};
@@ -113,6 +114,12 @@ pub(super) enum About {
         branch: String,
     },
     Merge(Box<Deal>),
+    /// To begin with the code of someone else, which the setup command and the agent may run.
+    ForeignPull {
+        session: String,
+        pull: PullStart,
+        author: String,
+    },
 }
 
 impl About {
@@ -230,6 +237,12 @@ impl State {
         }
     }
 
+    fn rename(&mut self, session: &str, name: &str) {
+        if let Some(session) = self.workspace.session_mut(session) {
+            session.rename(&visible(name));
+        }
+    }
+
     /// In the language of the screen. `None` if there is nothing to ask any more.
     fn question(&self, at: ScreenId, about: &About) -> Option<Question> {
         self.made_for(at, |_| self.question_about(about)).flatten()
@@ -271,17 +284,16 @@ impl State {
                     button: tr!("rename-button"),
                 }
             }
-            About::FullByDefault => Question::Confirm {
-                title: tr!("dialog-default-full-title"),
-                message: tr!("dialog-default-full-message"),
-                button: tr!("dialog-default-full-confirm"),
-            },
+            About::FullByDefault => question_of_full_access(),
             About::PushToMain {
                 session,
                 step,
                 branch,
             } => self.question_of_main(session, *step, branch)?,
             About::Merge(deal) => self.question_of_merge(deal)?,
+            About::ForeignPull {
+                session, author, ..
+            } => self.question_of_foreign_pull(session, author)?,
             About::RemoveProject { project, going } => self.question_of_project(project, going)?,
             About::DeleteSession { session, kept } => {
                 let entry = self.workspace.session(session)?;
@@ -394,6 +406,14 @@ impl State {
             0 => message,
             count => format!("{message}\n\n{}", tr!("schedules-go-too", count = count)),
         }
+    }
+}
+
+fn question_of_full_access() -> Question {
+    Question::Confirm {
+        title: tr!("dialog-default-full-title"),
+        message: tr!("dialog-default-full-message"),
+        button: tr!("dialog-default-full-confirm"),
     }
 }
 
@@ -523,18 +543,17 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
             with(|state| state.go_step(at, &session, step));
         }
         (About::Merge(deal), Answer::Confirmed) => merge::begin(at, *deal),
+        (About::ForeignPull { session, pull, .. }, Answer::Confirmed) => {
+            with(|state| state.begin_with_pull(&session, pull));
+        }
         (About::Snooze { session }, Answer::Time { seconds: until }) => {
             with(|state| state.snooze(&session, until));
         }
         (About::Rename { session }, Answer::Text { text: name }) => {
             // An automatic name that the user left as it was is not theirs.
-            let is_same = matches!(asked, Question::Text { text, .. } if *text == name);
-            with(|state| {
-                let session = state.workspace.session_mut(&session);
-                if let Some(session) = session.filter(|_| !is_same) {
-                    session.rename(&visible(&name));
-                }
-            });
+            if !matches!(asked, Question::Text { text, .. } if *text == name) {
+                with(|state| state.rename(&session, &name));
+            }
         }
         (About::AddProject, Answer::Paths { paths }) => {
             if let Some(folder) = paths.first() {

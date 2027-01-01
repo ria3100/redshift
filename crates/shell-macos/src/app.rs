@@ -266,6 +266,11 @@ define_class!(
             choose(self.mtm(), item);
         }
 
+        #[unsafe(method(newSessionFromPull:))]
+        fn new_session_from_pull(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
         #[unsafe(method(newSchedule:))]
         fn new_schedule(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);

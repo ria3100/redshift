@@ -18,6 +18,7 @@ use super::operation::Sheet as CommandSheet;
 use super::question::Questions;
 use super::schedule::{History, OnlyBot, Sheet as ScheduleSheet};
 use super::show::Feed;
+use super::start::Pick;
 use crate::changes::Changes;
 use crate::exchange::{Done, Opened};
 use redshift_i18n::language;
@@ -112,6 +113,8 @@ pub(crate) struct Visit {
     pub(super) files: Vec<String>,
     /// While the user chooses the branch that the worktree begins at.
     pub(super) branches: Option<Listing>,
+    /// While the user chooses the pull request that it begins with.
+    pub(super) pick: Option<Pick>,
     /// In the conversation with the agent.
     opened: Opened,
     /// In those of bots and workers, by the ID of the conversation.
