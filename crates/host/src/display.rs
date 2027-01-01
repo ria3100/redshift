@@ -12,6 +12,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use redshift_core::log;
 use redshift_vt::{CellSize, Colors, Error, Size, Terminal, screen_length};
 
 use redshift_protocol::message::Found;
@@ -236,12 +237,12 @@ impl Display {
                     }
                     self.changed();
                 }
-                Err(error) => eprintln!("redshift: a terminal did not take its size: {error}"),
+                Err(error) => log::could_not_for("give a terminal its size", error),
             }
         }
         match self.terminal.set_colors(&fit.colors) {
             Ok(told) => answer.extend(told),
-            Err(error) => eprintln!("redshift: a terminal did not take its colors: {error}"),
+            Err(error) => log::could_not_for("give a terminal its colors", error),
         }
         (answer, self.size() == (fit.size, fit.cell))
     }
@@ -374,7 +375,7 @@ fn snapshot(terminal: &Terminal, is_all: bool, most: usize) -> Option<(Vec<u8>, 
     let mut snapshot = terminal.snapshot().ok()?;
     let is_too_large = snapshot.len() > most;
     if is_too_large {
-        eprintln!("redshift: the history of a shell is too large to show");
+        log::could_not_for("show the history of a shell", "it is too large");
     }
     if is_too_large || !is_all {
         snapshot.truncate(screen_length(&snapshot).ok()?);

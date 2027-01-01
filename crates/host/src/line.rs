@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use redshift_core::log;
 use redshift_vt::{CellSize, Size};
 
 use crate::controller::screen::ScreenId;
@@ -298,7 +299,7 @@ impl Carrier {
                     if (size, cell) != before
                         && let Err(error) = resize(size, cell)
                     {
-                        eprintln!("redshift: could not resize a shell: {error}");
+                        log::could_not("resize a shell", &error);
                     }
                     self.tell(screen, News::Fitted(number, is_done));
                 }

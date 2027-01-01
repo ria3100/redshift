@@ -12,6 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use redshift_agent::Agent;
+use redshift_core::log;
 use redshift_core::rewind::{Commits, Cut, Facts, Moment, Moved, Obstacle, Rewind, Stage, judge};
 use redshift_core::saving::Failing;
 use redshift_core::store::{Saved, Store};
@@ -281,7 +282,7 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
         None => store.remove_rewind(&session),
     };
     if let Err(error) = restored {
-        eprintln!("redshift: could not save what undoes a rewind: {error}");
+        log::could_not("save what undoes a rewind", &error);
     }
     Err(refused(tr!("rewind-put-back", reason = text)))
 }
@@ -315,7 +316,7 @@ pub(crate) fn release(folder: PathBuf, session: String, all: bool) {
             return;
         };
         if let Err(error) = repository.release(&session, (!all).then_some(SAVED)) {
-            eprintln!("redshift: could not remove references: {error}");
+            log::could_not("remove references", &error);
         }
     });
 }

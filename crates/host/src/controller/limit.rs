@@ -5,6 +5,7 @@
 //! Sessions whose agent reached its usage limit: they go on after the reset if the user wants that.
 
 use redshift_core::limit::{Hit, Limit, Offer, Stage};
+use redshift_core::log;
 use redshift_core::saving::Failing;
 use redshift_core::store::Saved;
 use redshift_core::timeline::{Item, Notice, Reason};
@@ -290,7 +291,7 @@ impl State {
             return;
         };
         if let Err(error) = saved {
-            eprintln!("redshift: a session does not go on, as that could not be saved: {error}");
+            log::could_not("go on after the limit, as that is not saved", error);
         }
         if saved.is_err() || !is_ready {
             entry.limit = Some(before);

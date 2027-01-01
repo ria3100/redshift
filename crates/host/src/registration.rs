@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use redshift_core::id::new_id;
 use redshift_core::launched::{Keeper, Registered};
+use redshift_core::log;
 use redshift_core::store::Store;
 use redshift_os::bundle_id;
 use redshift_os::login_item::{Agent, State};
@@ -226,7 +227,7 @@ fn turn_on(service: &dyn Service, data: &Path, own: &Registered) -> Result<(), S
     };
     renew(service, data, own).inspect_err(|_| {
         if !was_on && let Err(error) = turn_off(service, data) {
-            eprintln!("redshift: the keeper is still registered: {error}");
+            log::could_not_for("take the registration of the keeper back", error);
         }
     })
 }

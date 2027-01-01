@@ -9,6 +9,7 @@
 //! keeper that waits by then puts in its own. One that is there when a keeper starts is from before.
 
 use redshift_core::launched::Login;
+use redshift_core::log;
 use redshift_core::store::Store;
 
 /// That of this process.
@@ -40,17 +41,17 @@ pub fn begin_unclaimed(store: &Store) {
 /// A failure is only told: the host ends all the same.
 fn save(store: &Store, login: Option<Login>) {
     let Some(login) = login else {
-        eprintln!("redshift: the login of this process is not known");
+        log::could_not_for("note that the host was stopped", "this login is not known");
         return;
     };
     if let Err(error) = store.save_rest(&login) {
-        eprintln!("redshift: could not save that the host was stopped: {error}");
+        log::could_not("note that the host was stopped", &error);
     }
 }
 
 pub fn end(store: &Store) {
     if let Err(error) = store.remove_rest() {
-        eprintln!("redshift: could not remove that the host was stopped: {error}");
+        log::could_not("forget that the host was stopped", &error);
     }
 }
 

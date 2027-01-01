@@ -14,6 +14,7 @@ use redshift_core::agent::AgentId;
 use redshift_core::clearing::is_time;
 use redshift_core::id::new_id;
 use redshift_core::limit::{Limit, Stage};
+use redshift_core::log;
 use redshift_core::saving::Failing;
 use redshift_core::schedule::{
     Beginning, BotRef, Cause, Ending, MOST_WORKTREES, Plan, Run, RunState, Schedule, Schedules,
@@ -286,7 +287,7 @@ impl State {
     fn save_schedules(&self) -> std::io::Result<()> {
         self.store
             .save_schedules(&self.scheduling.kept)
-            .inspect_err(|error| eprintln!("redshift: could not save the schedules: {error}"))
+            .inspect_err(|error| log::could_not("save the schedules", error))
     }
 
     /// Finds out which times have come, and begins what is to be done.

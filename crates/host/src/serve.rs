@@ -133,11 +133,15 @@ fn listen(data: &Path) -> Result<()> {
                         if let Some((token, role)) = admit::admit(&stream, &data) {
                             soon(move || let_in(&stream, token, role));
                         } else {
-                            eprintln!("redshift: refused a process that may not ask for anything");
+                            log::refused(
+                                "the host",
+                                None,
+                                "a process that may not ask for anything",
+                            );
                         }
                     }
                     Err(error) => {
-                        eprintln!("redshift: could not let a screen in: {error}");
+                        log::could_not("let a screen in", &error);
                         // It may be that too many files are open.
                         std::thread::sleep(PAUSE);
                     }
@@ -247,7 +251,7 @@ fn let_in(stream: &UnixStream, token: Token, role: Role) {
         soon(move || {
             // Else it would end the program, as this runs in a block of the system's.
             if catch_unwind(AssertUnwindSafe(|| hear(id, what))).is_err() {
-                eprintln!("redshift: what a screen sent was dropped after a panic");
+                log::could_not_for("do what a screen sent", "a panic");
             }
         });
     });
@@ -269,7 +273,7 @@ fn let_in(stream: &UnixStream, token: Token, role: Role) {
             };
             GUESTS.with_borrow_mut(|guests| guests.push(guest));
         }
-        Err(error) => eprintln!("redshift: could not let a screen in: {error}"),
+        Err(error) => log::could_not("let a screen in", &error),
     }
     forget_if_unused_later(id);
 }

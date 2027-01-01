@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use redshift_core::attention::Alert;
+use redshift_core::log;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Reason};
 use redshift_core::watch::{Input, Local, Remark, Rounds, Seen, Turn, TurnResult, Wait, Watch};
@@ -218,7 +219,7 @@ impl State {
         let Look { seen, local } = match looked.result {
             Ok(look) => look,
             Err(trouble) => {
-                eprintln!("redshift: could not look at a pull request: {trouble:?}");
+                log::could_not_for("look at a pull request", format_args!("{trouble:?}"));
                 self.watching.rounds.heard(session, looked.heard, now());
                 let view = self.watching.views.entry(session.to_owned()).or_default();
                 view.trouble = Some(trouble);
@@ -522,7 +523,7 @@ impl State {
                         }
                     }
                     Err(error) => {
-                        eprintln!("redshift: could not push for the watch: {error}");
+                        log::could_not("push for the watch", &error);
                         if let Some(watch) = state.watch_mut(&owner) {
                             let said = tail_of(error.to_string().as_bytes());
                             watch.push_problem = Some(visible(&said).into_owned());

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use redshift_core::log;
 use redshift_os::shell::{login_shell, usual_folders};
 
 use crate::check;
@@ -69,7 +70,7 @@ pub(crate) fn login_path() -> String {
 fn ask() -> Option<String> {
     let answered = check::answer(login_shell("printf %s \"$PATH\""), "", LIMIT);
     if answered.is_none() {
-        eprintln!("redshift: the login shell did not tell its PATH");
+        log::could_not_for("ask the login shell for its PATH", "no answer");
     }
     let path = answered?.said.trim().to_owned();
     (!path.is_empty()).then_some(path)

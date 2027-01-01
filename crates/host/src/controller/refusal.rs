@@ -5,6 +5,7 @@
 //! Why an action from a screen is not done. Screens offer only what can be done, so this happens
 //! when things changed while the action was on its way.
 
+use redshift_core::log;
 use redshift_protocol::contract::Action;
 use redshift_protocol::message::{Refusal, Revision, ToScreen};
 
@@ -35,7 +36,11 @@ impl State {
     fn allows(&mut self, at: ScreenId, number: u32, action: &Action) -> bool {
         let why = self.refusal(at, action);
         if let Some(why) = why {
-            eprintln!("redshift: action {number} is not done: {why:?}");
+            log::refused(
+                "an action",
+                Some(word(why)),
+                format_args!("a screen: {why:?}"),
+            );
             self.send_to(at, ToScreen::Refused { number, why });
         }
         why.is_none()
@@ -89,6 +94,17 @@ impl State {
         let session = self.workspace.session(session);
         let is_there = session.is_some_and(|it| it.queue.items().iter().any(|item| item.id == id));
         (!is_there).then_some(Refusal::Gone)
+    }
+}
+
+/// For the log.
+fn word(why: Refusal) -> &'static str {
+    match why {
+        Refusal::Unknown => "unknown",
+        Refusal::Gone => "gone",
+        Refusal::Elsewhere => "elsewhere",
+        Refusal::NotShown => "not shown",
+        Refusal::Busy => "busy",
     }
 }
 

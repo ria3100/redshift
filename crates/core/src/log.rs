@@ -9,6 +9,8 @@
 mod book;
 mod entry;
 
+use std::fmt::Display;
+use std::io;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,7 +18,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, s
 use std::time::{Duration, SystemTime};
 
 use book::Book;
-pub use entry::{Entry, Exit, Fault, Spot, Tag, Version};
+pub use entry::{Entry, Exit, Fault, Spot, Tag, Unusable, Version};
 
 /// Entries that wait for the disk. What comes when there are more is only counted.
 const MOST_WAITING: usize = 1000;
@@ -68,6 +70,33 @@ pub fn note(entry: Entry) {
     {
         LOST.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// The same with words for a developer, which may have anything in them and are never kept. They go to
+/// the standard error output of a debug build, or of a process that has no log, as a command.
+pub fn tell(entry: Entry, words: impl Display) {
+    if cfg!(debug_assertions) || ORDERS.get().is_none() {
+        redshift_os::eprintln!("redshift: {words}");
+    }
+    note(entry);
+}
+
+pub fn could_not(what: &'static str, error: &io::Error) {
+    let fault = Some(error.into());
+    let words = format_args!("could not {what}: {error}");
+    tell(Entry::CouldNot { what, fault }, words);
+}
+
+/// For an error that is not of the system. Only its words tell what it was, so it is not kept.
+pub fn could_not_for(what: &'static str, why: impl Display) {
+    let words = format_args!("could not {what}: {why}");
+    tell(Entry::CouldNot { what, fault: None }, words);
+}
+
+/// `who` are words for a developer.
+pub fn refused(what: &'static str, why: Option<&'static str>, who: impl Display) {
+    let words = format_args!("refused {what} to {who}");
+    tell(Entry::Refused { what, why }, words);
 }
 
 /// Notes what may be the last of this process, and waits a moment until it is on the disk.
@@ -130,6 +159,9 @@ mod tests {
         let folder = std::env::var_os(FOLDER).unwrap();
         open(folder.into(), Who::App);
         let of_the_user = String::from("caf\u{e9} of the user");
+        could_not("open the door", &io::Error::other(of_the_user.clone()));
+        could_not_for("look", &of_the_user);
+        refused("the host", Some("it is late"), &of_the_user);
         let threads = [
             std::thread::spawn(|| panic!("only from the code")),
             std::thread::spawn(move || {
@@ -145,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn a_panic_is_noted_without_what_it_was_about() {
+    fn a_panic_and_a_failure_are_noted_without_what_they_were_about() {
         let folder = std::env::temp_dir().join(format!("redshift-log-{}", crate::id::new_id()));
         let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "log::tests::it_panics", "--ignored"])
@@ -165,6 +197,9 @@ mod tests {
         );
         assert_eq!(text.matches(" panicked ").count(), 2, "{text}");
         assert!(!text.contains("caf") && !text.contains("user"), "{text}");
+        assert!(has(" could-not what=open-the-door kind=Other"), "{text}");
+        assert!(has(" could-not what=look"), "{text}");
+        assert!(has(" refused what=the-host why=it-is-late"), "{text}");
         assert!(has(" ended"), "{text}");
     }
 }

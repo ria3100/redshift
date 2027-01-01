@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
+use redshift_core::log;
 use redshift_os::group::{Member, started_by};
 
 use crate::leftovers::while_there;
@@ -92,7 +93,7 @@ fn watch() {
             }
         });
         if let Err(error) = watches {
-            eprintln!("redshift: could not start a thread: {error}");
+            log::could_not("start a thread", &error);
         }
     });
 }

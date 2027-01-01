@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use redshift_core::clearing::{Cleared, Due, Hindered, Hindrance, is_time};
+use redshift_core::log;
 use redshift_core::operation::{Outcome, Phase};
 use redshift_core::saving::Failing;
 use redshift_core::schedule::MOST_WORKTREES;
@@ -406,7 +407,7 @@ fn remove(project: &Path, cleared: &Cleared, kept: &Kept, drops_branch: bool) ->
     match work::clear(&repository, cleared, drops_branch) {
         Ok(without_branch) => End::Gone { without_branch },
         Err(error) => {
-            eprintln!("redshift: could not delete a worktree: {error:?}");
+            log::could_not_for("delete a worktree", format_args!("{error:?}"));
             if work::is_worktree(&cleared.worktree, &cleared.branch) {
                 End::Stays
             } else {

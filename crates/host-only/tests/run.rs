@@ -253,7 +253,7 @@ fn it_runs_as_a_host_that_only_this_program_can_talk_to() {
     let _ = stranger.set_read_timeout(Some(PATIENCE));
     let heard = stranger.read(&mut [0]).unwrap();
     assert_eq!(heard, 0, "the host greets a stranger");
-    assert!(place.log().contains("refused a process"), "{}", place.log());
+    assert!(place.log().contains("refused the host"), "{}", place.log());
 
     let logs = fs::read_dir(place.data().join("logs")).expect("it notes what it does");
     let notes: Vec<_> = logs.map(|file| file.unwrap().path()).collect();

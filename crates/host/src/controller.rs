@@ -389,10 +389,8 @@ fn now() -> i64 {
         .unwrap_or_default()
 }
 
-fn report_error<T>(what: &str, result: std::io::Result<T>) -> Option<T> {
-    result
-        .inspect_err(|error| eprintln!("redshift: could not {what}: {error}"))
-        .ok()
+fn report_error<T>(what: &'static str, result: std::io::Result<T>) -> Option<T> {
+    result.inspect_err(|error| log::could_not(what, error)).ok()
 }
 
 /// Loads what was saved. Screens get what is for them through `carry_out`, once they are open.
@@ -422,7 +420,7 @@ pub fn load(carry_out: CarryOut) {
     for session in &mut workspace.sessions {
         let rewind = store.load_rewind(&session.id);
         if let Err(error) = &rewind {
-            eprintln!("redshift: could not read an undo: {error}");
+            log::could_not("read an undo", error);
         }
         if let Some(halfway) = Halfway::found(&rewind) {
             session.stop_halfway(halfway);
@@ -2484,7 +2482,7 @@ impl State {
         if let Err(error) = saved
             && !reports.is_empty()
         {
-            eprintln!("redshift: what others answered waits, as it could not be saved: {error}");
+            log::could_not("go on with what others answered, as it is not saved", error);
             self.owe(session, &reports.ids);
             self.save_items(session);
             reports = errand::Reports::default();

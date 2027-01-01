@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use redshift_agent::{Edits, Gate, GateFile};
+use redshift_core::log;
 use redshift_os::files::{Folder, Opening as _, make_folder, make_folders, set_folder};
 use redshift_os::local::{UnixListener, UnixStream};
 use redshift_os::peer::Token;
@@ -162,7 +163,8 @@ fn attend(listener: &UnixListener, state: &State, own: &Path, gate: &Gate) {
         let agent = state.agent.load(Ordering::Acquire);
         let peer = peer(&stream);
         if !peer.is_some_and(|peer| leftovers::is_running_below(peer, agent, own)) {
-            eprintln!("redshift: refused a process that does not ask for the agent: {peer:?}");
+            let who = format_args!("a process that does not ask for the agent: {peer:?}");
+            log::refused("the gate", None, who);
             continue;
         }
         let _ = reply(&stream, || {

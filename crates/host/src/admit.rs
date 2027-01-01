@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
+use redshift_core::log;
 use redshift_os::files::{Opening as _, is_private_folder, make_folders, make_private, rewrite};
 use redshift_os::local::{SocketAddr, UnixListener, UnixStream};
 use redshift_os::peer::{Token, has_argument};
@@ -181,7 +182,8 @@ pub(crate) fn admit(stream: &UnixStream, data: &Path) -> Option<(Token, Role)> {
             return None;
         }
         if let Err(reason) = remote_login::check(token.pid()) {
-            eprintln!("redshift: refused a connection from another machine: {reason}");
+            let who = format_args!("another machine: {reason}");
+            log::refused("the host", Some(reason), who);
             return None;
         }
     }

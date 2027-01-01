@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use redshift_core::find::{Place, Places};
 use redshift_core::fold::{Folded, byte_ranges};
+use redshift_core::log;
 use redshift_protocol::message::{Found, FoundAt};
 use redshift_vt::{LONGEST_LINE, Mark, Size, Terminal};
 
@@ -260,7 +261,7 @@ impl Seek {
         let passage = match terminal.passage(from.into(), PART, PART_BYTES) {
             Ok(passage) => passage,
             Err(error) => {
-                eprintln!("redshift: could not look through a terminal: {error}");
+                log::could_not_for("look through a terminal", error);
                 return u32::MAX;
             }
         };

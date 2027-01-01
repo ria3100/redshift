@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use redshift_core::launched::{
     Found, FoundGroup, Identity, Known, Launched, LaunchedGroup, Verdict,
 };
+use redshift_core::log;
 use redshift_core::operation::{Step, Stop};
 use redshift_core::saving::Failing;
 use redshift_core::store::{Saved, Store};
@@ -70,7 +71,7 @@ impl State {
         };
         let all: Vec<Launched> = self.left.iter().chain(&self.running).cloned().collect();
         if let Err(error) = store.save_agents(&all) {
-            eprintln!("redshift: could not save the running agents: {error}");
+            log::could_not("save the running agents", &error);
         }
     }
 
@@ -81,7 +82,7 @@ impl State {
         let all = self.operations_left.iter().chain(&self.operations);
         let all: Vec<LaunchedGroup> = all.cloned().collect();
         if let Err(error) = store.save_operations(&all) {
-            eprintln!("redshift: could not save the running operations: {error}");
+            log::could_not("save the running operations", &error);
         }
     }
 }
@@ -93,14 +94,14 @@ pub(crate) fn begin(store: Store, tell: impl FnOnce(Vec<LaunchedGroup>) + Send +
     match store.load_agents() {
         Ok(saved) => state.left = saved.unwrap_or_default(),
         Err(error) => {
-            eprintln!("redshift: could not read the agents of the last launch: {error}");
+            log::could_not("read the agents of the last launch", &error);
             state.unknown = true;
         }
     }
     match store.load_operations() {
         Ok(saved) => state.operations_left = saved.unwrap_or_default(),
         Err(error) => {
-            eprintln!("redshift: could not read the operations of the last launch: {error}");
+            log::could_not("read the operations of the last launch", &error);
             state.unknown = true;
         }
     }
@@ -122,7 +123,7 @@ pub(crate) fn begin(store: Store, tell: impl FnOnce(Vec<LaunchedGroup>) + Send +
             }
         });
     if let Err(error) = spawned {
-        eprintln!("redshift: could not start a thread: {error}");
+        log::could_not("start a thread", &error);
         lock().settles = false;
         SETTLED.notify_all();
     }
@@ -214,7 +215,7 @@ impl Kept {
     /// Saves which program it runs, which changes when it was started by a script.
     pub(crate) fn update(&self) {
         let Some(identity) = identity(self.pid) else {
-            eprintln!("redshift: could not identify an agent's process");
+            log::could_not_for("identify the process of an agent", "it is gone");
             return;
         };
         let mut state = lock();
@@ -352,7 +353,7 @@ pub(crate) fn end_packs(packs: &mut [(Pack, Signal)]) {
             Step::GiveUp => {
                 let left = packs.iter().flat_map(|(pack, _)| &pack.members);
                 let left: Vec<i32> = left.map(|member| member.pid).collect();
-                eprintln!("redshift: processes that were killed are still there: {left:?}");
+                log::could_not_for("kill processes", format_args!("{left:?} are still there"));
                 break;
             }
         }

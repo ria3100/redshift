@@ -80,7 +80,7 @@ pub(crate) enum Change {
 }
 
 impl Change {
-    pub(crate) fn make(&self) -> io::Result<()> {
+    fn make(&self) -> io::Result<()> {
         match self {
             Self::Write { path, bytes } => write(path, bytes),
             Self::Append { path, line, most } => append(path, line, *most),
@@ -92,6 +92,15 @@ impl Change {
                 clear(folder, |path| self.removes(path))
             }
         }
+    }
+
+    /// The same, and a failure is noted.
+    pub(crate) fn make_or_note(&self) -> io::Result<()> {
+        self.make().inspect_err(|error| {
+            let (what, fault) = (self.what(), error.into());
+            let words = format_args!("could not save: {error}");
+            log::tell(log::Entry::SaveFailed { what, fault }, words);
+        })
     }
 
     /// For the log, which has no names of files.
@@ -387,7 +396,7 @@ impl Line {
         let mut state = lock(&self.0.state);
         if state.has_ended {
             drop(state);
-            return change.make();
+            return change.make_or_note();
         }
         if let Change::Write { path, bytes } = &change {
             let hash = sha256(bytes);
@@ -606,7 +615,7 @@ fn make(shared: &Shared, change: &Change, heard: &dyn Fn(Option<Trouble>)) {
     let mut pauses = PAUSES.iter();
     let mut last_try = false;
     loop {
-        let result = change.make();
+        let result = change.make_or_note();
         let mut state = lock(&shared.state);
         let Some(job) = &mut state.current else {
             return;
@@ -634,11 +643,6 @@ fn make(shared: &Shared, change: &Change, heard: &dyn Fn(Option<Trouble>)) {
             }
             Err(error) => error,
         };
-        eprintln!("redshift: could not save: {error}");
-        log::note(log::Entry::SaveFailed {
-            what: change.what(),
-            fault: error.into(),
-        });
         let trouble = if matches!(
             error.kind(),
             ErrorKind::StorageFull | ErrorKind::QuotaExceeded

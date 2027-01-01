@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use redshift_core::log;
 use redshift_os::process::own_program;
 use redshift_os::{after, soon};
 use redshift_protocol::marks;
@@ -175,7 +176,7 @@ fn apart(work: Work) {
 }
 
 fn complain(error: &str) {
-    eprintln!("redshift: the registration of the keeper: {error}");
+    log::could_not_for("register the keeper", error);
 }
 
 fn worked(number: u64, work: Work, failed: bool, standing: Option<Standing>) {

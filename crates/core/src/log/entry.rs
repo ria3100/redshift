@@ -39,6 +39,21 @@ pub enum Entry {
         what: &'static str,
         fault: Fault,
     },
+    /// `what` is as in "could not open the door".
+    CouldNot {
+        what: &'static str,
+        fault: Option<Fault>,
+    },
+    /// Somebody who may not have `what`.
+    Refused {
+        what: &'static str,
+        why: Option<&'static str>,
+    },
+    /// Something between a screen and the host, which is known by its size alone.
+    Message {
+        is: Unusable,
+        bytes: usize,
+    },
     AgentEnded {
         session: Tag,
         agent: &'static str,
@@ -71,6 +86,9 @@ impl Entry {
             Self::Failed { .. } => FAILED,
             Self::Panicked { .. } => "panicked",
             Self::SaveFailed { .. } => "save-failed",
+            Self::CouldNot { .. } => "could-not",
+            Self::Refused { .. } => "refused",
+            Self::Message { .. } => "message",
             Self::AgentEnded { .. } => "agent-ended",
             Self::Again { .. } => "again",
             Self::LeftOut { .. } => "left-out",
@@ -100,6 +118,15 @@ impl fmt::Display for Entry {
                 Ok(())
             }
             Self::SaveFailed { what, fault } => write!(out, " what={what} {fault}"),
+            Self::CouldNot { what, fault } => {
+                write!(out, " what={}", Joined(what))?;
+                fault.map_or(Ok(()), |fault| write!(out, " {fault}"))
+            }
+            Self::Refused { what, why } => {
+                write!(out, " what={}", Joined(what))?;
+                why.map_or(Ok(()), |why| write!(out, " why={}", Joined(why)))
+            }
+            Self::Message { is, bytes } => write!(out, " {is} bytes={bytes}"),
             Self::AgentEnded {
                 session,
                 agent,
@@ -117,6 +144,42 @@ impl fmt::Display for Entry {
                 had_no_room,
             } => write!(out, " entries={entries} disk-full={had_no_room}"),
             Self::Vanished | Self::Ended | Self::DayIsFull => Ok(()),
+        }
+    }
+}
+
+/// Words from the code as one.
+struct Joined(&'static str);
+
+impl fmt::Display for Joined {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (at, word) in self.0.split(' ').enumerate() {
+            if at > 0 {
+                out.write_str("-")?;
+            }
+            out.write_str(word)?;
+        }
+        Ok(())
+    }
+}
+
+/// Why a message could not be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unusable {
+    /// It was not sent.
+    TooLarge,
+    /// Another version may know it.
+    Unknown,
+    /// `at` is how far it could be read.
+    Unreadable { at: usize },
+}
+
+impl fmt::Display for Unusable {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge => out.write_str("is=too-large"),
+            Self::Unknown => out.write_str("is=unknown"),
+            Self::Unreadable { at } => write!(out, "is=unreadable at={at}"),
         }
     }
 }
@@ -332,6 +395,34 @@ mod tests {
                 "save-failed what=workspace kind=StorageFull errno=28",
             ),
             (
+                Entry::CouldNot {
+                    what: "start a thread",
+                    fault: Some(fault),
+                },
+                "could-not what=start-a-thread kind=StorageFull",
+            ),
+            (
+                Entry::CouldNot {
+                    what: "look at a pull request",
+                    fault: None,
+                },
+                "could-not what=look-at-a-pull-request",
+            ),
+            (
+                Entry::Refused {
+                    what: "the relay",
+                    why: Some("it is another program"),
+                },
+                "refused what=the-relay why=it-is-another-program",
+            ),
+            (
+                Entry::Message {
+                    is: Unusable::Unreadable { at: 3 },
+                    bytes: 70,
+                },
+                "message is=unreadable at=3 bytes=70",
+            ),
+            (
                 Entry::AgentEnded {
                     session,
                     agent: "claude",
@@ -352,7 +443,10 @@ mod tests {
             let time = at(1_798_785_662) + Duration::from_millis(114);
             let line = line(time, 7, &entry);
             assert_eq!(line, format!("2027-01-01T06:41:02.114Z 7 {text}\n"));
-            assert!(!line.contains("me"), "{line}");
+            assert!(
+                !line.contains("Users") && !line.contains("secret"),
+                "{line}"
+            );
         }
     }
 

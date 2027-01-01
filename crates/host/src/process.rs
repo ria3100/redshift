@@ -131,7 +131,7 @@ impl Endings {
                 let _ending = ending;
                 end();
             })
-            .inspect_err(|error| eprintln!("redshift: could not start a thread: {error}"))
+            .inspect_err(|error| log::could_not("start a thread", error))
             .ok()
     }
 
@@ -412,7 +412,7 @@ fn writer(mut to: impl Write + Send + 'static) -> Sender<String> {
             }
         });
     if let Err(error) = writer {
-        eprintln!("redshift: could not start a thread: {error}");
+        log::could_not("start a thread", &error);
     }
     lines
 }
@@ -486,8 +486,8 @@ fn run(
     let door = spawn.door.take();
     let attended = door.map(|door| door.attend(agent, report.clone()));
     let _attended = attended.and_then(|attended| {
-        let failed = |error| eprintln!("redshift: could not wait for the agent's relay: {error}");
-        attended.map_err(failed).ok()
+        let failed = |error: &_| log::could_not("wait for the relay of an agent", error);
+        attended.inspect_err(failed).ok()
     });
     if let (Some(stdin), Some(stdout)) = (stdin, stdout) {
         let send = report.clone();
@@ -523,7 +523,7 @@ fn lines_of(stdout: ChildStdout, pid: u32) -> Box<dyn Iterator<Item = std::io::R
     match Output::new(&stdout, pid.cast_signed()) {
         Ok(output) => Box::new(BufReader::new(output).lines()),
         Err(error) => {
-            eprintln!("redshift: could not wait for the end of an agent: {error}");
+            log::could_not("wait for the end of an agent", &error);
             Box::new(BufReader::new(stdout).lines())
         }
     }

@@ -11,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use redshift_core::bot::{folder_name, is_folder_name};
+use redshift_core::log;
 use redshift_core::memory::{INDEX, Note, TOPICS, merged};
 use redshift_os::files::{Opening as _, make_folder, open_without_links as open};
 use redshift_os::sha256;
@@ -89,7 +90,7 @@ impl Memory {
         }
         // An empty folder makes way; one with something in it does not.
         std::fs::rename(&from, &to).map_err(|error| {
-            eprintln!("redshift: could not move what bots remember: {error}");
+            log::could_not("move what bots remember", &error);
             from
         })
     }

@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::message::Work;
+use redshift_core::log;
 
 /// Written by the script.
 const MARK: &str = "host.update";
@@ -88,7 +89,7 @@ fn remove(file: &Path) -> Result<()> {
 
 fn told(result: Result<()>) {
     if let Err(error) = result {
-        eprintln!("redshift: the mark of an update: {error}");
+        log::could_not("mark an update", &error);
     }
 }
 

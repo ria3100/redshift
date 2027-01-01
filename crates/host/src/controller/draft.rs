@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use redshift_core::draft::{Drafts, Filled, Inquiry, Remark, Waiting};
 use redshift_core::errand::{Errand, Said};
 use redshift_core::id::new_id;
+use redshift_core::log;
 use redshift_core::recall::Recalled;
 use redshift_core::saving::Failing;
 use redshift_core::store::{Saved, Store};
@@ -294,7 +295,7 @@ impl State {
         entry.is_save_due = false;
         let saved = self.store.save_drafts(session, &entry.drafts);
         if let Err(error) = &saved {
-            eprintln!("redshift: could not save what is being written: {error}");
+            log::could_not("save what is being written", error);
         }
         let count = entry.unsaved.len();
         if count == 0 {

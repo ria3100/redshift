@@ -9,6 +9,7 @@
 
 use std::io::{Error, ErrorKind, Read, Result, Write};
 
+use redshift_core::log::{self, Unusable};
 use redshift_shape::is_unknown;
 use serde::Serialize;
 
@@ -50,6 +51,12 @@ impl Lane {
     }
 }
 
+/// Notes an envelope of so many bytes.
+fn tell(is: Unusable, bytes: usize) {
+    let words = format_args!("an envelope of {bytes} bytes: {is:?}");
+    log::tell(log::Entry::Message { is, bytes }, words);
+}
+
 /// An envelope of which some was sent.
 pub(crate) struct Sealed {
     lane: Lane,
@@ -63,15 +70,13 @@ impl Sealed {
     pub(crate) fn new(value: &impl Serialize, lane: Lane, limit: usize) -> Option<Self> {
         let mut bytes = vec![0; HEAD];
         if let Err(error) = serde_json::to_writer(&mut bytes, value) {
-            eprintln!(
-                "redshift: an envelope could not be made: {:?}",
-                error.classify()
-            );
+            let why = format_args!("{:?}", error.classify());
+            log::could_not_for("make an envelope", why);
             return None;
         }
         let length = bytes.len() - HEAD;
         if length > limit {
-            eprintln!("redshift: an envelope of {length} bytes is too large to send");
+            tell(Unusable::TooLarge, length);
             return None;
         }
         let sent = 0;
@@ -149,8 +154,12 @@ impl Reader {
         let mut head = [0; HEAD];
         from.read_exact(&mut head)?;
         let [lane, flags, high, low] = head;
-        let refuse = |why: &str| {
-            eprintln!("redshift: a connection is ended, as a piece {why}");
+        let refuse = |why| {
+            log::refused(
+                "more of a connection",
+                Some(why),
+                format_args!("a piece that {why}"),
+            );
             Err(Error::from(ErrorKind::InvalidData))
         };
         let Some(lane) = Lane::of(lane) else {
@@ -182,15 +191,12 @@ impl Reader {
         Ok(match read(&bytes) {
             Ok(value) => Opened::Whole(value),
             Err(error) if is_unknown(&error) => {
-                eprintln!("redshift: something unknown is left out");
+                tell(Unusable::Unknown, bytes.len());
                 Opened::Unknown(lane)
             }
             Err(error) => {
-                let (kind, column) = (error.classify(), error.column());
-                let length = bytes.len();
-                eprintln!(
-                    "redshift: an envelope of {length} bytes is unreadable: {kind:?} at {column}"
-                );
+                let at = error.column();
+                tell(Unusable::Unreadable { at }, bytes.len());
                 Opened::Unreadable
             }
         })

@@ -198,7 +198,7 @@ impl Store {
                 let files: io::Result<_> = files.iter().map(|file| self.path_of(*file)).collect();
                 line.put(change, files?)
             }
-            None => change.make(),
+            None => change.make_or_note(),
         }
     }
 

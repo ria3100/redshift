@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use redshift_agent::RELAY_TOKEN;
 use redshift_core::id::new_id;
+use redshift_core::log;
 use redshift_os::files::make_folder;
 use redshift_os::local::{UnixListener, UnixStream};
 use redshift_os::on_main;
@@ -102,7 +103,8 @@ impl Door {
             if peer.is_some_and(|peer| self.is_relay(peer, agent, own)) {
                 return Some(stream);
             }
-            eprintln!("redshift: refused a process that is not the agent's relay: {peer:?}");
+            let who = format_args!("a process that is not the agent's relay: {peer:?}");
+            log::refused("the door of the relay", None, who);
         }
     }
 

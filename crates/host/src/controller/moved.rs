@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use redshift_core::log;
 use redshift_core::text::visible;
 use redshift_core::workspace::{Activity, Origin, Place};
 use redshift_os::sha256;
@@ -108,7 +109,8 @@ fn rejoin(folder: &Path, from: &Path, trees: Vec<Tree>) -> Vec<String> {
             .map(|repository| repository.rejoin(root, from));
         done.is_some_and(|done| {
             done.inspect_err(|error| {
-                eprintln!("redshift: left {} as it is: {error}", root.display());
+                let why = format_args!("{}: {error}", root.display());
+                log::could_not_for("connect a worktree", why);
             })
             .is_ok()
         })

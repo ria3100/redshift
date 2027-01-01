@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use redshift_agent::{Agent, Event};
 use redshift_core::clearing::Cleared;
 use redshift_core::completion::with_folders;
+use redshift_core::log;
 use redshift_core::rewind::{Cut, Moment};
 use redshift_core::text::visible;
 use redshift_core::timeline::TurnChanges;
@@ -67,7 +68,7 @@ pub(crate) fn spawn(work: impl FnOnce() + Send + 'static) {
         .name("session-work".into())
         .spawn(work)
     {
-        eprintln!("redshift: could not start a thread: {error}");
+        log::could_not("start a thread", &error);
     }
 }
 
@@ -381,7 +382,7 @@ pub(crate) fn bring_back(repository: &Repository, cleared: &Cleared) -> Result<S
         return Ok(head);
     }
     if let Err(error) = repository.clear_worktree(&worktree.root, false) {
-        eprintln!("redshift: could not remove a worktree: {error:?}");
+        log::could_not_for("remove a worktree", format_args!("{error:?}"));
     }
     Err(tr!("clearing-no-folder", folder = folder(&worktree.folder)))
 }
@@ -405,7 +406,7 @@ pub(crate) fn clear(
     }
     let gone = repository.delete_unused_branch(&cleared.branch, &cleared.head);
     Ok(gone.unwrap_or_else(|error| {
-        eprintln!("redshift: could not delete a branch: {error}");
+        log::could_not("delete a branch", &error);
         false
     }))
 }
@@ -443,7 +444,7 @@ fn moment(repository: &Repository, session: &str) -> Option<Moment> {
 fn keep(repository: &Repository, session: &str, trees: &[&str], commit: Option<&str>) -> bool {
     repository
         .keep(session, trees, commit)
-        .inspect_err(|error| eprintln!("redshift: could not keep what a turn began with: {error}"))
+        .inspect_err(|error| log::could_not("keep what a turn began with", error))
         .is_ok()
 }
 

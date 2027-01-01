@@ -7,6 +7,7 @@
 
 use std::io;
 
+use redshift_core::log;
 use redshift_core::saving::{Failing, Trouble};
 use redshift_core::store::{Saved, Store};
 use redshift_os::on_main;
@@ -51,7 +52,7 @@ impl Saving {
 pub(super) fn store() -> Store {
     let heard = |trouble| on_main(move || heard(trouble));
     Store::in_line(place::data(), Box::new(heard)).unwrap_or_else(|error| {
-        eprintln!("redshift: could not start a thread that saves: {error}");
+        log::could_not("start a thread that saves", &error);
         place::store()
     })
 }
