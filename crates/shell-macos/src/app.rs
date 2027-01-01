@@ -681,8 +681,8 @@ fn choose(mtm: MainThreadMarker, item: Option<&AnyObject>) {
     }
     let front = run::with(App::front);
     let perform_all = || {
-        for action in run::chosen(&command) {
-            perform(&front, action);
+        for (on, action) in run::chosen(&command) {
+            perform(&on, action);
         }
     };
     match command {

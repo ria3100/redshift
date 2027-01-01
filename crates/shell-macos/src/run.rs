@@ -51,8 +51,8 @@ pub(crate) fn rows(list: List) -> Vec<Row> {
     with(|app| app.rows(list))
 }
 
-/// What the user did by choosing `command`.
-pub(crate) fn chosen(command: &Command) -> Vec<Action> {
+/// What the user did by choosing `command`, and for which host.
+pub(crate) fn chosen(command: &Command) -> Vec<(HostId, Action)> {
     APP.with_borrow_mut(|app| app.chosen(command))
 }
 

@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use redshift_protocol::contract::{
-    ApprovalKey, Decision, IconsSnapshot, ShellItem, ShellStage, SidebarSnapshot, StateMeaning,
-    Writing,
+    ApprovalKey, Decision, IconsSnapshot, PutAwayKind, PutAwayNotice, ShellItem, ShellStage,
+    SidebarSnapshot, StateMeaning, Writing,
 };
 use redshift_protocol::link::Heard;
 use redshift_protocol::machines::Machine;
@@ -15,6 +15,7 @@ use crate::app::Event;
 use crate::connection;
 use crate::machine;
 use crate::menus::Command;
+use crate::put_away::{KeysAt, Pressed};
 use crate::sidebar::tests::entries;
 
 const OWN: &str = "";
@@ -31,6 +32,11 @@ struct Trial {
     /// Those that the views of a host show.
     drafts: Vec<(HostId, String)>,
     not_done: Vec<(HostId, String)>,
+    /// What each chat says now that was not done.
+    says: Vec<(HostId, String)>,
+    /// The ID of what can be undone.
+    put_away: Option<String>,
+    copied: Vec<String>,
     asked: Vec<(HostId, String)>,
     waits: Vec<(HostId, Look)>,
     own_number: u64,
@@ -42,13 +48,6 @@ fn host(name: &str) -> HostId {
         HostId::Own
     } else {
         HostId::Machine(name.into())
-    }
-}
-
-fn name(host: &HostId) -> String {
-    match host {
-        HostId::Own => OWN.into(),
-        HostId::Machine(id) => id.clone(),
     }
 }
 
@@ -118,6 +117,9 @@ impl Trial {
             lists: None,
             drafts: Vec::new(),
             not_done: Vec::new(),
+            says: Vec::new(),
+            put_away: None,
+            copied: Vec::new(),
             asked: Vec::new(),
             waits: Vec::new(),
             own_number: 0,
@@ -182,7 +184,7 @@ impl Trial {
             let number = self.own_number;
             return self.on(Event::Connection(connection::Event::Heard { number, what }));
         }
-        let (number, at) = (self.number(machine), 0);
+        let (number, at) = (self.number(machine), 100);
         self.on(Event::Machine(machine::Event::Heard { number, what, at }));
     }
 
@@ -204,6 +206,29 @@ impl Trial {
     fn act(&mut self, machine: &str, action: Action) {
         let on = host(machine);
         self.on(Event::Did { on, action });
+    }
+
+    /// As the menu does.
+    fn choose(&mut self, command: &Command) {
+        for (on, action) in self.app.chosen(command) {
+            self.on(Event::Did { on, action });
+        }
+    }
+
+    /// The host of a machine says what can be undone there.
+    fn put_away(&mut self, machine: &str, id: Option<&str>) {
+        let put_away = id.map(|id| PutAwayNotice {
+            id: id.into(),
+            kind: PutAwayKind::Archived,
+            count: 1,
+            stopped: false,
+            left: None,
+        });
+        let menus = Box::new(Menus {
+            put_away,
+            ..Menus::default()
+        });
+        self.hear(machine, ToScreen::Menus { menus });
     }
 
     /// What the window did not do in time.
@@ -243,11 +268,12 @@ impl Trial {
                 self.sent.push((id.clone(), message));
             }
             Effect::Wire(Order::LookSoon { at, look, .. }) => self.waits.push((at, look)),
-            Effect::Pass { from, message } => {
-                if let ToScreen::Show { number, snapshots } = *message {
-                    self.take_in(from, number, snapshots);
-                }
-            }
+            Effect::Pass { from, message } => match *message {
+                ToScreen::Show { number, snapshots } => self.take_in(from, number, snapshots),
+                ToScreen::Copy { text } => self.copied.push(text),
+                _ => {}
+            },
+            Effect::ShowPutAway(shown) => self.put_away = shown.map(|it| it.notice.id),
             Effect::ShowPart(HostId::Own, shown) if shown.part == Part::Sidebar => {
                 self.lists = serde_json::from_str(shown.body.get()).ok();
             }
@@ -259,7 +285,13 @@ impl Trial {
                     self.on(Event::GuardShown { on, state });
                 }
             }
-            Effect::ShowNotDone(host, Some(words)) => self.not_done.push((host, words)),
+            Effect::ShowNotDone(host, words) => {
+                self.says.retain(|(of, _)| *of != host);
+                if let Some(words) = words {
+                    self.says.push((host.clone(), words.clone()));
+                    self.not_done.push((host, words));
+                }
+            }
             Effect::Later(event) => self.on(*event),
             Effect::AskForHost { on, id, .. } => self.asked.push((on, id)),
             _ => {}
@@ -465,10 +497,7 @@ fn an_approval_is_answered_where_it_was_asked_for() {
     let allows = |trial: &mut Trial| {
         let now = trial.now;
         let can = trial.app.menu_item(&Command::Allow, false, now).is_enabled;
-        for action in trial.app.chosen(&Command::Allow) {
-            let front = name(&trial.app.front());
-            trial.act(&front, action);
-        }
+        trial.choose(&Command::Allow);
         (can, trial.told())
     };
     assert_eq!(allows(&mut trial), (false, vec![]), "it only just came");
@@ -686,15 +715,24 @@ fn a_machine_in_front_says_where_the_user_goes_on_to() {
     let mut trial = Trial::new();
     trial.hear("n", show(vec![lists(None)]));
     assert_eq!(trial.told(), [""; 0], "nobody looks at it");
-    trial.visit("m", "late");
+    trial.visit("m", "old");
+    trial.lose("n");
+    trial.told();
+    // Below it is none, and above all is one of this Mac.
+    trial.hear("m", show(vec![lists(None)]));
+    let told = [
+        ": select urgent",
+        "m: not front",
+        ": front",
+        "m: GoOnTo { session: Some(\"urgent\") }",
+    ];
+    assert_eq!(trial.told(), told);
+    trial.lose(OWN);
+    trial.visit("m", "old");
     trial.told();
     trial.hear("m", show(vec![lists(None)]));
-    let told = trial.told();
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(
-        told[0].starts_with("m: GoOnTo { session: Some("),
-        "{told:?}"
-    );
+    let told = ["m: GoOnTo { session: Some(\"urgent\") }"];
+    assert_eq!(trial.told(), told, "no other can be gone to");
 }
 
 #[test]
@@ -813,4 +851,201 @@ fn what_is_open_of_a_machine_is_told_to_it_alone() {
         panic!("{:?}", trial.sent);
     };
     assert_eq!(id, "m");
+}
+
+#[test]
+fn what_the_menu_goes_to_is_of_the_machine_of_its_row() {
+    let mut trial = Trial::new();
+    // All have the same IDs, and the rows of one ID are in the order of the machines.
+    trial.act("m", selects("late"));
+    trial.told();
+    trial.choose(&Command::NextSession);
+    assert_eq!(trial.window, "own", "nothing came yet");
+    let told = ["n: select late", "m: not front", "n: front"];
+    assert_eq!(trial.told(), told);
+    trial.choose(&Command::PreviousSession);
+    let told = ["m: select late", "n: not front", "m: front"];
+    assert_eq!(trial.told(), told);
+    trial.choose(&Command::NextWaiting);
+    let told = [": select urgent", "m: not front", ": front"];
+    assert_eq!(trial.told(), told);
+    trial.choose(&Command::NextWaiting);
+    let told = ["m: select urgent", ": not front", "m: front"];
+    assert_eq!(trial.told(), told);
+    trial.choose(&Command::SessionAt(6));
+    let told = ["n: select less", "m: not front", "n: front"];
+    assert_eq!(trial.told(), told);
+    assert_eq!(trial.selected(), ("n".into(), "less".into()));
+
+    for machine in [OWN, "m"] {
+        trial.hear(machine, whole("less", &[]));
+        assert_eq!(trial.window, "own", "it is of another machine");
+    }
+    trial.hear("n", whole("less", &[]));
+    assert_eq!(trial.window, "n");
+}
+
+#[test]
+fn a_machine_that_is_away_is_left_by_the_keys_and_not_gone_to() {
+    let mut trial = Trial::new();
+    trial.visit("m", "urgent");
+    trial.lose("m");
+    trial.told();
+    let can = |trial: &mut Trial, command| {
+        let now = trial.now;
+        trial.app.menu_item(&command, false, now).is_enabled
+    };
+    assert!(can(&mut trial, Command::NextWaiting));
+    assert!(!can(&mut trial, Command::SessionAt(2)), "that is of it");
+    assert!(can(&mut trial, Command::SessionAt(3)));
+    trial.choose(&Command::SessionAt(2));
+    assert_eq!(trial.told(), [""; 0]);
+    trial.choose(&Command::NextWaiting);
+    assert_eq!(trial.told(), ["n: select urgent", "n: front"]);
+}
+
+#[test]
+fn the_user_goes_on_to_another_machine_and_undo_brings_them_back() {
+    let mut trial = Trial::new();
+    let mut entries = entries();
+    entries.sessions.retain(|it| it.item.id != "late");
+    entries.selected = None;
+    let without = shown(Part::Sidebar, &serde_json::to_string(&entries).unwrap());
+    trial.hear(OWN, show(vec![without]));
+    let told = [
+        "m: select late",
+        ": not front",
+        "m: front",
+        ": GoOnTo { session: Some(\"old\") }",
+    ];
+    assert_eq!(trial.told(), told, "its next is not to show meanwhile");
+    assert_eq!(trial.selected(), ("m".into(), "late".into()));
+    trial.hear(OWN, show(vec![lists(Some("old"))]));
+    trial.hear("m", whole("late", &[]));
+    assert_eq!(trial.told(), [""; 0]);
+    assert_eq!(trial.window, "m");
+
+    trial.put_away(OWN, Some("u"));
+    trial.choose(&Command::UndoPutAway);
+    assert_eq!(trial.told(), [": UndoPutAway { id: \"u\" }"]);
+    trial.hear(OWN, show(vec![lists(Some("late"))]));
+    let told = [": select late", "m: not front", ": front"];
+    assert_eq!(trial.told(), told);
+    assert_eq!(trial.window, "own");
+
+    // Not if the user went somewhere since.
+    entries.selected = None;
+    let without = shown(Part::Sidebar, &serde_json::to_string(&entries).unwrap());
+    trial.hear(OWN, show(vec![without]));
+    trial.hear("m", whole("late", &[]));
+    trial.visit("n", "done");
+    trial.told();
+    trial.hear(OWN, show(vec![lists(Some("late"))]));
+    assert_eq!(trial.told(), [""; 0]);
+    assert_eq!(trial.window, "n");
+}
+
+#[test]
+fn what_is_undone_is_what_the_notice_says_on_its_machine() {
+    let mut trial = Trial::new();
+    let shown = |trial: &Trial| trial.put_away.clone().unwrap_or_default();
+    trial.put_away("m", Some("1"));
+    trial.put_away(OWN, Some("2"));
+    assert_eq!(shown(&trial), "2", "the last");
+    trial.put_away("m", Some("1"));
+    assert_eq!(shown(&trial), "2", "that is no news");
+    trial.told();
+    // The chat and the sidebar tell it as of what is in front.
+    let id = "1".into();
+    trial.act(OWN, Action::UndoPutAway { id });
+    trial.choose(&Command::UndoPutAway);
+    let told = [
+        "m: UndoPutAway { id: \"1\" }",
+        ": UndoPutAway { id: \"2\" }",
+    ];
+    assert_eq!(trial.told(), told);
+    trial.put_away(OWN, None);
+    assert_eq!(shown(&trial), "1");
+    trial.lose("m");
+    assert_eq!(shown(&trial), "");
+    let now = trial.now;
+    let item = trial.app.menu_item(&Command::UndoPutAway, false, now);
+    assert!(!item.is_enabled);
+}
+
+#[test]
+fn a_text_that_is_written_on_one_machine_has_the_keys_of_undo() {
+    let mut trial = Trial::new();
+    let has_keys = |trial: &Trial| {
+        let shown = trial.app.shown_put_away.as_ref();
+        shown.is_some_and(|shown| shown.has_keys)
+    };
+    trial.visit("m", "late");
+    trial.put_away("n", Some("1"));
+    assert!(has_keys(&trial));
+    trial.act("m", writes("a"));
+    assert!(!has_keys(&trial));
+    trial.put_away("n", Some("2"));
+    let (is_undo, at) = (false, KeysAt::Window);
+    trial.on(Event::Pressed(Pressed { is_undo, at }));
+    assert!(!has_keys(&trial));
+}
+
+#[test]
+fn another_machine_copies_only_what_the_user_asked_it_for() {
+    let mut trial = Trial::new();
+    trial.visit("m", "late");
+    let copy = |text: &str| ToScreen::Copy { text: text.into() };
+    trial.hear("m", copy("a"));
+    assert_eq!(trial.copied, [""; 0]);
+    let session = || "late".to_owned();
+    trial.act("m", Action::CopyFolder { session: session() });
+    trial.hear("n", copy("b"));
+    trial.hear("m", copy("c"));
+    trial.hear("m", copy("d"));
+    assert_eq!(trial.copied, ["c"]);
+    trial.act("m", Action::CopyFolder { session: session() });
+    trial.lose("m");
+    trial.connect_again("m");
+    trial.hear("m", copy("e"));
+    assert_eq!(trial.copied, ["c"], "that was another connection");
+    trial.hear(OWN, copy("f"));
+    assert_eq!(trial.copied, ["c", "f"]);
+}
+
+#[test]
+fn a_chat_says_that_a_machine_is_away_only_while_it_is() {
+    let mut trial = Trial::new();
+    trial.lose("m");
+    trial.act("m", selects("done"));
+    assert_eq!(trial.says.len(), 1);
+    assert_eq!(trial.says[0].0, HostId::Own);
+    trial.lose("n");
+    trial.connect_again("n");
+    assert_eq!(trial.says.len(), 1, "it is about another");
+    trial.connect_again("m");
+    assert_eq!(trial.says, []);
+
+    trial.visit("m", "late");
+    trial.lose("m");
+    trial.act("m", says("a"));
+    assert_eq!(trial.says.len(), 1);
+    trial.connect_again("m");
+    assert_eq!(trial.says, []);
+
+    // Once in its own chat, and once in another.
+    trial.lose("m");
+    trial.act("m", says("a"));
+    trial.visit(OWN, "late");
+    trial.act("m", selects("late"));
+    assert_eq!(trial.says.len(), 2);
+    trial.connect_again("m");
+    assert_eq!(trial.says, []);
+
+    trial.visit("m", "late");
+    let (number, why) = (trial.last_action("m"), Refusal::Busy);
+    trial.hear("m", ToScreen::Refused { number, why });
+    trial.lose("m");
+    trial.connect_again("m");
+    assert_eq!(trial.says.len(), 1, "that was something else");
 }

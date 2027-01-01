@@ -28,8 +28,8 @@ use crate::not_done::NotDone;
 use crate::put_away::{self, Pressed};
 use crate::quitting;
 use crate::report::{self, Report};
-use crate::screen::Screen;
-use crate::sidebar::Sidebar;
+use crate::screen::{Screen, changes_text};
+use crate::sidebar::{Sidebar, Target};
 use crate::wire::Order;
 
 mod front;
@@ -243,11 +243,21 @@ pub struct App {
     /// What the settings show of them.
     shown_machines: Option<MachinesSnapshot>,
     shown_put_away: Option<put_away::Shown>,
+    /// What was put away on each host and can be undone, by its ID, in the order in which that came.
+    notices: Vec<(HostId, String)>,
+    /// The session that was put away when the user went on to one of another host. To undo that brings
+    /// them back.
+    left: Option<Target>,
     leaving: Leaving,
     answering: Answering,
     /// The last one. What the user chose for it stays for the next.
     report: Option<Report>,
     language: String,
+}
+
+fn select(target: Target) -> (HostId, Action) {
+    let session = target.session;
+    (target.host, Action::SelectSession { session })
 }
 
 /// What the user does about other machines, if it is about them.
@@ -292,6 +302,8 @@ impl App {
             machines: Machines::new(language.clone()),
             shown_machines: None,
             shown_put_away: None,
+            notices: Vec::new(),
+            left: None,
             leaving: Leaving::new(is_far),
             answering: Answering::default(),
             report: None,
@@ -351,7 +363,11 @@ impl App {
                 }
                 self.look_who_came(&on, now, does);
             }
-            Event::Pressed(key) => self.own.pressed(key),
+            Event::Pressed(key) => {
+                for screen in self.screens() {
+                    screen.pressed(key);
+                }
+            }
             Event::WindowOpened => self.own.look_at_guard(now, does),
             Event::SeesImage { session, path } => {
                 // Those of another machine are not here.
@@ -462,61 +478,67 @@ impl App {
                 if let Some(event) = about_machines(&action) {
                     return self.tell_machines(event, now, does);
                 }
+                if changes_text(&action) {
+                    for screen in self.screens() {
+                        screen.leave_keys();
+                    }
+                }
                 let Some(on) = self.host_for(on, &action) else {
                     return;
                 };
-                match self.in_sidebar(&on, action, does) {
-                    Some(Action::SelectSession { session }) if self.changes_front(&on) => {
+                let Some((on, action)) = self.in_sidebar(on, action, does) else {
+                    return;
+                };
+                match action {
+                    Action::SelectSession { session } if self.changes_front(&on) => {
                         self.go(&on, session, now, does);
                     }
-                    Some(Action::NewShell { .. }) if on != HostId::Own => {
+                    Action::NewShell { .. } if on != HostId::Own => {
                         if let Some(screen) = self.screen(&on) {
                             screen.show_not_done(NotDone::NoShells, does);
                         }
                     }
-                    Some(action) => {
+                    action => {
                         if let Some(screen) = self.screen(&on) {
                             screen.act(action, now, does);
                         }
                     }
-                    None => {}
                 }
             }
         }
     }
 
-    /// Does what is about the lists of the sidebar. Returns what is left for the host to do.
+    /// Does what is about the lists of the sidebar. Returns what is left to do, and for which host.
     fn in_sidebar(
         &mut self,
-        on: &HostId,
+        on: HostId,
         action: Action,
         does: &mut Vec<Effect>,
-    ) -> Option<Action> {
-        if self.sidebar.arrange(on, &action) {
+    ) -> Option<(HostId, Action)> {
+        if self.sidebar.arrange(&on, &action) {
             does.push(Order::SaveLayout(self.sidebar.layout().clone()).into());
             self.show_sidebar(does);
             self.show_machines(does);
             // The schedules may be in its place.
-            return matches!(action, Action::ArrangeSidebar { .. }).then_some(Action::ShowPlace {
-                place: SidebarPlace::Sessions,
-            });
+            return matches!(action, Action::ArrangeSidebar { .. }).then_some((
+                on,
+                Action::ShowPlace {
+                    place: SidebarPlace::Sessions,
+                },
+            ));
         }
-        let action = match action {
-            Action::NextWaiting => Action::SelectSession {
-                session: self.sidebar.next_waiting()?,
-            },
-            Action::SelectBeside { forward } => Action::SelectSession {
-                session: self.sidebar.beside(forward)?,
-            },
-            action => action,
+        let (on, action) = match action {
+            Action::NextWaiting => select(self.sidebar.next_waiting()?),
+            Action::SelectBeside { forward } => select(self.sidebar.beside(forward)?),
+            action => (on, action),
         };
-        if let Action::SelectSession { session } = &action
-            && self.is_aim(on)
-            && self.screen_of(on).is_some_and(Screen::is_welcome)
-        {
-            self.sidebar.goes_to(session);
+        if let Action::SelectSession { session } = &action {
+            self.left = None;
+            if self.is_aim(&on) && self.screen_of(&on).is_some_and(Screen::is_welcome) {
+                self.sidebar.goes_to(session);
+            }
         }
-        Some(action)
+        Some((on, action))
     }
 
     /// Shows its lists anew, and tells the hosts which are open.
@@ -545,7 +567,7 @@ impl App {
 
     /// What the host sent goes on with the lists made of it, so that all parts of an update still show
     /// together.
-    fn arrange(&mut self, message: &mut ToScreen<Shown>, does: &mut Vec<Effect>) {
+    fn arrange(&mut self, message: &mut ToScreen<Shown>, now: Instant, does: &mut Vec<Effect>) {
         let ToScreen::Show { snapshots, .. } = message else {
             return;
         };
@@ -556,10 +578,7 @@ impl App {
                 continue;
             };
             let came = self.sidebar.came(entries);
-            if came.opens_project {
-                does.push(Order::SaveLayout(self.sidebar.layout().clone()).into());
-            }
-            does.extend(came.goes_on.map(|goes_on| Order::Send(goes_on).into()));
+            self.go_on(&HostId::Own, came, now, does);
             if let Some(made) = self.sidebar.shown() {
                 *shown = made;
             }
@@ -568,8 +587,25 @@ impl App {
         }
     }
 
+    /// Of several, the one that came last.
     fn show_put_away(&mut self, does: &mut Vec<Effect>) {
-        let now = self.own.put_away();
+        let all = std::iter::once((HostId::Own, &self.own)).chain(self.far_screens());
+        let all = all.filter_map(|(host, screen)| Some((host, screen.put_away()?)));
+        let all: Vec<_> = all.collect();
+        let known = &mut self.notices;
+        known.retain(|(host, id)| {
+            let mut all = all.iter();
+            all.any(|(of, shown)| of == host && shown.notice.id == *id)
+        });
+        for (host, shown) in &all {
+            let id = &shown.notice.id;
+            if !known.iter().any(|it| it.0 == *host && it.1 == *id) {
+                known.push((host.clone(), id.clone()));
+            }
+        }
+        let latest = known.last().map(|(host, _)| host);
+        let now = all.into_iter().find(|(host, _)| Some(host) == latest);
+        let now = now.map(|(_, shown)| shown);
         if now != self.shown_put_away {
             self.shown_put_away.clone_from(&now);
             does.push(Effect::ShowPutAway(now));
@@ -628,6 +664,7 @@ impl App {
         }
         let done = self.connection.on(event, self.quits(), now);
         self.own.set_welcome(self.connection.is_welcome());
+        self.reaches(&HostId::Own, self.is_open() && self.is_welcome(), does);
         if let Some(event) = self.connected(done, now, does) {
             self.leave(event, now, does);
         }
@@ -682,6 +719,7 @@ impl App {
                     self.sidebar.greeted();
                     self.tell_hosts(does);
                     self.own.greeted(now, does);
+                    self.is_connected_again(&HostId::Own, does);
                     leaves = Some(leaving::Event::Welcomed);
                     Effect::WatchForOlder
                 }
@@ -698,7 +736,7 @@ impl App {
                     continue;
                 }
                 connection::Effect::Pass(mut message) => {
-                    self.arrange(&mut message, does);
+                    self.arrange(&mut message, now, does);
                     self.look_who_refused(&HostId::Own, &message, now, does);
                     leaves = self.own.hear(*message, does);
                     continue;
@@ -717,7 +755,7 @@ impl App {
         if !changed.gone.is_empty() {
             does.push(Order::SaveLayout(self.sidebar.layout().clone()).into());
         }
-        self.have_others();
+        self.have_others(does);
         for host in changed.gone {
             self.lose_other(&host, now, does);
             let none = IconsSnapshot { icons: Vec::new() };
@@ -862,6 +900,7 @@ impl App {
             asked: front.asked(),
             is_in_shell,
             around: self.sidebar.around(),
+            put_away: self.shown_put_away.as_ref().map(|shown| &shown.notice),
         };
         menus::item(command, seen)
     }
@@ -872,17 +911,30 @@ impl App {
         menus::rows(list, front.menus(), front.asked())
     }
 
-    /// What the user did by choosing `command`. It is told as [`Event::Did`].
-    pub fn chosen(&mut self, command: &Command) -> Vec<Action> {
-        if let Command::SessionAt(number) = command {
-            let session = self.sidebar.at(*number);
-            let select = session.map(|session| Action::SelectSession { session });
-            return select.into_iter().collect();
+    /// What the user did by choosing `command`, and for which host. It is told as [`Event::Did`].
+    pub fn chosen(&mut self, command: &Command) -> Vec<(HostId, Action)> {
+        match command {
+            Command::SessionAt(number) => {
+                let target = self.sidebar.at(*number);
+                return target.map(select).into_iter().collect();
+            }
+            Command::UndoPutAway => {
+                let notice = self.shown_put_away.iter().map(|shown| &shown.notice);
+                let undo = notice.filter(|it| put_away::can_undo(it)).filter_map(|it| {
+                    let id = it.id.clone();
+                    let (host, _) = self.notices.iter().find(|(_, known)| *known == id)?;
+                    Some((host.clone(), Action::UndoPutAway { id }))
+                });
+                return undo.collect();
+            }
+            _ => {}
         }
         let mut answering = std::mem::take(&mut self.answering);
         let actions = command.actions(self.in_window().menus(), &mut answering);
         self.answering = answering;
-        actions
+        let front = self.front();
+        let all = actions.into_iter().map(|action| (front.clone(), action));
+        all.collect()
     }
 
     /// What the screen has of what the user writes, for a check without the window.
@@ -1185,8 +1237,9 @@ mod tests {
         // Once is once: the next press is for the field again.
         trial.hear(1, menus("4"));
         let chosen = trial.app.chosen(&Command::UndoPutAway);
-        assert_eq!(chosen, [Action::UndoPutAway { id: "4".into() }]);
-        let does = undoes(trial.on(did(chosen[0].clone())));
+        let undo = Action::UndoPutAway { id: "4".into() };
+        assert_eq!(chosen, [(HostId::Own, undo.clone())]);
+        let does = undoes(trial.on(did(undo)));
         assert_eq!(does, ["undo 4 false"]);
         let what = Heard::Closed;
         let lost = Event::Connection(connection::Event::Heard { number: 1, what });
@@ -1705,10 +1758,13 @@ mod tests {
         let done = trial.app.chosen(&Command::Deny);
         let decides = matches!(
             &done[..],
-            [Action::Decide {
-                decision: Decision::Deny,
-                ..
-            }]
+            [(
+                HostId::Own,
+                Action::Decide {
+                    decision: Decision::Deny,
+                    ..
+                }
+            )]
         );
         assert!(decides, "{done:?}");
         assert_eq!(trial.app.chosen(&Command::Allow).len(), 0, "only once");
@@ -1981,7 +2037,7 @@ mod tests {
         assert_eq!(act(Action::SelectBeside { forward: false }), to("urgent"));
         let second = trial.app.chosen(&Command::SessionAt(2));
         let session = "less".into();
-        assert_eq!(second, [Action::SelectSession { session }]);
+        assert_eq!(second, [(HostId::Own, Action::SelectSession { session })]);
         assert_eq!(trial.app.chosen(&Command::SessionAt(menus::NUMBERED)), []);
         let mut act = |action| about_lists(&trial.app.on(did(action), trial.now));
         let (project, on) = ("x".into(), true);

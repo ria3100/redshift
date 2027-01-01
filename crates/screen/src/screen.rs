@@ -57,8 +57,10 @@ pub(crate) struct Screen {
     menus: Menus,
     put_away: PutAway,
     has_window: bool,
-    /// The user reads why something was not done.
-    shows_not_done: bool,
+    /// What the chat says that was not done, and by which host.
+    not_done: Option<(HostId, NotDone)>,
+    /// How many texts to copy the user asked the host of another machine for.
+    copies: u32,
     /// There is a wait for each already.
     awaits_drafts: bool,
     awaits_guard: bool,
@@ -70,7 +72,7 @@ fn is_too_large(action: &Action) -> bool {
 }
 
 /// Or is about to.
-fn changes_text(action: &Action) -> bool {
+pub(crate) fn changes_text(action: &Action) -> bool {
     matches!(
         action,
         Action::Write { .. } | Action::WriteOwnAnswer { .. } | Action::Compose { on: true, .. }
@@ -94,7 +96,8 @@ impl Screen {
             menus: Menus::default(),
             put_away: PutAway::default(),
             has_window: false,
-            shows_not_done: false,
+            not_done: None,
+            copies: 0,
             awaits_drafts: false,
             awaits_guard: false,
         }
@@ -178,7 +181,11 @@ impl Screen {
 
     /// The connection on which the host of the other machine takes what the user does.
     pub(crate) fn set_connection(&mut self, number: Option<u64>) {
-        self.way = number.map(Way::Machine);
+        let way = number.map(Way::Machine);
+        if way != self.way {
+            self.copies = 0;
+        }
+        self.way = way;
         self.is_welcome = number.is_some();
     }
 
@@ -223,9 +230,25 @@ impl Screen {
         self.look_at_guard(now, does);
     }
 
-    /// The user reads in the chat of this host that something was not done.
-    pub(crate) fn tells_not_done(&mut self) {
-        self.shows_not_done = true;
+    pub(crate) fn not_done(&self) -> Option<(HostId, NotDone)> {
+        self.not_done.clone()
+    }
+
+    pub(crate) fn tells_not_done(&mut self, what: Option<(HostId, NotDone)>) {
+        self.not_done = what;
+    }
+
+    /// There is a connection with `host` again, so the chat does not go on saying that there is none.
+    pub(crate) fn is_connected_again(&mut self, host: &HostId, does: &mut Vec<Effect>) {
+        let is_over = |it: &mut (HostId, NotDone)| it.0 == *host && it.1 == NotDone::NotConnected;
+        if self.not_done.take_if(is_over).is_some() {
+            does.push(Effect::ShowNotDone(self.host.clone(), None));
+        }
+    }
+
+    /// The user changed a text somewhere.
+    pub(crate) fn leave_keys(&mut self) {
+        self.put_away.leave_keys();
     }
 
     /// The host let the app in, and hears again what it did not say to have.
@@ -298,6 +321,18 @@ impl Screen {
                 let (what, why) = ("a file of another machine", None);
                 does.push(Order::Note(Entry::Refused { what, why }).into());
             }
+            copy @ ToScreen::Copy { .. } if self.host != HostId::Own => {
+                if let Some(left) = self.copies.checked_sub(1) {
+                    self.copies = left;
+                    does.push(Effect::Pass {
+                        from: self.host.clone(),
+                        message: Box::new(copy),
+                    });
+                } else {
+                    let (what, why) = ("a text to copy that nobody asked for", None);
+                    does.push(Order::Note(Entry::Refused { what, why }).into());
+                }
+            }
             ToScreen::Lost => does.push(Effect::WatchShells),
             ToScreen::Picture { path, data } => {
                 let came = self.pictures.came(path, data);
@@ -325,7 +360,7 @@ impl Screen {
 
     pub(crate) fn show_not_done(&mut self, what: NotDone, does: &mut Vec<Effect>) {
         if let Some(words) = what.words() {
-            self.shows_not_done = true;
+            self.not_done = Some((self.host.clone(), what));
             does.push(Effect::ShowNotDone(self.host.clone(), Some(words)));
         }
     }
@@ -348,7 +383,7 @@ impl Screen {
     }
 
     pub(crate) fn act(&mut self, action: Action, now: Instant, does: &mut Vec<Effect>) {
-        if changes_text(&action) || matches!(action, Action::UndoPutAway { .. }) {
+        if matches!(action, Action::UndoPutAway { .. }) {
             self.put_away.leave_keys();
         }
         match action {
@@ -377,7 +412,7 @@ impl Screen {
             | Action::SubmitAnswers { .. } => return self.answer_agent(action, now, does),
             Action::Complete { .. } => {}
             _ => {
-                if std::mem::take(&mut self.shows_not_done) {
+                if self.not_done.take().is_some() {
                     does.push(Effect::ShowNotDone(self.host.clone(), None));
                 }
                 // It may be about that.
@@ -418,6 +453,12 @@ impl Screen {
                 }
                 // Without a connection it is given back with the next one.
                 if sent.is_none() || self.is_welcome {
+                    if matches!(
+                        action,
+                        Action::CopyFolder { .. } | Action::CopyAnswer { .. }
+                    ) {
+                        self.copies += 1;
+                    }
                     let act = FromScreen::Act {
                         number,
                         action: Box::new(action),

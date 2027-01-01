@@ -17,6 +17,7 @@ use crate::hosts::HostId;
 use crate::machine::{News, Says};
 use crate::not_done::NotDone;
 use crate::screen::Screen;
+use crate::sidebar::{Came, Target};
 use crate::wire::Order;
 
 /// What showed before stays as long, for the session to come in its place.
@@ -172,6 +173,17 @@ impl App {
         }
     }
 
+    /// That of each host.
+    pub(super) fn screens(&mut self) -> impl Iterator<Item = &mut Screen> {
+        let others = self.others.iter_mut().map(|other| &mut other.screen);
+        std::iter::once(&mut self.own).chain(others)
+    }
+
+    pub(super) fn far_screens(&self) -> impl Iterator<Item = (HostId, &Screen)> {
+        let others = self.others.iter();
+        others.map(|other| (HostId::Machine(other.machine.clone()), &other.screen))
+    }
+
     pub(super) fn screen_of(&self, host: &HostId) -> Option<&Screen> {
         match host {
             HostId::Own => Some(&self.own),
@@ -194,6 +206,11 @@ impl App {
     pub(super) fn host_for(&self, on: &HostId, action: &Action) -> Option<HostId> {
         if is_of_this_mac(action) {
             return Some(HostId::Own);
+        }
+        // It may be of any host, whichever is in front.
+        if let Action::UndoPutAway { id } = action {
+            let notice = self.notices.iter().find(|(_, it)| it == id);
+            return notice.map(|(host, _)| host.clone());
         }
         (self.is_aim(on) || !needs_front(action)).then(|| on.clone())
     }
@@ -232,6 +249,7 @@ impl App {
         now: Instant,
         does: &mut Vec<Effect>,
     ) {
+        self.left = None;
         let before = self.front.aim().clone();
         let Some(screen) = self.screen(to) else {
             return;
@@ -363,17 +381,61 @@ impl App {
             if let Effect::ShowNotDone(host, Some(_)) = effect
                 && *host != self.front.host
             {
+                // Its own chat may say so since before.
+                let what = self.screen_of(host).and_then(Screen::not_done);
                 host.clone_from(&self.front.host);
-                let front = self.front.host.clone();
-                if let Some(screen) = self.screen(&front) {
-                    screen.tells_not_done();
+                if let Some(screen) = self.screen(host) {
+                    screen.tells_not_done(what);
                 }
             }
         }
     }
 
+    /// Whether the host takes what the user does now.
+    pub(super) fn reaches(&mut self, host: &HostId, is_reached: bool, does: &mut Vec<Effect>) {
+        if self.sidebar.set_reached(host, is_reached) {
+            does.push(Effect::ShowWaiting(self.sidebar.waiting()));
+        }
+    }
+
+    pub(super) fn is_connected_again(&mut self, host: &HostId, does: &mut Vec<Effect>) {
+        for screen in self.screens() {
+            screen.is_connected_again(host, does);
+        }
+    }
+
+    /// Does what follows from the lists that `host` sent.
+    pub(super) fn go_on(
+        &mut self,
+        host: &HostId,
+        came: Came,
+        now: Instant,
+        does: &mut Vec<Effect>,
+    ) {
+        if came.opens_project {
+            does.push(Order::SaveLayout(self.sidebar.layout().clone()).into());
+        }
+        if let Some(to) = came.leaves {
+            self.go(&to.host, to.session, now, does);
+            self.left = came.left.map(|session| Target {
+                host: host.clone(),
+                session,
+            });
+        }
+        // After it heard that it is not in front any more: else it would send the next one's chat.
+        if let (Some(goes_on), Some(screen)) = (came.goes_on, self.screen(host)) {
+            screen.say(goes_on, does);
+        }
+        let back = self.left.as_ref().filter(|left| {
+            left.host == *host && self.sidebar.selected_by(host) == Some(&*left.session)
+        });
+        if let Some(back) = back.cloned() {
+            self.go(host, back.session, now, does);
+        }
+    }
+
     /// Takes the other machines that there are now.
-    pub(super) fn have_others(&mut self) {
+    pub(super) fn have_others(&mut self, does: &mut Vec<Effect>) {
         for (machine, _) in self.machines.with_lists() {
             if !self.others.iter().any(|other| other.machine == machine.id) {
                 let host = HostId::Machine(machine.id.clone());
@@ -384,9 +446,14 @@ impl App {
                 });
             }
         }
+        let mut reached = Vec::new();
         for other in &mut self.others {
             let number = self.machines.connection(&other.machine);
             other.screen.set_connection(number);
+            reached.push((HostId::Machine(other.machine.clone()), number.is_some()));
+        }
+        for (host, is_reached) in reached {
+            self.reaches(&host, is_reached, does);
         }
     }
 
@@ -394,6 +461,7 @@ impl App {
     pub(super) fn lose_other(&mut self, host: &HostId, now: Instant, does: &mut Vec<Effect>) {
         self.others
             .retain(|other| HostId::Machine(other.machine.clone()) != *host);
+        self.left.take_if(|left| left.host == *host);
         if let Some(going) = &mut self.front.going {
             if going.from == *host {
                 going.from = HostId::Own;
@@ -433,6 +501,7 @@ impl App {
             Says::Welcome { now: theirs } => {
                 self.sidebar.greeted_by(&machine, Clock::new(theirs, at));
                 self.greet(&host, now, does);
+                self.is_connected_again(&host, does);
                 return true;
             }
             Says::Unreadable => {
@@ -447,7 +516,7 @@ impl App {
             }
             Says::Message(message) => match *message {
                 ToScreen::Show { number, snapshots } => {
-                    return self.show_of(&machine, (number, snapshots), at, does);
+                    return self.show_of(&machine, (number, snapshots), (at, now), does);
                 }
                 message => {
                     let is_front = self.front.host == host && !self.front.is_blank;
@@ -494,7 +563,7 @@ impl App {
         &mut self,
         machine: &str,
         (number, snapshots): (u64, Vec<Shown>),
-        at: i64,
+        (at, now): (i64, Instant),
         does: &mut Vec<Effect>,
     ) -> bool {
         let host = HostId::Machine(machine.to_owned());
@@ -519,14 +588,9 @@ impl App {
         let has_lists = !lists.is_empty();
         for entries in lists {
             let came = self.sidebar.came_from(machine, entries, at);
-            if came.opens_project {
-                does.push(Order::SaveLayout(self.sidebar.layout().clone()).into());
-            }
-            if let (Some(goes_on), Some(screen)) = (came.goes_on, self.screen(&host)) {
-                screen.say(goes_on, does);
-            }
+            self.go_on(&host, came, now, does);
         }
-        if has_lists && self.is_aim(&host) {
+        if has_lists {
             does.push(Effect::ShowWaiting(self.sidebar.waiting()));
         }
         if is_read && !rest.is_empty() {

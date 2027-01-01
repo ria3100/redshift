@@ -446,6 +446,8 @@ pub struct Seen<'a> {
     /// The user works in a shell, where a text can be looked for too.
     pub is_in_shell: bool,
     pub around: Around,
+    /// What was just put away, on any machine.
+    pub put_away: Option<&'a PutAwayNotice>,
 }
 
 /// What the sidebar has besides the selected session.
@@ -457,8 +459,8 @@ pub struct Around {
     pub others_wait: bool,
     /// It shows another session.
     pub has_beside: bool,
-    /// How many of the sessions that it shows have a number.
-    pub numbered: u8,
+    /// Whether the session of each number, from 1 on, can be opened.
+    pub numbered: [bool; NUMBERED as usize],
 }
 
 /// The approval that the menu answers which is open: the one that waited the longest when it opened.
@@ -480,6 +482,9 @@ impl Answering {
 }
 
 pub fn item(command: &Command, seen: Seen<'_>) -> Item {
+    if let Some(item) = item_of_any_host(command, seen) {
+        return item;
+    }
     if !seen.is_open {
         return Item::enabled(command.needs_no_host());
     }
@@ -506,9 +511,11 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         Command::ShowInbox | Command::ShowProjects | Command::ShowSchedules => {
             return Item::enabled(true).marked(*command == shown_in_sidebar(seen));
         }
-        Command::NextWaiting => seen.around.others_wait,
-        Command::PreviousSession | Command::NextSession => seen.around.has_beside,
-        Command::SessionAt(number) => *number <= seen.around.numbered,
+        Command::NextWaiting
+        | Command::PreviousSession
+        | Command::NextSession
+        | Command::SessionAt(_)
+        | Command::UndoPutAway => return Item::default(),
         Command::Allow | Command::Deny => seen.answering.target.is_some(),
         Command::GoToWaiting => seen.guard.has_waiting(),
         Command::FindInChat | Command::FindNext | Command::FindPrevious => {
@@ -543,7 +550,6 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         }
         Command::ChooseEffort => can_choose_effort(selected),
         Command::UndoStartingOver => selected.can_undo,
-        Command::UndoPutAway => return undo_item(menus),
         Command::Take(step) => selected.steps.contains(step),
         Command::OpenPull => selected.has_pull,
         Command::WatchPull => {
@@ -573,12 +579,25 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         }
         Command::RunOperation(_) | Command::NewTerminal => selected.can_run,
         Command::StopOperations => !selected.runs.is_empty(),
-        Command::Choose(choice) => {
-            let setup = selected.setup.as_ref();
-            return setup.map_or_else(Item::default, |setup| choice.item(setup));
-        }
+        Command::Choose(choice) => return choice_item(selected, choice),
     };
     Item::enabled(is_enabled)
+}
+
+/// Of a command that can be about another machine than the one in front.
+fn item_of_any_host(command: &Command, seen: Seen<'_>) -> Option<Item> {
+    let around = seen.around;
+    let is_enabled = match command {
+        Command::NextWaiting => around.others_wait,
+        Command::PreviousSession | Command::NextSession => around.has_beside,
+        Command::SessionAt(number) => {
+            let place = usize::from(*number).checked_sub(1);
+            place.and_then(|place| around.numbered.get(place)) == Some(&true)
+        }
+        Command::UndoPutAway => return Some(undo_item(seen.put_away)),
+        _ => return None,
+    };
+    Some(Item::enabled(is_enabled))
 }
 
 fn shown_in_sidebar(seen: Seen<'_>) -> Command {
@@ -589,6 +608,11 @@ fn shown_in_sidebar(seen: Seen<'_>) -> Command {
     } else {
         Command::ShowInbox
     }
+}
+
+fn choice_item(selected: &Selected, choice: &Choice) -> Item {
+    let setup = selected.setup.as_ref();
+    setup.map_or_else(Item::default, |setup| choice.item(setup))
 }
 
 fn can_choose_effort(selected: &Selected) -> bool {
@@ -639,8 +663,8 @@ fn can_remove(menus: &Menus, project: &str) -> bool {
     projects.any(|it| it.id == *project && it.can_be_removed)
 }
 
-fn undo_item(menus: &Menus) -> Item {
-    let offered = menus.put_away.as_ref().filter(|it| can_undo(it));
+fn undo_item(notice: Option<&PutAwayNotice>) -> Item {
+    let offered = notice.filter(|it| can_undo(it));
     offered.map_or(Item::enabled(false), |offered| {
         Item::enabled(true).titled(match offered.kind {
             PutAwayKind::Archived => tr!("put-away-undo-archive"),
@@ -769,11 +793,6 @@ impl Command {
                 place: SidebarPlace::Schedules,
             },
             Self::NextWaiting => Action::NextWaiting,
-            Self::UndoPutAway => {
-                let offered = menus.put_away.iter().filter(|it| can_undo(it));
-                let undo = |it: &PutAwayNotice| Action::UndoPutAway { id: it.id.clone() };
-                return offered.map(undo).collect();
-            }
             Self::PreviousSession | Self::NextSession => Action::SelectBeside {
                 forward: *self == Self::NextSession,
             },
@@ -1082,6 +1101,7 @@ mod tests {
         drafts: Drafts,
         is_in_shell: bool,
         around: Around,
+        put_away: Option<PutAwayNotice>,
     }
 
     impl Trial {
@@ -1100,6 +1120,7 @@ mod tests {
                 asked: self.asked(),
                 is_in_shell: self.is_in_shell,
                 around: self.around,
+                put_away: self.put_away.as_ref(),
             };
             item(command, seen)
         }
@@ -1232,23 +1253,20 @@ mod tests {
             (PutAwayKind::Archived, tr!("put-away-undo-archive")),
             (PutAwayKind::Snoozed, tr!("put-away-undo-snooze")),
         ] {
-            trial.menus.put_away = Some(put_away(kind, None));
+            trial.put_away = Some(put_away(kind, None));
             assert_eq!(trial.item(&Command::UndoPutAway).title, Some(title));
         }
-        let actions =
-            |trial: &mut Trial| Command::UndoPutAway.actions(&trial.menus, &mut trial.answering);
-        assert_eq!(
-            actions(&mut trial),
-            [Action::UndoPutAway { id: "u".into() }]
+        trial.put_away = Some(put_away(PutAwayKind::Archived, Some(1)));
+        assert!(
+            !trial.item(&Command::UndoPutAway).is_enabled,
+            "it was undone"
         );
-        trial.menus.put_away = Some(put_away(PutAwayKind::Archived, Some(1)));
-        assert_eq!(actions(&mut trial), []);
     }
 
     #[test]
     fn what_the_window_shows_enables_these() {
         type Case = (fn(&mut Menus), &'static [Command]);
-        let cases: [Case; 5] = [
+        let cases: [Case; 3] = [
             (|_| {}, &[]),
             (
                 |it| it.projects = projects(),
@@ -1260,14 +1278,6 @@ mod tests {
                 ],
             ),
             (|it| it.shows_schedules = true, &[]),
-            (
-                |it| it.put_away = Some(put_away(PutAwayKind::Archived, None)),
-                &[Command::UndoPutAway],
-            ),
-            (
-                |it| it.put_away = Some(put_away(PutAwayKind::Archived, Some(1))),
-                &[],
-            ),
         ];
         for (index, (change, expected)) in cases.into_iter().enumerate() {
             let mut trial = Trial::default();
@@ -1682,11 +1692,32 @@ mod tests {
     }
 
     #[test]
-    fn a_number_can_be_chosen_only_if_a_session_has_it() {
+    fn a_number_can_be_chosen_only_if_its_session_can_be_opened() {
         let mut trial = Trial::default();
-        trial.around.numbered = 2;
+        trial.around.numbered[0] = true;
+        trial.around.numbered[2] = true;
         let can = |number| trial.item(&Command::SessionAt(number)).is_enabled;
-        assert_eq!([1, 2, 3, NUMBERED].map(can), [true, true, false, false]);
+        let all = [0, 1, 2, 3, NUMBERED, NUMBERED + 1].map(can);
+        assert_eq!(all, [false, true, false, true, false, false]);
+    }
+
+    #[test]
+    fn the_user_can_leave_a_session_whose_host_is_away() {
+        let mut trial = Trial {
+            is_closed: true,
+            ..Trial::default()
+        };
+        trial.around.others_wait = true;
+        trial.around.has_beside = true;
+        trial.put_away = Some(put_away(PutAwayKind::Archived, None));
+        for command in [
+            Command::NextWaiting,
+            Command::PreviousSession,
+            Command::NextSession,
+            Command::UndoPutAway,
+        ] {
+            assert!(trial.item(&command).is_enabled, "{command:?}");
+        }
     }
 
     #[test]
@@ -1705,7 +1736,7 @@ mod tests {
 
     #[test]
     fn each_command_does_something_else() {
-        let mut trial = Trial::with(|it| {
+        let trial = Trial::with(|it| {
             it.operations = operations();
             it.runs = vec!["1".into()];
             it.errand = Some(errand(true));
@@ -1713,7 +1744,6 @@ mod tests {
             it.merged = Some(3);
             it.next_queued = Some("q".into());
         });
-        trial.menus.put_away = Some(put_away(PutAwayKind::Archived, None));
         let mut silent = Vec::new();
         let mut done = Vec::new();
         for command in all() {
@@ -1725,7 +1755,7 @@ mod tests {
                 done.push(acts);
             }
         }
-        // The window does these, or no approval waits.
+        // The window or the app does these, or no approval waits.
         let expected = [
             Command::OpenLicenses,
             Command::OpenHelp,
@@ -1753,6 +1783,7 @@ mod tests {
             Command::Deny,
             Command::GoToWaiting,
             Command::ChooseEffort,
+            Command::UndoPutAway,
         ];
         assert_eq!(silent, expected);
     }

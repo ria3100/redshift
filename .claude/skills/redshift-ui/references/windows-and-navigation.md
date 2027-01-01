@@ -69,6 +69,9 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
   title shows (`Blank.swift`) until the other one comes; no other session of that machine shows meanwhile. The keyboard goes to
   the new message field if it was in the old one. Each machine keeps its scroll position and its fields. Without a connection the
   conversation stays as it was last, and what is sent is back in its field with a line that says why.
+- **Going through the sessions** (⌘J, ⇧⌘[, ⇧⌘], ⌘1 to ⌘9, and the next one after one was put away) goes by the rows as they show, whatever
+  machine they are of. Those of a machine without a connection are passed over, and their numbers cannot be chosen. The keys also lead
+  away from a session whose machine is not connected.
 - **The same repository on several machines** is one heading in Projects, with the name and the icon of the copy on this Mac. The heading
   has no mark then, but each row of another machine has. Its tooltip lists where the copies are. Its plus asks for the machine
   (`PlusMenu`), and “…” has the menu of each copy under the name of its machine. “Show the same repository as one project” in the

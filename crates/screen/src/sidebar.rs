@@ -52,14 +52,27 @@ struct Lists {
     goes_to: Option<String>,
     /// While the host has no session selected: those that the user can go on to, of which it was told
     /// the first.
-    onward: Option<Vec<String>>,
+    onward: Option<Vec<Target>>,
+    /// The host takes what the user does.
+    is_reached: bool,
+}
+
+/// A session with its host, as two hosts can call theirs the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub(crate) host: HostId,
+    pub(crate) session: String,
 }
 
 /// What follows from what the host sent.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Came {
-    /// Where the user goes on to, for the host.
+    /// Where the screen goes on to, for the host.
     pub(crate) goes_on: Option<FromScreen>,
+    /// The user goes on to this session of another host, before the host hears that.
+    pub(crate) leaves: Option<Target>,
+    /// The one that the host had selected until then.
+    pub(crate) left: Option<String>,
     /// The layout is another.
     pub(crate) opens_project: bool,
 }
@@ -97,6 +110,9 @@ struct Section<'a> {
     sessions: Vec<Row<'a>>,
 }
 
+/// A session and its host, as [`Target`].
+type At<'a> = (&'a HostId, &'a str);
+
 fn machine(host: &HostId) -> Option<&str> {
     match host {
         HostId::Own => None,
@@ -126,6 +142,7 @@ impl Lists {
             is_new: false,
             goes_to: None,
             onward: None,
+            is_reached: false,
         }
     }
 
@@ -149,9 +166,10 @@ impl Lists {
     }
 
     /// Where the user is, as far as the app knows.
-    fn user_at(&self) -> Option<&str> {
+    fn user_at(&self) -> Option<At<'_>> {
         let goes_to = self.goes_to.as_deref();
-        goes_to.or_else(|| self.shown())
+        let session = goes_to.or_else(|| self.shown())?;
+        Some((&self.host, session))
     }
 
     fn entry(&self, session: &str) -> Option<&SessionEntry> {
@@ -176,6 +194,7 @@ impl Lists {
     fn greeted(&mut self, clock: Clock) {
         (self.clock, self.opened, self.place) = (clock, None, None);
         (self.is_new, self.goes_to, self.onward) = (true, None, None);
+        self.is_reached = true;
     }
 }
 
@@ -242,6 +261,17 @@ impl Row<'_> {
         &self.entry.item.id
     }
 
+    fn is_at(&self, at: Option<At<'_>>) -> bool {
+        at == Some((&self.of.host, self.id()))
+    }
+
+    fn target(&self) -> Target {
+        Target {
+            host: self.of.host.clone(),
+            session: self.id().to_owned(),
+        }
+    }
+
     fn is_selected(&self) -> bool {
         self.of.shown() == Some(self.id())
     }
@@ -305,6 +335,21 @@ impl Sidebar {
             let picked = picked.filter(|it| lists.is_front && lists.selected() != Some(it));
             lists.picked = picked.map(str::to_owned);
         }
+    }
+
+    /// Whether the host takes what the user does. Nobody goes on to a session of one that does not.
+    /// Returns whether that changes what there is to go on to.
+    pub(crate) fn set_reached(&mut self, host: &HostId, is_reached: bool) -> bool {
+        let lists = self.all_mut().find(|lists| lists.host == *host);
+        lists.is_some_and(|lists| {
+            let was = std::mem::replace(&mut lists.is_reached, is_reached);
+            was != is_reached && lists.entries.is_some()
+        })
+    }
+
+    /// The session that the host has selected.
+    pub(crate) fn selected_by(&self, host: &HostId) -> Option<&str> {
+        self.all().find(|lists| lists.host == *host)?.selected()
     }
 
     /// Takes the other machines that there are, each with whether it has lists of its own: two can be
@@ -505,7 +550,7 @@ impl Sidebar {
         let after_it = was
             .as_deref()
             .filter(|_| before.is_some_and(|it| !it.is_new));
-        let after_it = after_it.map(|was| ids(self.shown_after(host, Some(was))));
+        let after_it = after_it.map(|was| targets(&self.shown_after(Some((host, was)))));
         let Some(lists) = self.all_mut().nth(at) else {
             return Came::default();
         };
@@ -521,14 +566,12 @@ impl Sidebar {
             .picked
             .take_if(|picked| selected.as_ref() == Some(picked));
         let Some(selected) = selected else {
-            return Came {
-                goes_on: if goes_on {
-                    self.go_on(host, after_it)
-                } else {
-                    None
-                },
-                ..Came::default()
+            let came = if goes_on {
+                self.go_on(host, after_it)
+            } else {
+                Came::default()
             };
+            return Came { left: was, ..came };
         };
         lists.onward = None;
         let is_begun = !is_new && lists.is_front && was.as_ref() != Some(&selected);
@@ -538,18 +581,44 @@ impl Sidebar {
         }
     }
 
-    /// None is selected. The user goes on to the next of those that were shown below it, round again,
-    /// which is still there, or to the first if none was selected before.
-    fn go_on(&mut self, host: &HostId, after_it: Option<Vec<String>>) -> Option<FromScreen> {
-        let first_of_all = ids(self.shown_after(host, None));
-        let lists = self.all_mut().find(|lists| lists.host == *host)?;
+    /// The host has none selected. The user goes on to the next of those that were shown below it, round
+    /// again, which is still there, or to the first of the host if none was selected before. If that is
+    /// of another host, or the user is not at this one, this one goes on to the next of its own.
+    fn go_on(&mut self, host: &HostId, after_it: Option<Vec<Target>>) -> Came {
+        let mut first_of_all = targets(&self.shown_after(None));
+        first_of_all.retain(|target| target.host == *host);
+        let Some(lists) = self.all_mut().find(|lists| lists.host == *host) else {
+            return Came::default();
+        };
+        let is_front = lists.is_front;
         let told = lists.onward.take();
         let first = told.as_ref().map(|onward| onward.first().cloned());
         let mut onward = told.or(after_it).unwrap_or(first_of_all);
-        onward.retain(|id| lists.entry(id).is_some_and(can_go_on_to));
+        onward.retain(|target| {
+            let of = self.all().find(|lists| lists.host == target.host);
+            let of = of.filter(|lists| lists.is_reached || lists.host == *host);
+            let entry = of.and_then(|lists| lists.entry(&target.session));
+            entry.is_some_and(can_go_on_to)
+        });
+        let leaves = onward
+            .first()
+            .filter(|next| is_front && next.host != *host)
+            .cloned();
+        if leaves.is_some() || !is_front {
+            onward.retain(|target| target.host == *host);
+        }
         let next = onward.first().cloned();
-        lists.onward = Some(onward);
-        (first.as_ref() != Some(&next)).then_some(FromScreen::GoOnTo { session: next })
+        if let Some(lists) = self.all_mut().find(|lists| lists.host == *host) {
+            lists.onward = Some(onward);
+        }
+        let goes_on = (first.as_ref() != Some(&next)).then(|| FromScreen::GoOnTo {
+            session: next.map(|next| next.session),
+        });
+        Came {
+            goes_on,
+            leaves,
+            ..Came::default()
+        }
     }
 
     /// Opens the project of a session that the user has just begun, which nothing was said in yet.
@@ -578,62 +647,65 @@ impl Sidebar {
     }
 
     /// The session below that one, or above it, of those that show, round again.
-    pub(crate) fn beside(&self, forward: bool) -> Option<String> {
-        let front = self.front();
-        let shown = self.shown_after(&front.host, front.user_at());
+    pub(crate) fn beside(&self, forward: bool) -> Option<Target> {
+        let shown = self.shown_after(self.front().user_at());
         let beside = if forward { shown.first() } else { shown.last() };
-        beside.map(|row| row.id().to_owned())
+        beside.map(Row::target)
     }
 
     /// The next session that needs the user, in the order of the inbox, whatever shows.
-    pub(crate) fn next_waiting(&self) -> Option<String> {
+    pub(crate) fn next_waiting(&self) -> Option<Target> {
         let all = self.inbox().into_iter().flat_map(|it| it.sessions);
-        let waiting = all.filter(|row| row.of.is_front && row.entry.item.needs_user);
-        let next = after(waiting.collect(), self.front().user_at())
-            .into_iter()
-            .next();
-        next.map(|row| row.id().to_owned())
+        let waiting = all.filter(|row| row.entry.item.needs_user);
+        let next = after(waiting.collect(), self.front().user_at());
+        next.first().map(Row::target)
     }
 
     /// How many there are of those.
     pub(crate) fn waiting(&self) -> u32 {
-        let others = self.front().rows().filter(|row| !row.is_selected());
+        let reached = self.all().filter(|lists| lists.is_reached);
+        let others = reached
+            .flat_map(Lists::rows)
+            .filter(|row| !row.is_selected());
         let count = others.filter(|row| row.entry.item.needs_user).count();
         u32::try_from(count).unwrap_or(u32::MAX)
     }
 
     pub(crate) fn around(&self) -> Around {
+        let mut numbered = [false; NUMBERED as usize];
+        for (can, row) in numbered.iter_mut().zip(self.listed(None)) {
+            *can = row.of.is_reached;
+        }
         Around {
             lists_projects: self.layout.tab == Tab::Projects,
             others_wait: self.waiting() > 0,
             has_beside: self.beside(true).is_some(),
-            numbered: u8::try_from(self.listed(&self.front().host, None).len())
-                .unwrap_or(NUMBERED)
-                .min(NUMBERED),
+            numbered,
         }
     }
 
-    /// The session of that number of those of the host in front that show, counted from 1 at the top.
-    pub(crate) fn at(&self, number: u8) -> Option<String> {
+    /// The session of that number of those that show, counted from 1 at the top. One that cannot be
+    /// opened now has its number too, so that the others keep theirs.
+    pub(crate) fn at(&self, number: u8) -> Option<Target> {
         let place = usize::from(number).checked_sub(1)?;
-        let shown = self.listed(&self.front().host, None);
-        shown.get(place).map(|row| row.id().to_owned())
+        let shown = self.listed(None);
+        let row = shown.get(place).filter(|row| row.of.is_reached);
+        row.map(Row::target)
     }
 
-    /// The other sessions of the host that show, in their order: those below that one, then those from
-    /// the top down to it.
-    fn shown_after(&self, host: &HostId, session: Option<&str>) -> Vec<Row<'_>> {
-        after(self.listed(host, session), session)
+    /// The other sessions that show and can be opened, in their order: those below that one, then those
+    /// from the top down to it.
+    fn shown_after(&self, at: Option<At<'_>>) -> Vec<Row<'_>> {
+        after(self.listed(at), at)
     }
 
-    /// The sessions of the host that show, from top to bottom, and `session` in its place also where its
-    /// list is closed.
-    fn listed(&self, host: &HostId, session: Option<&str>) -> Vec<Row<'_>> {
+    /// The sessions that show, from top to bottom, and the one of `at` in its place also where its list
+    /// is closed.
+    fn listed(&self, at: Option<At<'_>>) -> Vec<Row<'_>> {
         let all = self.sections().into_iter().flat_map(|section| {
             let is_open = section.is_open;
             let sessions = section.sessions.into_iter();
-            sessions
-                .filter(move |row| row.of.host == *host && (is_open || session == Some(row.id())))
+            sessions.filter(move |row| is_open || row.is_at(at))
         });
         all.collect()
     }
@@ -808,7 +880,7 @@ impl Sidebar {
             selected_machine: front.machine().map(str::to_owned),
             selected: front.shown().map(str::to_owned).or_else(|| {
                 let onward = front.onward.as_ref()?;
-                onward.first().cloned()
+                Some(onward.first()?.session.clone())
             }),
         })
     }
@@ -863,18 +935,16 @@ pub(crate) struct Changed {
     pub(crate) gone: Vec<HostId>,
 }
 
-/// Those after `session`, and then those before it.
-fn after<'a>(mut all: Vec<Row<'a>>, session: Option<&str>) -> Vec<Row<'a>> {
-    let is_it = |row: &Row<'_>| session == Some(row.id());
-    let start = all.iter().position(is_it);
+/// Those after the one of `at`, and then those before it, but for those that cannot be opened now.
+fn after<'a>(mut all: Vec<Row<'a>>, at: Option<At<'_>>) -> Vec<Row<'a>> {
+    let start = all.iter().position(|row| row.is_at(at));
     all.rotate_left(start.unwrap_or(0));
-    all.retain(|row| !is_it(row));
+    all.retain(|row| !row.is_at(at) && row.of.is_reached);
     all
 }
 
-fn ids(rows: Vec<Row<'_>>) -> Vec<String> {
-    let ids = rows.into_iter().map(|row| row.id().to_owned());
-    ids.collect()
+fn targets(rows: &[Row<'_>]) -> Vec<Target> {
+    rows.iter().map(Row::target).collect()
 }
 
 /// Without rows where they do not show.
@@ -1164,7 +1234,8 @@ pub(crate) mod tests {
     #[test]
     fn the_user_goes_up_and_down_what_shows() {
         let mut sidebar = sidebar(entries());
-        let around = |sidebar: &Sidebar| [true, false].map(|on| sidebar.beside(on).unwrap());
+        let around =
+            |sidebar: &Sidebar| [true, false].map(|on| sidebar.beside(on).unwrap().session);
         assert_eq!(around(&sidebar), ["old", "new"]);
         sidebar.goes_to("old");
         assert_eq!(
@@ -1190,14 +1261,21 @@ pub(crate) mod tests {
 
     #[test]
     fn the_numbers_go_from_the_top_of_what_shows() {
-        let numbered = |sidebar: &Sidebar| (1..=NUMBERED).map_while(|it| sidebar.at(it)).collect();
+        let numbered = |sidebar: &Sidebar| {
+            let all = (1..=NUMBERED).map_while(|it| sidebar.at(it));
+            all.map(|it| it.session).collect()
+        };
+        let count = |sidebar: &Sidebar| {
+            let numbered = sidebar.around().numbered.into_iter();
+            numbered.take_while(|can| *can).count()
+        };
         let mut sidebar = sidebar(entries());
         let inbox: Vec<String> = numbered(&sidebar);
         let all = ["urgent", "less", "done", "works", "new", "late", "old"];
         assert_eq!(inbox, all);
-        assert_eq!(usize::from(sidebar.around().numbered), inbox.len());
+        assert_eq!(count(&sidebar), inbox.len());
         assert_eq!(sidebar.at(0), None);
-        assert_eq!(sidebar.at(sidebar.around().numbered + 1), None);
+        assert_eq!(sidebar.at(8), None);
         let mut of = entries();
         of.selected = Some("old".into());
         sidebar.came(of);
@@ -1219,7 +1297,7 @@ pub(crate) mod tests {
         for project in ["x", "y"].map(str::to_owned) {
             act(&mut sidebar, &Action::SetExpanded { project, on: false });
         }
-        assert_eq!((sidebar.around().numbered, sidebar.at(1)), (0, None));
+        assert_eq!((count(&sidebar), sidebar.at(1)), (0, None));
     }
 
     #[test]
@@ -1229,7 +1307,7 @@ pub(crate) mod tests {
         show(&mut sidebar, SidebarTab::Projects);
         let mut seen = Vec::new();
         for _ in 0..4 {
-            let next = sidebar.next_waiting().unwrap();
+            let next = sidebar.next_waiting().unwrap().session;
             sidebar.goes_to(&next);
             seen.push(next);
         }
@@ -1384,23 +1462,103 @@ pub(crate) mod tests {
         assert_eq!(of_y, [(3, true), (0, false)], "only that one is closed");
     }
 
+    fn far() -> HostId {
+        HostId::Machine("m".into())
+    }
+
+    fn brief_target(target: Option<Target>) -> String {
+        target.map_or_else(String::new, |it| {
+            let machine = machine(&it.host).map_or("", |_| "*");
+            format!("{}{machine}", it.session)
+        })
+    }
+
+    fn goes_to(sidebar: &mut Sidebar, target: &Target) {
+        sidebar.set_front(&target.host, Some(&target.session));
+        sidebar.goes_to(&target.session);
+    }
+
     #[test]
-    fn what_the_user_goes_through_is_what_can_be_opened() {
+    fn the_user_goes_through_the_sessions_of_all_machines() {
         let mut sidebar = two();
+        let mut waiting = Vec::new();
+        for _ in 0..7 {
+            let next = sidebar.next_waiting().unwrap();
+            goes_to(&mut sidebar, &next);
+            waiting.push(brief_target(Some(next)));
+        }
+        let all = [
+            "urgent", "urgent*", "less", "less*", "done", "done*", "urgent",
+        ];
+        assert_eq!(waiting, all);
+        assert_eq!(sidebar.waiting(), 5, "without the one in front");
+
+        let mut shown = Vec::new();
+        for _ in 0..14 {
+            let next = sidebar.beside(true).unwrap();
+            goes_to(&mut sidebar, &next);
+            shown.push(brief_target(Some(next)));
+        }
+        assert_eq!(shown[0], "urgent*");
+        assert_eq!(shown[13], "urgent", "round");
+        let back = sidebar.beside(false);
+        assert_eq!(brief_target(back), "old*");
+        let numbered = (1..=4).map(|it| brief_target(sidebar.at(it)));
+        let numbered: Vec<_> = numbered.collect();
+        assert_eq!(numbered, ["urgent", "urgent*", "less", "less*"]);
+        assert_eq!(sidebar.around().numbered, [true; 9]);
+    }
+
+    #[test]
+    fn a_machine_that_is_away_is_passed_over_but_its_rows_keep_their_numbers() {
+        let mut sidebar = two();
+        assert!(sidebar.set_reached(&far(), false));
+        assert!(!sidebar.set_reached(&far(), false));
         assert_eq!(sidebar.waiting(), 3);
-        assert_eq!(sidebar.beside(true).as_deref(), Some("old"));
-        sidebar.goes_to("urgent");
-        assert_eq!(sidebar.next_waiting().as_deref(), Some("less"));
-        let mut sidebar = two();
-        let mut of = entries();
-        of.sessions.retain(|it| it.item.id == "late");
-        sidebar.came(of);
-        assert_eq!((sidebar.waiting(), sidebar.beside(true)), (0, None));
-        assert!(sidebar.snapshot().unwrap().others_wait, "there");
-        assert_eq!(
-            (sidebar.around().numbered, sidebar.at(1).as_deref()),
-            (1, Some("late"))
+        goes_to(
+            &mut sidebar,
+            &Target {
+                host: HostId::Own,
+                session: "urgent".into(),
+            },
         );
+        assert_eq!(brief_target(sidebar.next_waiting()), "less");
+        assert_eq!(brief_target(sidebar.beside(true)), "less");
+        let numbered = (1..=4).map(|it| brief_target(sidebar.at(it)));
+        let numbered: Vec<_> = numbered.collect();
+        assert_eq!(numbered, ["urgent", "", "less", ""]);
+        assert_eq!(sidebar.around().numbered[..4], [true, false, true, false]);
+
+        // From one that is away the user goes on from where its row is.
+        goes_to(
+            &mut sidebar,
+            &Target {
+                host: far(),
+                session: "urgent".into(),
+            },
+        );
+        assert_eq!(brief_target(sidebar.beside(true)), "less");
+        assert_eq!(brief_target(sidebar.beside(false)), "urgent");
+    }
+
+    #[test]
+    fn what_was_put_away_is_followed_by_the_row_below_on_any_machine() {
+        let mut sidebar = two();
+        let came = sidebar.came(without(&["late"]));
+        assert_eq!(brief_target(came.leaves), "late*");
+        assert_eq!(came.left.as_deref(), Some("late"));
+        assert_eq!(came.goes_on, Some(to("old")), "its own next, for later");
+
+        // While the user is elsewhere each goes on by itself.
+        let mut sidebar = two();
+        sidebar.set_front(&far(), None);
+        let came = sidebar.came(without(&["late"]));
+        assert_eq!((came.leaves, came.goes_on), (None, Some(to("old"))));
+
+        let mut sidebar = two();
+        sidebar.set_reached(&far(), false);
+        let came = sidebar.came(without(&["late"]));
+        assert_eq!((came.leaves, came.goes_on), (None, Some(to("old"))));
     }
 
     #[test]
