@@ -41,10 +41,12 @@ final class ChatModel {
     private var owns: [String: [String]] = [:]
     /// What can be done about approvals and questions now, as Rust has it.
     private var guardState: GuardState?
+    /// The last time that the keyboard was to go to a question.
+    fileprivate private(set) var turn: QuestionTurn?
     /// A key for the choice with this number was pressed, and VoiceOver is to say what it did.
     @ObservationIgnored private var picked: Int?
-    /// The inquiry with the field that has the keyboard.
-    @ObservationIgnored private var answering: String?
+    /// The question with the keyboard.
+    @ObservationIgnored private var answering: QuestionSpot?
     fileprivate let rust: RustBridge
     fileprivate let editor = MessageEditor(isChat: true)
     fileprivate let effortPlace = MenuPlace()
@@ -73,18 +75,19 @@ final class ChatModel {
         if new.textID != snapshot.textID { editor.accept() }
         let isSame = new.session?.id == snapshot.session?.id
         snapshot = new
-        if let field = answering, !new.inquiries.contains(where: { $0.key == field }) {
+        if let spot = answering, !new.inquiries.contains(where: { $0.spot == spot.of }) {
             answering = nil
             // What was written there goes to the message, and so does the user.
             if isSame { DispatchQueue.main.async { [editor] in editor.goOn() } }
         }
     }
 
-    /// The keyboard came to the field for another answer to the inquiry, or left it.
-    fileprivate func answers(_ inquiry: InquiryItem, isTyped: Bool) {
-        if isTyped {
-            answering = inquiry.key
-        } else if answering == inquiry.key, !Connection.shared.isMissing {
+    /// The keyboard came to the question, or left it.
+    fileprivate func focus(_ spot: QuestionSpot, _ isOn: Bool, in session: String) {
+        rust.send(.focusQuestion(session: session, at: spot, on: isOn))
+        if isOn {
+            answering = spot
+        } else if answering == spot, !Connection.shared.isMissing {
             // Without a host the field is off, but the user has not left it.
             answering = nil
         }
@@ -163,14 +166,22 @@ final class ChatModel {
         guarded?.answerable.contains { $0.errand == approval.asker?.errand && $0.approval == approval.id } == true
     }
 
-    /// Scrolls to what waits for the user: an approval out of view, or else the first of all.
+    /// Scrolls to an approval, out of view or else the first of all. Without one, goes to the question.
     fileprivate func showWaiting() {
         let snapshot = snapshot
         let hidden = guarded?.outOfView.flatMap { wanted in
             snapshot.approvals.first { $0.asker?.errand == wanted.errand && $0.id == wanted.approval }
         }
-        guard let first = (hidden ?? snapshot.approvals.first)?.key ?? snapshot.inquiries.first?.key else { return }
-        list.show(snapshot.approvals.count + snapshot.inquiries.count > 1 ? first : nil)
+        guard let approval = hidden ?? snapshot.approvals.first else { return showQuestion() }
+        list.show(snapshot.approvals.count + snapshot.inquiries.count > 1 ? approval.key : nil)
+    }
+
+    /// Takes the keyboard to the choices of the question that the keys are about.
+    fileprivate func showQuestion() {
+        guard let spot = guarded?.atQuestion else { return }
+        let count = snapshot.approvals.count + snapshot.inquiries.map(\.questions.count).reduce(0, +)
+        list.show(count > 1 ? spot.key : nil)
+        turn = QuestionTurn(at: spot, count: (turn?.count ?? 0) + 1)
     }
 
     /// Opens what the button for it opens.
@@ -829,10 +840,10 @@ private struct Conversation: View {
                         }
                     }
                     ForEach(snapshot.inquiries, id: \.key) { inquiry in
-                        QuestionCard(inquiry: inquiry, speaker: Speaker(inquiry.asker, in: session), session: session.id, state: model.state(of: inquiry), current: model.current(in: inquiry)) {
+                        QuestionCard(inquiry: inquiry, speaker: Speaker(inquiry.asker, in: session), session: session.id, state: model.state(of: inquiry), current: model.current(in: inquiry), turn: model.turn) {
                             model.own(at: $0, of: inquiry, in: session.id)
-                        } onTyping: {
-                            model.answers(inquiry, isTyped: $0)
+                        } onFocus: {
+                            model.focus($0, $1, in: session.id)
                         } send: { rust.send($0) }
                     }
                     if let since = snapshot.workingSince, snapshot.approvals.isEmpty, snapshot.inquiries.isEmpty {
@@ -2126,10 +2137,16 @@ public func redshiftUIShowGuard(_ host: UnsafeMutableRawPointer?, _ json: Unsafe
     return true
 }
 
-/// Scrolls the chat `host` is to what waits for the user.
+/// Scrolls the chat `host` is to what waits for the user. The keyboard goes to a question, never to an approval.
 @_cdecl("redshift_ui_show_waiting")
 public func redshiftUIShowWaiting(_ host: UnsafeMutableRawPointer?) {
     model(ChatModel.self, of: host)?.showWaiting()
+}
+
+/// Takes the keyboard to the question that the keys are about in the chat `host` is.
+@_cdecl("redshift_ui_show_question")
+public func redshiftUIShowQuestion(_ host: UnsafeMutableRawPointer?) {
+    model(ChatModel.self, of: host)?.showQuestion()
 }
 
 /// Opens the choices of how much the agent thinks in the chat `host` is.

@@ -227,6 +227,11 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   card its answers, and in the empty message field all of them, once every question has an answer, nothing is attached and
   the questions showed for 0.6 s; the placeholder says so then. It never answers an approval. All of this is decided in
   `crates/screen` (`questions.rs`); Swift keeps only the text of the fields.
+  The choices of a question are one stop for Tab, also without the system's Keyboard Navigation: ↑ ↓ go through them, Space
+  takes one, Return does what it does in the empty message field, and Esc goes there. It begins at the choice taken, or the first. When the card goes, the
+  message field has the keyboard.
+  Session > Answer Question has the same question with its choices, Previous and Next Question, Answer and Skip, without
+  keys. Skip and Answer are for the whole card.
 - **Approval card**: in the timeline, last. What is asked, then all of the command or change, then Deny, Allow and a
   menu with Allow for This Session, which says what it covers: the agent's rules, only this same command, or edits in
   the folder and where not. No key equivalents; no input until its buttons were in view for 0.6 s. That of a bot on an errand has the bot's
@@ -249,7 +254,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **What sending does to approvals** stands in one line over the composer, also when it has text: that it denies them (the
   button is then "Deny and Send"), that it answers the question, or that something came while the user wrote and stays,
   with "Deny and Send" in the line. Without text, the line counts the approvals out of view, with "Show". The meaning never changes with time.
-  The Session menu has Allow, Deny and "Go to Approval or Question", without shortcuts; the first two are for the oldest
+  The Session menu has Allow, Deny and "Go to Approval or Question", without shortcuts. That only scrolls to an approval; without one the keyboard goes to the
+  choices of the question. The first two are for the oldest
   approval, and off until it was in view for 0.6 s.
 - **Whether to use Workers** is a menu of three with a line under each: "No Workers", "Workers when useful", "Always
   Workers". It is off while anything works, and says why. Agents that cannot have Workers have no such menu.

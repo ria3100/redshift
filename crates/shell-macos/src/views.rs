@@ -83,10 +83,17 @@ pub(crate) fn show_guard(state: &GuardState) -> bool {
     chat.is_some_and(|chat| crate::swift_ui::show_guard(&chat, state))
 }
 
-/// Scrolls the chat to what waits for the user.
+/// Scrolls the chat to what waits for the user. The keyboard goes to a question, never to an approval.
 pub(crate) fn show_waiting() {
     if let Some(chat) = VIEWS.with_borrow(|views| Some(views.get(&Part::Chat)?.view.clone())) {
         crate::swift_ui::show_waiting(chat);
+    }
+}
+
+/// Takes the keyboard to the question that the keys are about.
+pub(crate) fn show_question() {
+    if let Some(chat) = VIEWS.with_borrow(|views| Some(views.get(&Part::Chat)?.view.clone())) {
+        crate::swift_ui::show_question(chat);
     }
 }
 

@@ -548,6 +548,10 @@
         "tryAtLimit": {
           "session": "text"
         },
+        "turnToQuestion": {
+          "forward": "bool",
+          "session": "text"
+        },
         "undo": {
           "session": "text"
         },

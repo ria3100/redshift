@@ -30,7 +30,7 @@ use redshift_screen::app::Event;
 use redshift_screen::connection;
 use redshift_screen::leaving::{self, How, Reply};
 use redshift_screen::log;
-use redshift_screen::menus::Command;
+use redshift_screen::menus::{Command, OnQuestion};
 
 use crate::cocoa::{fill, keep_tab_order, keep_when_closed};
 use crate::swift_ui::Finding;
@@ -597,6 +597,10 @@ fn choose(mtm: MainThreadMarker, item: Option<&AnyObject>) {
         Command::FindNext => views::find(Finding::Next),
         Command::FindPrevious => views::find(Finding::Previous),
         Command::GoToWaiting => views::show_waiting(),
+        Command::OnQuestion(_, OnQuestion::Previous | OnQuestion::Next) => {
+            run::chosen(&command).into_iter().for_each(perform);
+            views::show_question();
+        }
         Command::ChooseEffort => views::choose_effort(),
         Command::GoToMessage => crate::swift_ui::go_to_message(),
         Command::ToggleSidebar => toggle_sidebar(),

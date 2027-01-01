@@ -13,7 +13,8 @@ The parts, the values and the rules for glass are in
   of `crates/screen` what is listed (`List`). A `List` is filled each time it opens, and has one dimmed item if there is nothing to choose.
 - File > Remove Project lists all projects, with their folders if two have the same name, as one without anything in it goes
   without a question. Run Again, Quote Output in Message and Show Request list what there is too, the last one first; of the same
-  name, those after the first have a number.
+  name, those after the first have a number. Answer Question has a title, which is the question, and lines between its groups.
+  Questions and choices are in one line there, cut at 60 characters.
 - The choices of the notes above the message field (keep in the list, do not watch, do not resume, cancel starting over) are in the Session menu.
 - Context menus list only what acts on the item at hand, frequent items first and deleting last, after a line.
 

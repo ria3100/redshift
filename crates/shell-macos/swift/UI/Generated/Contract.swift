@@ -5144,6 +5144,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case pickChoice(session: String, number: UInt32)
     case writeOwnAnswer(session: String, at: QuestionSpot, own: String)
     case focusQuestion(session: String, at: QuestionSpot, on: Bool)
+    case turnToQuestion(session: String, forward: Bool)
     case submitAnswers(session: String, of: InquiryKey?)
     case compose(session: String, place: ComposePlace, on: Bool)
     case complete(session: String, of: Completing?)
@@ -5367,6 +5368,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .writeOwnAnswer(session: try container.decode(String.self, forKey: .session), at: try container.decode(QuestionSpot.self, forKey: .at), own: try container.decode(String.self, forKey: .own))
         case "focusQuestion":
             self = .focusQuestion(session: try container.decode(String.self, forKey: .session), at: try container.decode(QuestionSpot.self, forKey: .at), on: try container.decode(Bool.self, forKey: .on))
+        case "turnToQuestion":
+            self = .turnToQuestion(session: try container.decode(String.self, forKey: .session), forward: try container.decode(Bool.self, forKey: .forward))
         case "submitAnswers":
             self = .submitAnswers(session: try container.decode(String.self, forKey: .session), of: try container.decodeIfPresent(InquiryKey.self, forKey: .of))
         case "compose":
@@ -5806,6 +5809,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(session, forKey: .session)
             try container.encode(at, forKey: .at)
             try container.encode(on, forKey: .on)
+        case let .turnToQuestion(session, forward):
+            try container.encode("turnToQuestion", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(forward, forKey: .forward)
         case let .submitAnswers(session, of):
             try container.encode("submitAnswers", forKey: .type)
             try container.encode(session, forKey: .session)

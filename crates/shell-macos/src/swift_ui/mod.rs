@@ -219,6 +219,7 @@ mod ffi {
             len: usize,
         ) -> bool;
         pub(super) fn redshift_ui_show_waiting(host: *mut c_void);
+        pub(super) fn redshift_ui_show_question(host: *mut c_void);
         pub(super) fn redshift_ui_choose_effort(host: *mut c_void);
         pub(super) fn redshift_ui_go_to_message();
         pub(super) fn redshift_ui_find(host: *mut c_void, step: u8);
@@ -303,6 +304,12 @@ pub(crate) fn show_guard(chat: &NSView, state: &GuardState) -> bool {
 pub(crate) fn show_waiting(chat: Retained<NSView>) {
     // SAFETY: `chat` is the host view that Swift made, and is kept until then.
     defer_to_swift(move || unsafe { ffi::redshift_ui_show_waiting(pointer(&chat)) });
+}
+
+/// Takes the keyboard to the question that the keys are about.
+pub(crate) fn show_question(chat: Retained<NSView>) {
+    // SAFETY: `chat` is the host view that Swift made, and is kept until then.
+    defer_to_swift(move || unsafe { ffi::redshift_ui_show_question(pointer(&chat)) });
 }
 
 /// Opens the choices of how much the agent thinks.

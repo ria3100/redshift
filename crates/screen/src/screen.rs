@@ -19,7 +19,7 @@ use crate::drafts::{Came, Drafts, Key, PAUSE};
 use crate::guard::{self, Guard};
 use crate::leaving;
 use crate::not_done::NotDone;
-use crate::questions::Questions;
+use crate::questions::{Asked, Questions};
 use crate::wire::Order;
 
 /// Bytes of an action besides an image.
@@ -73,6 +73,13 @@ impl Screen {
 
     pub(crate) fn drafts(&self) -> &Drafts {
         &self.drafts
+    }
+
+    pub(crate) fn asked(&self) -> Asked<'_> {
+        Asked {
+            questions: &self.questions,
+            drafts: &self.drafts,
+        }
     }
 
     pub(crate) fn menus(&self) -> &Menus {
@@ -260,6 +267,7 @@ impl Screen {
             | Action::PickChoice { .. }
             | Action::WriteOwnAnswer { .. }
             | Action::FocusQuestion { .. }
+            | Action::TurnToQuestion { .. }
             | Action::SubmitAnswers { .. } => return self.answer_agent(action, now, does),
             Action::Complete { .. } => {}
             _ => {
@@ -332,6 +340,10 @@ impl Screen {
             }
             Action::FocusQuestion { session, at, on } => {
                 questions.focus(&session, at, on);
+                return self.look_at_guard(now, does);
+            }
+            Action::TurnToQuestion { session, forward } => {
+                questions.turn(&session, forward, drafts);
                 return self.look_at_guard(now, does);
             }
             Action::SubmitAnswers { session, of } => {

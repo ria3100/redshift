@@ -18,7 +18,7 @@ use redshift_screen::app::{App, Effect, Event};
 use redshift_screen::connection::{self, OwnHost, User};
 use redshift_screen::drafts::is_about;
 use redshift_screen::leaving::{self, How, Reply};
-use redshift_screen::menus::{Command, Item, List};
+use redshift_screen::menus::{Command, Item, List, Row};
 use redshift_screen::wire::{Post, Wire};
 
 use crate::swift_ui::{defer_to_swift, is_queued};
@@ -45,9 +45,9 @@ pub(crate) fn menu_item(command: &Command) -> Item {
     APP.with_borrow_mut(|app| app.menu_item(command, is_in_shell, Instant::now()))
 }
 
-/// The items of `list` in a menu that opens now, by their titles.
-pub(crate) fn listed(list: List) -> Vec<(String, Command)> {
-    with(|app| app.listed(list))
+/// What is in the menu of `list` when it opens now.
+pub(crate) fn rows(list: List) -> Vec<Row> {
+    with(|app| app.rows(list))
 }
 
 /// What the user did by choosing `command`.

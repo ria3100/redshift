@@ -1910,13 +1910,15 @@ redshift_shape::contract! {
         /// The answers to an approval came into view or went out of it. Only for the app.
         SeeApproval { session: String, errand: Option<String>, approval: String, in_view: bool },
         /// The user took a choice, or took it back where there can be several. Only for the app, as the
-        /// next four.
+        /// next five.
         TakeChoice { session: String, at: QuestionSpot, choice: u32 },
         /// The same by a key with a number, which counts from 1, for the question that it is about.
         PickChoice { session: String, number: u32 },
         WriteOwnAnswer { session: String, at: QuestionSpot, own: String },
         /// The keyboard came to a question, or left it.
         FocusQuestion { session: String, at: QuestionSpot, on: bool },
+        /// The user goes to the question after the one that the keys are about, or before it.
+        TurnToQuestion { session: String, forward: bool },
         /// Answers an inquiry. Without one, Return in the message field does, which is for all.
         SubmitAnswers { session: String, of: Option<InquiryKey> },
         /// An input method began to compose a text in a field, or ended that. Only for the app.

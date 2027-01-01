@@ -28,10 +28,11 @@ struct QuestionCard: View {
     let state: InquiryState?
     /// The question whose choices the keys take, if it is one of these.
     let current: Int?
+    let turn: QuestionTurn?
     /// What is in the field for another answer, by the index of its question.
     let own: (Int) -> Binding<String>
-    /// Gets whether the keyboard is in a field for another answer.
-    let onTyping: (Bool) -> Void
+    /// Gets whether the keyboard is in a question.
+    let onFocus: (QuestionSpot, Bool) -> Void
     let send: (Action) -> Void
 
     var body: some View {
@@ -44,11 +45,14 @@ struct QuestionCard: View {
                     .textRole(.listRow, weight: .semibold)
             }
             ForEach(inquiry.questions.indices, id: \.self) { index in
-                QuestionView(question: inquiry.questions[index], answer: answer(index), isCurrent: index == current, own: own(index), onTyping: onTyping) {
+                QuestionView(question: inquiry.questions[index], answer: answer(index), isCurrent: index == current, turn: turn.flatMap { $0.at == spot(index) ? $0.count : nil }, own: own(index)) {
                     send(.takeChoice(session: session, at: spot(index), choice: UInt32($0)))
                 } focus: {
-                    send(.focusQuestion(session: session, at: spot(index), on: $0))
-                } submit: { submit() }
+                    onFocus(spot(index), $0)
+                } submit: { submit() } submitAll: {
+                    send(.submitAnswers(session: session, of: nil))
+                }
+                .id(spot(index).key)
             }
             HStack(spacing: Spacing.standard) {
                 Spacer()
@@ -86,6 +90,17 @@ struct QuestionCard: View {
     private func submit() { send(.submitAnswers(session: session, of: inquiry.spot)) }
 }
 
+/// The keyboard is to go to a question. The `count` tells one time from another.
+struct QuestionTurn: Equatable {
+    let at: QuestionSpot
+    let count: Int
+}
+
+extension QuestionSpot {
+    /// The agent and a bot may give two inquiries the same ID.
+    var key: String { "\(of.errand ?? "")/\(of.inquiry)/\(question)" }
+}
+
 extension InquiryItem {
     var spot: InquiryKey { InquiryKey(errand: asker?.errand, inquiry: id) }
 }
@@ -95,13 +110,20 @@ private struct QuestionView: View {
     let answer: WrittenAnswer
     /// The keys with a number take its choices.
     let isCurrent: Bool
+    /// Changes when the keyboard is to come to the choices.
+    let turn: Int?
     @Binding var own: String
-    let onTyping: (Bool) -> Void
     let take: (Int) -> Void
     /// Gets whether the keyboard is anywhere in it.
     let focus: (Bool) -> Void
     let submit: () -> Void
-    @FocusState private var focusedChoice: Int?
+    /// Answers as Return in the message field does.
+    let submitAll: () -> Void
+    /// The choices are one stop for Tab, also while that goes only to fields.
+    @FocusState private var isAtChoices: Bool
+    @State private var highlighted = 0
+    /// Space was pressed, and VoiceOver is to say what it did.
+    @State private var isTaking = false
     @State private var isTyping = false
 
     var body: some View {
@@ -121,7 +143,22 @@ private struct QuestionView: View {
                     ChoiceRow(choice: question.choices[index], mark: mark(isTaken), isTaken: isTaken, keys: isCurrent ? ChoiceShortcut.text(index + 1) : nil) {
                         take(index)
                     }
-                    .focused($focusedChoice, equals: index)
+                    .listStop(ListStop(isCurrent: isAtChoices && highlighted == index, reveals: true) {})
+                }
+            }
+            // Beside the choices, so that each of them stays an element of its own.
+            .background {
+                if !question.choices.isEmpty {
+                    Color.clear
+                        .focusable(interactions: .edit)
+                        .focused($isAtChoices)
+                        .focusEffectDisabled()
+                        .onKeyPress(phases: [.down, .repeat], action: press)
+                        .allowsHitTesting(false)
+                        .accessibilityElement()
+                        .accessibilityLabel(question.text)
+                        .accessibilityValue(spoken(highlighted))
+                        .accessibilityHint(L10n.questionChoicesHint)
                 }
             }
             HStack(spacing: Spacing.standard) {
@@ -129,15 +166,50 @@ private struct QuestionView: View {
                     .foregroundStyle(answer.usesOwn ? ColorRole.accent : ColorRole.secondaryText)
                     .frame(width: Sizing.icon)
                     .accessibilityHidden(true)
-                InputField(L10n.questionOwn, text: $own, placeholder: L10n.questionOwn, onSubmit: submit, onFocus: {
-                    isTyping = $0
-                    onTyping($0)
-                })
+                InputField(L10n.questionOwn, text: $own, placeholder: L10n.questionOwn, onSubmit: submit, onFocus: { isTyping = $0 })
             }
             .padding(.horizontal, Spacing.standard)
         }
         .accessibilityElement(children: .contain)
-        .onChange(of: isTyping || focusedChoice != nil) { focus($1) }
+        .onChange(of: isTyping || isAtChoices) { focus($1) }
+        .onChange(of: isAtChoices) { if $1 { highlighted = answer.choices.first.map(Int.init) ?? 0 } }
+        .onChange(of: turn) { if $1 != nil { isAtChoices = true } }
+        .onChange(of: answer.choices) {
+            if isTaking { say(highlighted) }
+            isTaking = false
+        }
+    }
+
+    private func press(_ press: KeyPress) -> KeyPress.Result {
+        guard press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]) else { return .ignored }
+        let isHeld = press.phase == .repeat
+        switch press.key {
+        case .upArrow: highlight(highlighted - 1)
+        case .downArrow: highlight(highlighted + 1)
+        case .space:
+            if !isHeld {
+                isTaking = true
+                take(highlighted)
+            }
+        case .return: if !isHeld { submitAll() }
+        case .escape: MessageEditor.focusChat()
+        default: return .ignored
+        }
+        return .handled
+    }
+
+    private func highlight(_ index: Int) {
+        guard question.choices.indices.contains(index) else { return }
+        highlighted = index
+        say(index)
+    }
+
+    private func say(_ index: Int) { AccessibilityNotification.Announcement(spoken(index)).post() }
+
+    private func spoken(_ index: Int) -> String {
+        guard question.choices.indices.contains(index) else { return "" }
+        let label = question.choices[index].label
+        return answer.choices.contains(UInt32(index)) ? L10n.questionChoiceTaken(choice: label) : label
     }
 
     private var caption: String {

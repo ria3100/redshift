@@ -268,7 +268,9 @@ final class MessageEditor {
     /// Takes the keys from a field that goes away, after the text and after what is about to come.
     func goOn() {
         guard let view, let window = view.window else { return }
-        let isFree = window.firstResponder === window || (window.firstResponder as? NSText)?.isFieldEditor == true
+        let holder = window.firstResponder
+        // The host of the whole screen has it for a part that SwiftUI draws.
+        let isFree = holder === window || (holder as? NSText)?.isFieldEditor == true || (holder as? NSView).map { $0 !== view && view.isDescendant(of: $0) } == true
         guard isFree, window.makeFirstResponder(view) else { return }
         view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
         goesOn = true

@@ -15,7 +15,7 @@ use crate::connection::{self, OwnHost, Quits, State, Trouble, User, Who};
 use crate::dialog::Dialog;
 use crate::drafts::Key;
 use crate::leaving::{self, About, Host, How, Leaving, Reply};
-use crate::menus::{self, Answering, Command, Item, List, Seen};
+use crate::menus::{self, Answering, Command, Item, List, Row, Seen};
 use crate::quitting;
 use crate::screen::Screen;
 use crate::wire::Order;
@@ -351,14 +351,15 @@ impl App {
             menus: self.menus(),
             guard: self.own.guard(),
             answering: &self.answering,
+            asked: self.own.asked(),
             is_in_shell,
         };
         menus::item(command, seen)
     }
 
-    /// The items of `list` in a menu that opens now, by their titles.
-    pub fn listed(&self, list: List) -> Vec<(String, Command)> {
-        menus::listed(list, self.menus())
+    /// What is in the menu of `list` when it opens now.
+    pub fn rows(&self, list: List) -> Vec<Row> {
+        menus::rows(list, self.menus(), self.own.asked())
     }
 
     /// What the user did by choosing `command`. It is told as [`Event::Did`].
@@ -932,7 +933,7 @@ mod tests {
     /// A chat with an approval and a question that the user had the time to see.
     fn asked(more: &str) -> Trial {
         let mut trial = Trial::connected();
-        let question = r#"{"id":"q","questions":[{"choices":[{},{}],"multiple":false}]}"#;
+        let question = r#"{"id":"q","questions":[{"text":"?","choices":[{"label":"a"},{"label":"b"}],"multiple":false}]}"#;
         let chat = format!(
             r#"{{"session":{{"id":"a"}},"approvals":[{{"id":"1"}}],"inquiries":[{question}],{more}}}"#
         );

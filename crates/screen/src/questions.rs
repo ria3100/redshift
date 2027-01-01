@@ -3,16 +3,18 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Which of the agent's questions a key is about, and what becomes of an answer when the user takes a
-//! choice or writes. What they filled in is in the [`Drafts`].
+//! choice or writes. What they filled in is in the [`Drafts`]. Also what the menu has of it.
 
 use redshift_protocol::contract::{
     Action, Asker, Field, InquiryKey, InquiryState, QuestionAnswer, QuestionSpot, Writing,
     WrittenAnswer,
 };
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use crate::drafts::Drafts;
+
+/// How many characters of a question or a choice a menu has.
+const MENU_TEXT: usize = 60;
 
 /// The part of an `InquiryItem` that this is about.
 #[derive(Debug, Clone, Deserialize)]
@@ -24,8 +26,14 @@ pub struct Inquiry {
 
 #[derive(Debug, Clone, Deserialize)]
 struct Question {
-    choices: Vec<IgnoredAny>,
+    text: String,
+    choices: Vec<Choice>,
     multiple: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Choice {
+    label: String,
 }
 
 impl Inquiry {
@@ -39,7 +47,12 @@ impl Inquiry {
     #[cfg(test)]
     pub(crate) fn new(id: &str, asker: Option<Asker>, questions: &[(usize, bool)]) -> Self {
         let question = |&(choices, multiple): &(usize, bool)| Question {
-            choices: vec![IgnoredAny; choices],
+            text: format!("{id}?"),
+            choices: (1..=choices)
+                .map(|number| Choice {
+                    label: number.to_string(),
+                })
+                .collect(),
             multiple,
         };
         Self {
@@ -57,6 +70,8 @@ pub struct Questions {
     inquiries: Vec<Inquiry>,
     /// The one in which the keyboard is.
     focused: Option<QuestionSpot>,
+    /// The one that the user went to, until they answer it or the keyboard comes to one.
+    turned: Option<QuestionSpot>,
     /// The one that the user answered last.
     last: Option<QuestionSpot>,
 }
@@ -64,11 +79,11 @@ pub struct Questions {
 impl Questions {
     pub fn show(&mut self, session: Option<&str>, inquiries: Vec<Inquiry>) {
         if self.session.as_deref() != session {
-            (self.focused, self.last) = (None, None);
+            (self.focused, self.turned, self.last) = (None, None, None);
             self.session = session.map(str::to_owned);
         }
         self.inquiries = inquiries;
-        for spot in [&mut self.focused, &mut self.last] {
+        for spot in [&mut self.focused, &mut self.turned, &mut self.last] {
             spot.take_if(|spot| question(&self.inquiries, spot).is_none());
         }
     }
@@ -78,7 +93,36 @@ impl Questions {
             self.focused.take_if(|focused| *focused == spot);
         } else if self.is_there(session, &spot) {
             self.focused = Some(spot);
+            self.turned = None;
         }
+    }
+
+    /// Goes to the question after the one that the keys are about, or before it, round again.
+    pub fn turn(&mut self, session: &str, forward: bool, drafts: &Drafts) {
+        if self.session.as_deref() != Some(session) {
+            return;
+        }
+        let current = self.current(drafts);
+        let mut all = self.spots();
+        let Some(at) = all.iter().position(|spot| Some(spot) == current.as_ref()) else {
+            return;
+        };
+        let step = if forward { 1 } else { all.len() - 1 };
+        let next = (at + step) % all.len();
+        self.focused = None;
+        self.turned = Some(all.swap_remove(next));
+    }
+
+    fn spots(&self) -> Vec<QuestionSpot> {
+        let of = |inquiry: &Inquiry| {
+            let (of, count) = (inquiry.key(), inquiry.questions.len());
+            let spots = (0..).take(count).map(move |question| QuestionSpot {
+                of: of.clone(),
+                question,
+            });
+            spots.collect::<Vec<_>>()
+        };
+        self.inquiries.iter().flat_map(of).collect()
     }
 
     fn is_there(&self, session: &str, spot: &QuestionSpot) -> bool {
@@ -111,11 +155,11 @@ impl Questions {
             .collect()
     }
 
-    /// The one that a key with a number is about: where the keyboard is, or else the next without an
-    /// answer. One with several choices to take stays until another is answered.
+    /// The one that a key with a number is about: where the keyboard is or the user went, or else the
+    /// next without an answer. One with several choices to take stays until another is answered.
     fn current(&self, drafts: &Drafts) -> Option<QuestionSpot> {
-        if self.focused.is_some() {
-            return self.focused.clone();
+        if let Some(spot) = self.focused.as_ref().or(self.turned.as_ref()) {
+            return Some(spot.clone());
         }
         let mut all = Vec::new();
         for inquiry in &self.inquiries {
@@ -211,6 +255,7 @@ impl Questions {
             return None;
         }
         let InquiryKey { errand, inquiry } = spot.of.clone();
+        self.turned = None;
         self.last = Some(spot);
         Some(Writing::Answers {
             errand,
@@ -254,6 +299,72 @@ impl Questions {
         });
         (inquiries.collect(), self.current(drafts))
     }
+}
+
+/// The questions and what is filled in, for the menu. What it is asked about is of the time when the menu
+/// opened, and may be gone.
+#[derive(Clone, Copy)]
+pub struct Asked<'a> {
+    pub questions: &'a Questions,
+    pub drafts: &'a Drafts,
+}
+
+/// The question that the keys are about.
+pub struct Current {
+    pub session: String,
+    pub spot: QuestionSpot,
+    pub text: String,
+    pub choices: Vec<String>,
+}
+
+impl Asked<'_> {
+    pub fn current(self) -> Option<Current> {
+        let spot = self.questions.current(self.drafts)?;
+        let question = question(&self.questions.inquiries, &spot)?;
+        let choices = question.choices.iter();
+        Some(Current {
+            session: self.questions.session.clone()?,
+            text: brief(&question.text),
+            choices: choices.map(|choice| brief(&choice.label)).collect(),
+            spot,
+        })
+    }
+
+    pub fn has_several(self, session: &str) -> bool {
+        self.questions.session.as_deref() == Some(session) && self.questions.spots().len() > 1
+    }
+
+    fn answers(self, session: &str, of: &InquiryKey) -> Option<Vec<WrittenAnswer>> {
+        let is_shown = self.questions.session.as_deref() == Some(session);
+        let mut inquiries = self.questions.inquiries.iter().filter(|_| is_shown);
+        let inquiry = inquiries.find(|inquiry| inquiry.key() == *of)?;
+        Some(self.questions.answers(inquiry, self.drafts))
+    }
+
+    pub fn is_there(self, session: &str, of: &InquiryKey) -> bool {
+        self.answers(session, of).is_some()
+    }
+
+    pub fn is_complete(self, session: &str, of: &InquiryKey) -> bool {
+        let answers = self.answers(session, of);
+        answers.is_some_and(|answers| answers.iter().all(is_answer))
+    }
+
+    pub fn is_taken(self, session: &str, spot: &QuestionSpot, choice: u32) -> bool {
+        let answers = self.answers(session, &spot.of).unwrap_or_default();
+        let answer = answers.get(spot.question as usize);
+        answer.is_some_and(|answer| answer.choices.contains(&choice))
+    }
+}
+
+/// In one line, and cut.
+fn brief(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= MENU_TEXT {
+        return text;
+    }
+    let cut: String = text.chars().take(MENU_TEXT - 1).collect();
+    format!("{cut}…")
 }
 
 fn question<'a>(inquiries: &'a [Inquiry], spot: &QuestionSpot) -> Option<&'a Question> {
@@ -473,5 +584,44 @@ mod tests {
             }],
         }));
         assert_eq!(trial.submitted(), 0);
+    }
+
+    #[test]
+    fn the_user_goes_from_question_to_question() {
+        let of_bot = Inquiry::new("r", None, &[(1, false)]);
+        let mut trial = Trial::new(vec![
+            Inquiry::new("q", None, &[(2, false), (2, true)]),
+            of_bot,
+        ]);
+        let turn = |trial: &mut Trial, forward| {
+            trial.questions.turn("s", forward, &trial.drafts);
+            trial.at()
+        };
+        assert_eq!(turn(&mut trial, true), "q/1");
+        assert_eq!(turn(&mut trial, true), "r/0");
+        assert_eq!(turn(&mut trial, true), "q/0", "round again");
+        assert_eq!(turn(&mut trial, false), "r/0");
+        assert!(trial.pick(1));
+        assert_eq!(trial.at(), "q/0", "the next without an answer");
+
+        trial.questions.focus("s", spot("q", 0), true);
+        assert_eq!(turn(&mut trial, true), "q/1", "away from the keyboard");
+        trial.questions.focus("s", spot("q", 0), false);
+        assert_eq!(trial.at(), "q/1", "which left the other after that");
+        trial.questions.focus("s", spot("q", 1), true);
+        trial.questions.focus("s", spot("q", 1), false);
+        assert_eq!(trial.at(), "q/0", "back to the message");
+
+        trial.questions.turn("other", true, &trial.drafts);
+        assert_eq!(trial.at(), "q/0");
+    }
+
+    #[test]
+    fn a_menu_has_a_text_in_one_line_and_cut() {
+        assert_eq!(brief(" a\n\tb "), "a b");
+        let long = brief(&"あ".repeat(MENU_TEXT + 1));
+        assert_eq!(long.chars().count(), MENU_TEXT);
+        assert!(long.ends_with("あ…"));
+        assert_eq!(brief(&long), long);
     }
 }

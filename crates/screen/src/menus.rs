@@ -8,14 +8,15 @@ use std::time::Instant;
 
 use redshift_i18n::tr;
 use redshift_protocol::contract::{
-    Action, AgentMode, Decision, DelegationChoice, LimitOffer, SessionPlace, SidebarPlace,
-    SnoozeUntil, Step,
+    Action, AgentMode, Decision, DelegationChoice, InquiryKey, LimitOffer, QuestionSpot,
+    SessionPlace, SidebarPlace, SnoozeUntil, Step,
 };
 use redshift_protocol::message::{
     ErrandToStop, Menus, Named, ProjectOption, RedoKind, Selected, Setup,
 };
 
 use crate::guard::{Guard, Target};
+use crate::questions::{Asked, Current};
 
 /// One of the app. Those that macOS answers are not here, nor is that for updates, which only the app
 /// itself knows of.
@@ -91,6 +92,57 @@ pub enum Command {
     RunAgain(String),
     QuoteRun(String),
     ShowErrand(String),
+    /// In the session that the menu was about when it opened.
+    OnQuestion(String, OnQuestion),
+}
+
+/// What can be done about the agent's questions.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OnQuestion {
+    Previous,
+    Next,
+    Take { at: QuestionSpot, choice: u32 },
+    Answer(InquiryKey),
+    Skip(InquiryKey),
+}
+
+impl OnQuestion {
+    fn item(&self, session: &str, asked: Asked<'_>) -> Item {
+        let is_enabled = match self {
+            Self::Previous | Self::Next => asked.has_several(session),
+            Self::Take { at, choice } => {
+                return Item::enabled(asked.is_there(session, &at.of))
+                    .marked(asked.is_taken(session, at, *choice));
+            }
+            Self::Answer(of) => asked.is_complete(session, of),
+            Self::Skip(of) => asked.is_there(session, of),
+        };
+        Item::enabled(is_enabled)
+    }
+
+    fn action(&self, session: String) -> Action {
+        match self.clone() {
+            Self::Previous | Self::Next => Action::TurnToQuestion {
+                session,
+                forward: *self == Self::Next,
+            },
+            Self::Take { at, choice } => Action::TakeChoice {
+                session,
+                at,
+                choice,
+            },
+            Self::Answer(of) => Action::SubmitAnswers {
+                session,
+                of: Some(of),
+            },
+            Self::Skip(InquiryKey { errand, inquiry }) => Action::AnswerQuestions {
+                session,
+                errand,
+                inquiry,
+                answers: None,
+            },
+        }
+    }
 }
 
 /// One of a [`List`]. The IDs are those of the host.
@@ -123,10 +175,56 @@ pub enum List {
     RunsAgain,
     RunsToQuote,
     Errands,
+    /// The choices of the question that the keys are about, and what else can be done about it.
+    Question,
+}
+
+/// One of the menu of a [`List`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Row {
+    /// Says what those below are about.
+    Title(String),
+    Line,
+    Item(String, Command),
+}
+
+/// What the menu of `list` has now.
+pub fn rows(list: List, menus: &Menus, asked: Asked<'_>) -> Vec<Row> {
+    if list == List::Question {
+        return asked.current().map_or_else(Vec::new, question_rows);
+    }
+    let listed = listed(list, menus).into_iter();
+    listed
+        .map(|(title, command)| Row::Item(title, command))
+        .collect()
+}
+
+fn question_rows(current: Current) -> Vec<Row> {
+    let Current {
+        session,
+        spot,
+        text,
+        choices,
+    } = current;
+    let item = |title, reply| Row::Item(title, Command::OnQuestion(session.clone(), reply));
+    let mut rows = vec![Row::Title(text)];
+    rows.extend(choices.into_iter().zip(0..).map(|(label, choice)| {
+        let at = spot.clone();
+        item(label, OnQuestion::Take { at, choice })
+    }));
+    rows.extend([
+        Row::Line,
+        item(tr!("question-previous"), OnQuestion::Previous),
+        item(tr!("question-next"), OnQuestion::Next),
+        Row::Line,
+        item(tr!("question-answer"), OnQuestion::Answer(spot.of.clone())),
+        item(tr!("question-skip"), OnQuestion::Skip(spot.of)),
+    ]);
+    rows
 }
 
 /// The items of `list` now, by their titles.
-pub fn listed(list: List, menus: &Menus) -> Vec<(String, Command)> {
+fn listed(list: List, menus: &Menus) -> Vec<(String, Command)> {
     if list == List::Projects {
         return projects(menus);
     }
@@ -182,9 +280,12 @@ fn named(all: &[Named], command: fn(String) -> Command) -> Vec<(String, Command)
 
 fn choices(list: List, setup: &Setup) -> Vec<(String, Choice)> {
     match list {
-        List::Operations | List::Projects | List::RunsAgain | List::RunsToQuote | List::Errands => {
-            Vec::new()
-        }
+        List::Operations
+        | List::Projects
+        | List::RunsAgain
+        | List::RunsToQuote
+        | List::Errands
+        | List::Question => Vec::new(),
         List::Agents => (setup.agents.iter())
             .map(|agent| (agent.name.clone(), Choice::Agent(agent.id.clone())))
             .collect(),
@@ -321,6 +422,7 @@ pub struct Seen<'a> {
     pub menus: &'a Menus,
     pub guard: &'a Guard,
     pub answering: &'a Answering,
+    pub asked: Asked<'a>,
     /// The user works in a shell, where a text can be looked for too.
     pub is_in_shell: bool,
 }
@@ -398,6 +500,7 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         Command::RunAgain(id) => has(&selected.runs_again, id),
         Command::QuoteRun(id) => has(&selected.runs_to_quote, id),
         Command::ShowErrand(id) => has(&selected.errands, id),
+        Command::OnQuestion(session, reply) => return reply.item(session, seen.asked),
         Command::TryAtLimit => selected.can_try,
         Command::RenewConversation => selected.is_lost,
         Command::GoToMessage | Command::AttachFiles | Command::EditCommands => {
@@ -565,6 +668,7 @@ impl Command {
                 | Self::RunAgain(_)
                 | Self::QuoteRun(_)
                 | Self::ShowErrand(_)
+                | Self::OnQuestion(_, OnQuestion::Previous | OnQuestion::Next)
         )
     }
 
@@ -595,6 +699,7 @@ impl Command {
             },
             Self::Allow => return answering.decide(Decision::Allow).into_iter().collect(),
             Self::Deny => return answering.decide(Decision::Deny).into_iter().collect(),
+            Self::OnQuestion(session, reply) => reply.action(session.clone()),
             command => {
                 let selected = menus.selected.as_ref();
                 return selected.map_or_else(Vec::new, |selected| command.on_session(selected));
@@ -695,6 +800,7 @@ impl Command {
             | Self::Allow
             | Self::Deny
             | Self::GoToWaiting
+            | Self::OnQuestion(..)
             | Self::ChooseEffort => return Vec::new(),
         };
         vec![action]
@@ -749,6 +855,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::drafts::Drafts;
+    use crate::questions::{Inquiry, Questions};
 
     fn all() -> [Command; 67] {
         [
@@ -852,6 +960,8 @@ mod tests {
         menus: Menus,
         guard: Guard,
         answering: Answering,
+        questions: Questions,
+        drafts: Drafts,
         is_in_shell: bool,
     }
 
@@ -868,9 +978,38 @@ mod tests {
                 menus: &self.menus,
                 guard: &self.guard,
                 answering: &self.answering,
+                asked: self.asked(),
                 is_in_shell: self.is_in_shell,
             };
             item(command, seen)
+        }
+
+        fn asked(&self) -> Asked<'_> {
+            Asked {
+                questions: &self.questions,
+                drafts: &self.drafts,
+            }
+        }
+
+        /// The menu of the question, as `shown` has it, with `#` for the title.
+        fn question(&self) -> Vec<String> {
+            let rows = rows(List::Question, &self.menus, self.asked()).into_iter();
+            rows.map(|row| match row {
+                Row::Title(title) => format!("#{title}"),
+                Row::Line => "-".into(),
+                Row::Item(title, command) => mark(&title, &self.item(&command)),
+            })
+            .collect()
+        }
+
+        /// Chooses the item at `at` of that menu, and returns what the host or the screen is to do.
+        fn choose(&self, at: usize) -> Vec<serde_json::Value> {
+            let Row::Item(_, command) =
+                rows(List::Question, &self.menus, self.asked()).swap_remove(at)
+            else {
+                panic!("no item at {at}");
+            };
+            acts(&command, &self.menus)
         }
 
         fn title(&self, command: &Command) -> String {
@@ -1504,14 +1643,88 @@ mod tests {
             .map(|(title, command)| {
                 let item = trial.item(&command);
                 assert_eq!(item.title, None, "it would replace {title}");
-                let mark = if item.is_on == Some(true) { "*" } else { "" };
-                if item.is_enabled {
-                    format!("{mark}{title}")
-                } else {
-                    format!("({mark}{title})")
-                }
+                mark(&title, &item)
             })
             .collect()
+    }
+
+    fn mark(title: &str, item: &Item) -> String {
+        let mark = if item.is_on == Some(true) { "*" } else { "" };
+        if item.is_enabled {
+            format!("{mark}{title}")
+        } else {
+            format!("({mark}{title})")
+        }
+    }
+
+    #[test]
+    fn the_menu_has_the_question_that_the_keys_are_about() {
+        let mut trial = Trial::with(|it| it.session = "s".into());
+        assert_eq!(trial.question(), [""; 0]);
+        let asks = |questions: &[(usize, bool)]| vec![Inquiry::new("q", None, questions)];
+        trial.questions.show(Some("s"), asks(&[(2, false)]));
+        let rest = [
+            "-",
+            "(Previous Question)",
+            "(Next Question)",
+            "-",
+            "(Answer)",
+            "Skip",
+        ];
+        assert_eq!(trial.question(), [&["#q?", "1", "2"], &rest[..]].concat());
+        let spot = json!({ "of": { "errand": null, "inquiry": "q" }, "question": 0 });
+        let take = json!({ "type": "takeChoice", "session": "s", "at": spot, "choice": 1 });
+        assert_eq!(trial.choose(2), [take]);
+        let skip = json!({
+            "type": "answerQuestions", "session": "s", "errand": null, "inquiry": "q",
+            "answers": null,
+        });
+        assert_eq!(trial.choose(8), [skip]);
+
+        let writing = trial.questions.pick("s", 2, &trial.drafts).unwrap();
+        trial.drafts.write("s", writing);
+        assert_eq!(trial.question()[..3], ["#q?", "1", "*2"]);
+        assert_eq!(trial.question()[7], "Answer");
+        let of = &spot["of"];
+        let answer = json!({ "type": "submitAnswers", "session": "s", "of": of });
+        assert_eq!(trial.choose(7), [answer]);
+
+        trial
+            .questions
+            .show(Some("s"), asks(&[(2, false), (1, true)]));
+        assert_eq!(
+            trial.question(),
+            [
+                "#q?",
+                "1",
+                "-",
+                "Previous Question",
+                "Next Question",
+                "-",
+                "(Answer)",
+                "Skip"
+            ]
+        );
+    }
+
+    #[test]
+    fn what_the_menu_said_of_a_question_that_is_gone_cannot_be_chosen() {
+        let mut trial = Trial::with(|it| it.session = "s".into());
+        let inquiry = Inquiry::new("q", None, &[(1, false)]);
+        trial.questions.show(Some("s"), vec![inquiry.clone()]);
+        let opened = rows(List::Question, &trial.menus, trial.asked());
+        let can = |trial: &Trial| {
+            let commands = opened.iter().filter_map(|row| match row {
+                Row::Item(_, command) => Some(command),
+                _ => None,
+            });
+            commands.filter(|it| trial.item(it).is_enabled).count()
+        };
+        assert_eq!(can(&trial), 2, "the choice and Skip");
+        trial.questions.show(Some("other"), vec![inquiry]);
+        assert_eq!(can(&trial), 0, "one of another session with the same ID");
+        trial.questions.show(Some("s"), Vec::new());
+        assert_eq!(can(&trial), 0);
     }
 
     #[test]

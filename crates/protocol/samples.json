@@ -65,6 +65,7 @@
     {"session":"a","number":7,"type":"pickChoice"},
     {"session":"a","at":{"of":{"errand":null,"inquiry":"a"},"question":7},"own":"a","type":"writeOwnAnswer"},
     {"session":"a","at":{"of":{"errand":null,"inquiry":"a"},"question":7},"on":true,"type":"focusQuestion"},
+    {"session":"a","forward":true,"type":"turnToQuestion"},
     {"session":"a","of":{"errand":null,"inquiry":"a"},"type":"submitAnswers"},
     {"session":"a","place":{"type":"message"},"on":true,"type":"compose"},
     {"session":"a","of":{"text":"a","type":"file"},"type":"complete"},

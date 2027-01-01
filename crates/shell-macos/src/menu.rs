@@ -14,7 +14,7 @@ use objc2_app_kit::{NSApplication, NSMenu, NSMenuDelegate, NSMenuItem};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 use redshift_i18n::tr;
 use redshift_protocol::contract::{SnoozeUntil, Step};
-use redshift_screen::menus::{Command, List};
+use redshift_screen::menus::{Command, List, Row};
 
 use crate::app::APP_NAME;
 use crate::cocoa::menu_item;
@@ -252,15 +252,25 @@ impl Lister {
 
 fn fill(mtm: MainThreadMarker, menu: &NSMenu, list: List) {
     menu.removeAllItems();
-    let items = run::listed(list);
-    if items.is_empty() {
+    let rows = run::rows(list);
+    if rows.is_empty() {
         // Without an action it cannot be chosen.
         menu.addItem(&menu_item(mtm, &tr!("menu-nothing-listed"), None, ""));
     }
-    for (title, command) in items {
-        let item = menu_item(mtm, &title, Some(sel!(chooseListed:)), "");
-        // SAFETY: The item keeps the object, which is taken for one of its class when it is chosen.
-        unsafe { item.setRepresentedObject(Some(&Listed::new(mtm, command))) };
+    for row in rows {
+        let item = match row {
+            Row::Title(title) => {
+                NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(&title), mtm)
+            }
+            Row::Line => NSMenuItem::separatorItem(mtm),
+            Row::Item(title, command) => {
+                let item = menu_item(mtm, &title, Some(sel!(chooseListed:)), "");
+                // SAFETY: The item keeps the object, which is taken for one of its class when it is
+                // chosen.
+                unsafe { item.setRepresentedObject(Some(&Listed::new(mtm, command))) };
+                item
+            }
+        };
         menu.addItem(&item);
     }
 }
@@ -438,6 +448,7 @@ fn session_entries() -> Entry {
             item(tr!("approval-allow"), sel!(allowApproval:)),
             item(tr!("approval-deny"), sel!(denyApproval:)),
             item(tr!("menu-go-to-waiting"), sel!(goToWaiting:)),
+            Entry::List(tr!("question-menu"), List::Question),
             Entry::Line,
             item(tr!("menu-stop"), sel!(stopSession:)),
             item(tr!("delegation-stop-menu"), sel!(stopErrand:)),
