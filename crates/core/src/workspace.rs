@@ -456,20 +456,22 @@ pub fn words_of(message: &str) -> &str {
     first.map_or(message, |start| message[..start].trim_end_matches('\n'))
 }
 
-/// What of a message made by [`message_with`] the user did not write: the places of its comments and
-/// the lines quoted from there, and all from where the quotes begin.
+/// What of a message made by [`message_with`] the user did not write, or only quoted: every line with
+/// the mark of a quote, the places of comments, and all from where the quotes begin.
 pub fn quoted_in(message: &str) -> Vec<Range<usize>> {
     let quotes = paragraphs(message).find(|start| quote::begins_quotes(&message[*start..]));
     let end = quotes.unwrap_or(message.len());
-    let before = &message[..end];
-    let comments = paragraphs(before).filter(|start| begins_comment(&before[*start..]));
-    let places = comments.map(|start| {
-        let mut lines = before[start..].split_inclusive('\n');
-        let place = lines.next().map_or(0, str::len);
-        let lines = lines.take_while(|line| line.starts_with("> "));
-        start..start + place + lines.map(str::len).sum::<usize>()
+    let mut at = 0;
+    let lines = message[..end].split_inclusive('\n').map(|line| {
+        let start = at;
+        at += line.len();
+        start..at
     });
-    places
+    let is_place = |start: usize| {
+        (start == 0 || message[..start].ends_with("\n\n")) && begins_comment(&message[start..end])
+    };
+    lines
+        .filter(|line| message[line.clone()].starts_with("> ") || is_place(line.start))
         .chain(quotes.map(|start| start..message.len()))
         .collect()
 }
@@ -1005,6 +1007,7 @@ fn name_of(folder: &Path) -> String {
 mod tests {
     use super::*;
     use crate::errand::{Called, Helper, written};
+    use crate::quote::QuoteKind;
     use crate::schedule::BotRef;
     use crate::timeline::Item;
 
@@ -1485,22 +1488,26 @@ mod tests {
             comment_on("src/ @Reviewer /a.rs", quoted, marking(text, &bots))
         });
         let said = message_with(marking("Fix", &bots), &comments, &[]);
-        assert_eq!(said.mentions.len(), 2);
+        assert_eq!(said.mentions.len(), 1);
         // Also when the user takes the message back, and its text is looked through again.
         assert_eq!(written(&said.text, &[], &bots), said.mentions);
-        assert_eq!(quoted_in(&said.text).len(), 2);
-        assert_eq!(quoted_in("Fix a.rs:3\n\n> this"), []);
+        let text = "Fix a.rs:3\n\n> this\nand";
+        let quoted: Vec<&str> = quoted_in(text).into_iter().map(|at| &text[at]).collect();
+        assert_eq!(quoted, ["> this\n"]);
     }
 
     #[test]
     fn what_others_wrote_on_github_points_at_no_bot() {
         let bots = [helper("Reviewer", "r")];
+        let mut issue = quote::tests::quote("i", "For @Reviewer\r\n\n@Reviewer\u{2028}@Reviewer");
+        issue.place = Some("Issue #97".into());
+        issue.kind = QuoteKind::Issue;
         let mut quote = quote::tests::quote("t", "@Reviewer\n\na.rs:3\n> x\n\n@Reviewer");
         quote.place = Some("docs/ @Reviewer /a.rs:3".into());
         quote.remarks[0].author = "@Reviewer".into();
         let mut silent = quote.clone();
         silent.remarks[0].text.clear();
-        let quotes = [silent, quote];
+        let quotes = [silent, issue, quote];
         let comment = comment_on("a.rs", "@Reviewer", marking("\u{1f600} @Reviewer", &bots));
         for (text, comments, marks) in [
             ("@Reviewer 見て", std::slice::from_ref(&comment), 2),
@@ -1511,6 +1518,15 @@ mod tests {
             assert_eq!(said.mentions.len(), marks);
             // Also when the user takes the message back, and its text is looked through again.
             assert_eq!(written(&said.text, &[], &bots), said.mentions);
+            // And when the user cuts some of it off, such as what says that it is quoted.
+            let without = said.text.replace("Quoted from GitHub.", "");
+            let found = written(&without, &[], &bots);
+            let is_quoted = |mark: &Mention| {
+                let before: Vec<u16> = without.encode_utf16().take(mark.at).collect();
+                let before = String::from_utf16(&before).unwrap();
+                before.rsplit('\n').next().unwrap().starts_with("> ")
+            };
+            assert!(!found.iter().any(is_quoted));
         }
     }
 

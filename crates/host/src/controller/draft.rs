@@ -1644,6 +1644,11 @@ mod tests {
 
     #[test]
     fn a_name_in_a_quote_is_no_bot_when_the_message_is_taken_back() {
+        takes_back_a_message_with(QuoteKind::Talk, "docs/ @Reviewer /a.rs:3");
+        takes_back_a_message_with(QuoteKind::Issue, "Issue #97");
+    }
+
+    fn takes_back_a_message_with(kind: QuoteKind, place: &str) {
         let _app = App::new();
         hold_messages();
         let folder = format!("reviewer-{}", new_id());
@@ -1668,11 +1673,11 @@ mod tests {
             };
             let quote = Quote {
                 id: "t".into(),
-                place: Some("docs/ @Reviewer /a.rs:3".into()),
+                place: Some(place.into()),
                 remarks: vec![remark],
                 is_cut: false,
                 left_out: false,
-                kind: QuoteKind::Talk,
+                kind,
             };
             state.workspace.session_mut("a").unwrap().quotes.push(quote);
             state.send_written(AT, queues("@Reviewer, look"), &revision("1", &[""]));
@@ -1697,7 +1702,12 @@ mod tests {
         on(|state| state.send_written(AT, queues(&sent), &revision("2", &[&last])));
         assert!(work::go_on());
         let (_, again, marks) = queued();
-        assert_eq!((again, marks), (sent, vec![0]));
+        assert_eq!((again, marks), (sent.clone(), vec![0]));
+
+        // The user may also take the head away and leave the rest.
+        let (_, rest) = sent.rsplit_once("\n\n").unwrap();
+        let only_quoted = rest.split_once('\n').unwrap().1;
+        on(|state| assert_eq!(state.said("a", only_quoted, Vec::new()).mentions, []));
         let _ = std::fs::remove_dir_all(path);
     }
 
