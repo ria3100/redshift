@@ -189,6 +189,9 @@
         "includeLog": {
           "on": "bool"
         },
+        "joinCopies": {
+          "on": "bool"
+        },
         "keepSession": {
           "pull": "u32",
           "session": "text"
@@ -1670,6 +1673,12 @@
         "machine": "text?"
       }
     },
+    "ListedIcon": {
+      "fields": {
+        "id": "text",
+        "machine": "text?"
+      }
+    },
     "ListedSchedule": {
       "fields": {
         "item": "ScheduleItem",
@@ -1739,6 +1748,7 @@
         "adding": "AddedMachine?",
         "canAdd": "bool",
         "check": "MachineCheck?",
+        "joinsCopies": "bool",
         "machines": "[MachineItem]",
         "problem": "text?"
       }
@@ -2055,6 +2065,17 @@
         "usable": {}
       }
     },
+    "ProjectCopy": {
+      "fields": {
+        "canRemove": "bool",
+        "checksWorktrees": "bool",
+        "id": "text",
+        "isMissing": "bool",
+        "machine": "text?",
+        "name": "text",
+        "path": "text"
+      }
+    },
     "ProjectEntry": {
       "fields": {
         "canRemove": "bool",
@@ -2074,17 +2095,13 @@
     "ProjectItem": {
       "fields": {
         "archived": "SessionList",
-        "canRemove": "bool",
-        "checksWorktrees": "bool",
         "expanded": "bool",
-        "icon": "text?",
-        "id": "text",
+        "icon": "ListedIcon?",
         "inactive": "SessionList",
-        "isMissing": "bool",
-        "machine": "text?",
+        "main": "ProjectCopy",
+        "marksRows": "bool",
         "monogram": "text",
-        "name": "text",
-        "path": "text",
+        "others": "[ProjectCopy]",
         "sessions": "SessionList"
       }
     },

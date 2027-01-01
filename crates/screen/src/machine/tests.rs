@@ -311,7 +311,7 @@ fn a_host_that_is_listed_by_another_address_is_not_added() {
         assert_eq!(trial.comes_in_from(Some("h"), Some("Mini")), ["close"]);
         assert_eq!(trial.step(), Some(Step::Failed(twin())));
         assert_eq!(trial.seen().len(), 1);
-        let problem = || trial.machines.snapshot().adding.unwrap().problem;
+        let problem = || trial.machines.snapshot(true).adding.unwrap().problem;
         assert_eq!(problem().unwrap(), "This is the same machine as mac.");
         // Another one is added.
         assert_eq!(trial.on(adds()), ["connect me@lan"]);
@@ -407,7 +407,7 @@ fn of_two_addresses_of_one_host_only_the_first_is_used() {
             ("me@lan".into(), Status::Stopped, Some(twin())),
         ];
         assert_eq!(trial.seen(), expected);
-        let shown = trial.machines.snapshot().machines;
+        let shown = trial.machines.snapshot(true).machines;
         let detail = shown[1].detail.as_deref();
         assert_eq!(detail, Some("This is the same machine as mac."));
         // Nothing tries it again by itself.
@@ -439,7 +439,7 @@ fn nobody_reads_by_what_a_host_is_known() {
     let (mut trial, _) = Trial::with(&["mac"]);
     trial.comes_in_at(0, "secret");
     assert!(!trial.machines.debug().contains("secret"));
-    assert!(!format!("{:?}", trial.machines.snapshot()).contains("secret"));
+    assert!(!format!("{:?}", trial.machines.snapshot(true)).contains("secret"));
 }
 
 #[test]
@@ -542,7 +542,7 @@ impl Trial {
     }
 
     fn check(&self) -> Option<MachineCheck> {
-        self.machines.snapshot().check
+        self.machines.snapshot(true).check
     }
 }
 
@@ -640,7 +640,7 @@ fn a_look_at_a_key_can_be_given_up_or_be_needless() {
 
 impl Trial {
     fn item(&self) -> MachineItem {
-        self.machines.snapshot().machines.remove(0)
+        self.machines.snapshot(true).machines.remove(0)
     }
 }
 
@@ -682,15 +682,15 @@ fn what_can_be_done_goes_with_how_it_is() {
 #[test]
 fn a_list_that_is_not_as_on_the_disk_is_told_of() {
     let (mut trial, _) = Trial::with(&[]);
-    let shown = trial.machines.snapshot();
+    let shown = trial.machines.snapshot(true);
     assert_eq!((shown.can_add, shown.problem), (true, None));
     trial.on(Event::Saved(false));
-    assert!(trial.machines.snapshot().problem.is_some());
+    assert!(trial.machines.snapshot(true).problem.is_some());
     trial.on(Event::Saved(true));
-    assert_eq!(trial.machines.snapshot().problem, None);
+    assert_eq!(trial.machines.snapshot(true).problem, None);
     let mut machines = Machines::new("en");
     machines.on(Event::Unreadable, Instant::now());
-    let shown = machines.snapshot();
+    let shown = machines.snapshot(true);
     assert!(!shown.can_add && shown.problem.is_some());
 }
 

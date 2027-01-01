@@ -284,6 +284,7 @@ impl App {
             Event::Arranged(layout) => {
                 self.sidebar.set_layout(layout);
                 self.show_sidebar(does);
+                self.show_machines(does);
             }
             Event::Time {
                 alarm: Alarm::Connection(alarm),
@@ -416,6 +417,7 @@ impl App {
         if self.sidebar.arrange(on, &action) {
             does.push(Order::SaveLayout(self.sidebar.layout().clone()).into());
             self.show_sidebar(does);
+            self.show_machines(does);
             // The schedules may be in its place.
             return matches!(action, Action::ArrangeSidebar { .. }).then_some(Action::ShowPlace {
                 place: SidebarPlace::Sessions,
@@ -663,9 +665,14 @@ impl App {
         if is_other {
             self.show_sidebar(does);
         }
-        // The settings have them only in debug builds.
+        self.show_machines(does);
+    }
+
+    /// The settings have them only in debug builds.
+    fn show_machines(&mut self, does: &mut Vec<Effect>) {
         if cfg!(debug_assertions) {
-            let snapshot = self.machines.snapshot();
+            let joins_copies = !self.sidebar.layout().keeps_copies_apart;
+            let snapshot = self.machines.snapshot(joins_copies);
             if self.shown_machines.as_ref() != Some(&snapshot) {
                 does.push(Effect::ShowMachines(snapshot.clone()));
                 self.shown_machines = Some(snapshot);

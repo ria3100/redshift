@@ -6,7 +6,7 @@ import DesignSystem
 import SwiftUI
 
 private let secondLineHeight: CGFloat = 14
-private let machineSymbol = "display"
+let machineSymbol = "display"
 private let machineMarkSize: CGFloat = 10
 
 /// What can be done about a session; all of it is in the Session menu too.
@@ -63,7 +63,7 @@ struct SessionRow: View {
     var body: some View {
         Button(action: action) {
             HStack(alignment: .top, spacing: Spacing.standard) {
-                if let project { ProjectIcon(machine: project.machine, id: project.icon, monogram: project.monogram) }
+                if let project { ProjectIcon(machine: project.icon?.machine, id: project.icon?.id, monogram: project.monogram) }
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     Text(title)
                         .textRole(.listRow, weight: session.needsUser ? .semibold : .regular)
@@ -145,7 +145,7 @@ struct SessionRow: View {
     /// What the row leaves out.
     private var details: [String] {
         let snooze = session.snoozedUntil.map { L10n.attentionSnoozedUntil(time: shortTime($0, in: .middleOfSentence)) }
-        return [session.waitingFor ?? session.question, place, project?.name, session.bot?.name, session.agent, snooze].compactMap(\.self)
+        return [session.waitingFor ?? session.question, place, project?.main.name, session.bot?.name, session.agent, snooze].compactMap(\.self)
     }
 
     private var place: String {

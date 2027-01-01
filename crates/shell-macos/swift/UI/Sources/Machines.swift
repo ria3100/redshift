@@ -48,6 +48,11 @@ struct MachinesSection: View {
             if snapshot.canAdd {
                 FormLinkRow(L10n.machinesAdd) { adds = true }
             }
+            if !snapshot.machines.isEmpty {
+                SettingsRow(L10n.machinesJoin, description: L10n.machinesJoinDetail) {
+                    Toggle(L10n.machinesJoin, isOn: Binding { snapshot.joinsCopies } set: { send(.joinCopies(on: $0)) }).formSwitch()
+                }
+            }
         }
         .sheet(isPresented: $adds) { AddSheet(send: send) }
         .sheet(isPresented: Binding { snapshot.check != nil } set: { if !$0 { send(.stopCheckingMachine) } }) {

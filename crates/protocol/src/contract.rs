@@ -150,28 +150,45 @@ redshift_shape::contract! {
         names: String,
     }
 
+    /// Projects are one here if they are the same folder of the same repository on several machines.
     struct ProjectItem {
-        /// That of [`SidebarMachine`]. `None` for one of this Mac, here and in all that is listed.
-        machine: Option<String>,
-        id: String,
-        name: String,
+        /// Stands for all of it, as in [`Action::SetExpanded`]. It is the one of this Mac if there is one.
+        main: ProjectCopy,
+        /// In the order of the machines.
+        others: Vec<ProjectCopy>,
+        /// Its rows say which are on another machine. Otherwise the heading does.
+        marks_rows: bool,
         monogram: String,
-        /// That of [`IconImage`]. Without one the monogram stands for the project.
-        icon: Option<String>,
-        /// Abbreviated with a tilde.
-        path: String,
+        /// Without one the monogram stands for the project.
+        icon: Option<ListedIcon>,
         expanded: bool,
         /// These three lists have rows only in the tab of the projects, and only while they show.
         sessions: SessionList,
         /// Those where nothing happened for long, which are not in `sessions`.
         inactive: SessionList,
         archived: SessionList,
+    }
+
+    /// A project as it is on one machine.
+    struct ProjectCopy {
+        /// That of [`SidebarMachine`]. `None` for one of this Mac, here and in all that is listed.
+        machine: Option<String>,
+        id: String,
+        name: String,
+        /// Abbreviated with a tilde.
+        path: String,
         /// Its worktrees are looked at before the user is asked whether to remove it, which takes long.
         checks_worktrees: bool,
         /// All of its sessions can be deleted.
         can_remove: bool,
         /// Its folder is not there, so the user can choose it again.
         is_missing: bool,
+    }
+
+    /// The `id` is that of an [`IconImage`] of the machine.
+    struct ListedIcon {
+        machine: Option<String>,
+        id: String,
     }
 
     struct SessionList {
@@ -1368,6 +1385,8 @@ redshift_shape::contract! {
         can_add: bool,
         /// What is wrong with the list.
         problem: Option<String>,
+        /// The same repository on several machines is one project in the sidebar.
+        joins_copies: bool,
         adding: Option<AddedMachine>,
         check: Option<MachineCheck>,
     }
@@ -2507,6 +2526,8 @@ redshift_shape::contract! {
         /// The user compared this key, which takes the place of the one that is known.
         ReplaceMachineKey { fingerprint: String },
         StopCheckingMachine,
+        /// Whether the same repository on several machines is one project.
+        JoinCopies { on: bool },
         /// Ends a host that does not answer, if the user agrees, and starts another. The app does it.
         RestartHost,
         /// Whether the log is in the report. The app does this and the next two.

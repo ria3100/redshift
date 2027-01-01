@@ -52,9 +52,13 @@ impl Heading {
 
 /// What the user chose last in the app. No host knows of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Layout {
     pub tab: Tab,
     closed: BTreeSet<Heading>,
+    /// The copies of a repository on several machines are not shown as one project.
+    #[serde(default)]
+    pub keeps_copies_apart: bool,
     /// Of the projects where that is not as at first.
     #[serde(default)]
     projects: Vec<OfProject>,
@@ -95,6 +99,7 @@ impl Default for Layout {
         Self {
             tab: Tab::default(),
             closed: [Heading::Inactive, Heading::Archived].into(),
+            keeps_copies_apart: false,
             projects: Vec::new(),
         }
     }
@@ -546,7 +551,8 @@ mod tests {
         let expected = serde_json::json!({
             "tab": "projects",
             "closed": ["inactive", "bots"],
-            "projects": [{"machine": "mini", "project": "p",
+            "keepsCopiesApart": false,
+                "projects": [{"machine": "mini", "project": "p",
                 "isOpen": false, "showsInactive": false, "showsArchived": false}],
         });
         assert_eq!(saved, expected, "only what differs");

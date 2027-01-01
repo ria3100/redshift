@@ -13,8 +13,9 @@ use redshift_protocol::opening::Standing;
 use super::{Check, Entry, Found, Line, List, Machines, Status, Step, Why};
 
 impl Machines {
-    pub fn snapshot(&self) -> MachinesSnapshot {
+    pub fn snapshot(&self, joins_copies: bool) -> MachinesSnapshot {
         MachinesSnapshot {
+            joins_copies,
             machines: self.entries().map(|entry| self.item(entry)).collect(),
             can_add: self.list == List::Loaded,
             problem: match self.list {

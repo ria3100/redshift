@@ -65,6 +65,10 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
   Inbox it is before the branch. In Projects it is after the name of the project, with the name of the machine if there is room for both,
   and the rows below have none. A bot has it at the right, where “…” comes with the pointer, and a schedule before its times. The tooltip and
   VoiceOver name the machine, with its address if two have the same name.
+- **The same repository on several machines** is one heading in Projects, with the name and the icon of the copy on this Mac. The heading
+  has no mark then, but each row of another machine has. Its tooltip lists where the copies are. Its plus asks for the machine
+  (`PlusMenu`), and “…” has the menu of each copy under the name of its machine. “Show the same repository as one project” in the
+  settings of the machines turns that off; it shows once there is another machine.
 - **Order**: projects and sessions by the last message of the user. Working agents move nothing.
 - **Headings** (`FoldHeading`) are 28pt: a chevron after the name, except for Inbox's Inactive and Archived, which have it in
   the column of the icons. A click folds, and that is kept. The number shows while folded, for Inactive and Archived always. The

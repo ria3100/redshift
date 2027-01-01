@@ -107,7 +107,7 @@ struct BotEditor: View {
         }
     }
 
-    private func scope(_ project: ProjectItem) -> some View {
+    private func scope(_ project: ProjectCopy) -> some View {
         part(L10n.botsScope) {
             Picker(L10n.botsScope, selection: $draft.project) {
                 Text(L10n.botsScopeAll).tag(String?.none)

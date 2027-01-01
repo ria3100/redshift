@@ -213,34 +213,56 @@ nonisolated public struct OperationMark: Codable, Hashable, Sendable {
 }
 
 nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
-    public var machine: String?
-    public var id: String
-    public var name: String
+    public var main: ProjectCopy
+    public var others: [ProjectCopy]
+    public var marksRows: Bool
     public var monogram: String
-    public var icon: String?
-    public var path: String
+    public var icon: ListedIcon?
     public var expanded: Bool
     public var sessions: SessionList
     public var inactive: SessionList
     public var archived: SessionList
-    public var checksWorktrees: Bool
-    public var canRemove: Bool
-    public var isMissing: Bool
 
-    public init(machine: String?, id: String, name: String, monogram: String, icon: String?, path: String, expanded: Bool, sessions: SessionList, inactive: SessionList, archived: SessionList, checksWorktrees: Bool, canRemove: Bool, isMissing: Bool) {
-        self.machine = machine
-        self.id = id
-        self.name = name
+    public init(main: ProjectCopy, others: [ProjectCopy], marksRows: Bool, monogram: String, icon: ListedIcon?, expanded: Bool, sessions: SessionList, inactive: SessionList, archived: SessionList) {
+        self.main = main
+        self.others = others
+        self.marksRows = marksRows
         self.monogram = monogram
         self.icon = icon
-        self.path = path
         self.expanded = expanded
         self.sessions = sessions
         self.inactive = inactive
         self.archived = archived
+    }
+}
+
+nonisolated public struct ProjectCopy: Codable, Hashable, Sendable {
+    public var machine: String?
+    public var id: String
+    public var name: String
+    public var path: String
+    public var checksWorktrees: Bool
+    public var canRemove: Bool
+    public var isMissing: Bool
+
+    public init(machine: String?, id: String, name: String, path: String, checksWorktrees: Bool, canRemove: Bool, isMissing: Bool) {
+        self.machine = machine
+        self.id = id
+        self.name = name
+        self.path = path
         self.checksWorktrees = checksWorktrees
         self.canRemove = canRemove
         self.isMissing = isMissing
+    }
+}
+
+nonisolated public struct ListedIcon: Codable, Hashable, Sendable {
+    public var machine: String?
+    public var id: String
+
+    public init(machine: String?, id: String) {
+        self.machine = machine
+        self.id = id
     }
 }
 
@@ -1964,13 +1986,15 @@ nonisolated public struct MachinesSnapshot: Codable, Hashable, Sendable {
     public var machines: [MachineItem]
     public var canAdd: Bool
     public var problem: String?
+    public var joinsCopies: Bool
     public var adding: AddedMachine?
     public var check: MachineCheck?
 
-    public init(machines: [MachineItem], canAdd: Bool, problem: String?, adding: AddedMachine?, check: MachineCheck?) {
+    public init(machines: [MachineItem], canAdd: Bool, problem: String?, joinsCopies: Bool, adding: AddedMachine?, check: MachineCheck?) {
         self.machines = machines
         self.canAdd = canAdd
         self.problem = problem
+        self.joinsCopies = joinsCopies
         self.adding = adding
         self.check = check
     }
@@ -6196,6 +6220,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case checkMachine(machine: String)
     case replaceMachineKey(fingerprint: String)
     case stopCheckingMachine
+    case joinCopies(on: Bool)
     case restartHost
     case includeLog(on: Bool)
     case copyReport(opens: Bool)
@@ -6561,6 +6586,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .replaceMachineKey(fingerprint: try container.decode(String.self, forKey: .fingerprint))
         case "stopCheckingMachine":
             self = .stopCheckingMachine
+        case "joinCopies":
+            self = .joinCopies(on: try container.decode(Bool.self, forKey: .on))
         case "restartHost":
             self = .restartHost
         case "includeLog":
@@ -7232,6 +7259,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(fingerprint, forKey: .fingerprint)
         case .stopCheckingMachine:
             try container.encode("stopCheckingMachine", forKey: .type)
+        case let .joinCopies(on):
+            try container.encode("joinCopies", forKey: .type)
+            try container.encode(on, forKey: .on)
         case .restartHost:
             try container.encode("restartHost", forKey: .type)
         case let .includeLog(on):

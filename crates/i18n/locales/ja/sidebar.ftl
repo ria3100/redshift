@@ -25,6 +25,9 @@ sidebar-new-session-where = 新しいセッションを始めるプロジェク�
 sidebar-in-worktree = worktree
 # Of a machine when another has the same name.
 sidebar-machine-at = { $name }（{ $address }）
+# The project on that machine, in a list of them.
+sidebar-copy-at = { $machine }: { $name }、{ $path }
+sidebar-this-mac = この Mac
 sidebar-pull = PR #{ $number }
 
 ## Labels that are in English in every language, unlike what VoiceOver and tooltips say.

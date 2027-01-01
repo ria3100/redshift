@@ -6,14 +6,14 @@
 //! user goes on to in them.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use redshift_core::sidebar::{Fold, Heading, Layout, Tab};
 use redshift_core::text::visible;
 use redshift_i18n::tr;
 use redshift_protocol::contract::{
-    Action, InboxList, ListedBot, ListedSchedule, ListedSchedules, ListedSession, ProjectItem,
-    SessionList, SidebarMachine, SidebarPlace, SidebarSnapshot,
+    Action, InboxList, ListedBot, ListedIcon, ListedSchedule, ListedSchedules, ListedSession,
+    ProjectCopy, ProjectItem, SessionList, SidebarMachine, SidebarPlace, SidebarSnapshot,
 };
 use redshift_protocol::machines::Machine;
 use redshift_protocol::message::{
@@ -65,6 +65,10 @@ struct ProjectKey<'a> {
     machine: Option<&'a str>,
     id: &'a str,
 }
+
+/// The copies of a project that are shown as one: that of this Mac first, then in the order of the
+/// machines. There is at least one, which stands for all.
+struct Joined<'a>(Vec<(ProjectKey<'a>, &'a ProjectEntry)>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Name<'a> {
@@ -142,23 +146,62 @@ impl Lists {
     fn greeted(&mut self, clock: Clock) {
         (self.clock, self.opened, self.place) = (clock, None, None);
     }
+}
 
-    /// Which lists of it show. It goes for both tabs, so that their rows are there when the user changes
-    /// to the other.
-    fn to_open(&self, layout: &Layout) -> FromScreen {
-        let listed = |heading, shows: fn(Fold) -> bool| {
-            if layout.is_open(heading) {
-                return Listed::All;
-            }
-            let folds = layout.folds(self.machine());
-            let projects = folds.filter(|(_, fold)| fold.is_open && shows(*fold));
-            Listed::Of {
-                projects: projects.map(|(project, _)| project.to_owned()).collect(),
-            }
+impl Joined<'_> {
+    fn key(&self) -> ProjectKey<'_> {
+        self.0[0].0
+    }
+
+    fn has(&self, key: ProjectKey<'_>) -> bool {
+        self.0.iter().any(|(it, _)| *it == key)
+    }
+
+    fn used_at(&self) -> Option<i64> {
+        self.0
+            .iter()
+            .filter_map(|(_, project)| project.used_at)
+            .max()
+    }
+
+    /// `sections` are what is not put away, what is inactive and what is archived, if their tab is chosen.
+    fn item(&self, fold: Fold, sections: Option<&Vec<Section<'_>>>) -> ProjectItem {
+        let list = |at: usize, expanded, unsent: fn(&ProjectEntry) -> u32| {
+            let section = sections.and_then(|sections| sections.get(at));
+            let none = || SessionList {
+                expanded,
+                count: 0,
+                rows: Vec::new(),
+            };
+            let unsent = self.0.iter().map(|(_, project)| unsent(project)).sum();
+            section.map_or_else(none, |section| list(section, expanded, unsent))
         };
-        FromScreen::Opened {
-            inactive: listed(Heading::Inactive, |fold| fold.shows_inactive),
-            archived: listed(Heading::Archived, |fold| fold.shows_archived),
+        let mut copies = self.0.iter().map(|(key, project)| ProjectCopy {
+            machine: key.machine.map(str::to_owned),
+            id: project.id.clone(),
+            name: project.name.clone(),
+            path: project.path.clone(),
+            checks_worktrees: project.checks_worktrees,
+            can_remove: project.can_remove,
+            is_missing: project.is_missing,
+        });
+        let main = copies.next().expect("a project has a copy");
+        let others: Vec<_> = copies.collect();
+        ProjectItem {
+            main,
+            marks_rows: !others.is_empty(),
+            others,
+            monogram: self.0[0].1.monogram.clone(),
+            icon: self.0.iter().find_map(|(key, project)| {
+                Some(ListedIcon {
+                    machine: key.machine.map(str::to_owned),
+                    id: project.icon.clone()?,
+                })
+            }),
+            expanded: fold.is_open,
+            sessions: list(0, true, |_| 0),
+            inactive: list(1, fold.shows_inactive, |project| project.unsent_inactive),
+            archived: list(2, fold.shows_archived, |project| project.unsent_archived),
         }
     }
 }
@@ -282,11 +325,12 @@ impl Sidebar {
         } else {
             SidebarPlace::Sessions
         };
-        for lists in std::iter::once(&mut self.own).chain(&mut self.others) {
+        let opened = self.to_open();
+        let all = std::iter::once(&mut self.own).chain(&mut self.others);
+        for (lists, opened) in all.zip(opened) {
             if !can_hear(&lists.host) {
                 continue;
             }
-            let opened = lists.to_open(&self.layout);
             if lists.opened.as_ref() != Some(&opened) {
                 let opened = lists.opened.insert(opened).clone();
                 news.push((lists.host.clone(), opened));
@@ -308,12 +352,60 @@ impl Sidebar {
         news
     }
 
+    /// Which lists show of each host. It goes for both tabs, so that their rows are there when the user
+    /// changes to the other.
+    fn to_open(&self) -> Vec<FromScreen> {
+        let joined = self.joined();
+        let of_host = |lists: &Lists| {
+            let mut folds: BTreeMap<_, _> = self.layout.folds(lists.machine()).collect();
+            for (key, _) in lists.projects() {
+                if let Some(all) = joined.iter().find(|all| all.has(key)) {
+                    folds.insert(key.id, self.fold(all.key()));
+                }
+            }
+            let listed = |heading, shows: fn(&Fold) -> bool| {
+                if self.layout.is_open(heading) {
+                    return Listed::All;
+                }
+                let projects = folds.iter().filter(|(_, fold)| fold.is_open && shows(fold));
+                Listed::Of {
+                    projects: projects.map(|(id, _)| (*id).to_owned()).collect(),
+                }
+            };
+            FromScreen::Opened {
+                inactive: listed(Heading::Inactive, |fold| fold.shows_inactive),
+                archived: listed(Heading::Archived, |fold| fold.shows_archived),
+            }
+        };
+        self.all().map(of_host).collect()
+    }
+
+    fn fold(&self, key: ProjectKey<'_>) -> Fold {
+        self.layout.fold(key.machine, key.id)
+    }
+
+    /// Changes what is open of a project, for all of its copies: they stay so if they are not shown as
+    /// one any more. Returns whether it was closed.
+    fn change_fold(&mut self, key: ProjectKey<'_>, change: impl FnOnce(&mut Fold)) -> bool {
+        let joined = self.joined().into_iter().find(|all| all.has(key));
+        let copies = joined.map_or_else(|| vec![key], |all| all.0.iter().map(|it| it.0).collect());
+        let mut fold = self.fold(copies[0]);
+        let was_closed = !fold.is_open;
+        change(&mut fold);
+        let copies: Vec<_> = (copies.iter())
+            .map(|it| (it.machine.map(str::to_owned), it.id.to_owned()))
+            .collect();
+        for (machine, id) in copies {
+            self.layout.set_fold(machine.as_deref(), &id, fold);
+        }
+        was_closed
+    }
+
     /// Does what the user wants of the lists. Returns `false` if that is about something else.
     pub(crate) fn arrange(&mut self, on: &HostId, action: &Action) -> bool {
-        let mut fold = |project: &String, change: &dyn Fn(&mut Fold)| {
-            let mut fold = self.layout.fold(machine(on), project);
-            change(&mut fold);
-            self.layout.set_fold(machine(on), project, fold);
+        let mut fold = |id: &String, change: &dyn Fn(&mut Fold)| {
+            let machine = machine(on);
+            self.change_fold(ProjectKey { machine, id }, change);
         };
         match action {
             Action::SetExpanded { project, on } => fold(project, &|it| it.is_open = *on),
@@ -325,6 +417,7 @@ impl Sidebar {
             }
             Action::SetGroupExpanded { group, on } => self.layout.open(group.clone().into(), *on),
             Action::ArrangeSidebar { tab } => self.layout.tab = tab.clone().into(),
+            Action::JoinCopies { on } => self.layout.keeps_copies_apart = !on,
             _ => return false,
         }
         self.forget_projects();
@@ -392,11 +485,8 @@ impl Sidebar {
         let Some(project) = blank.map(|entry| entry.item.project.clone()) else {
             return false;
         };
-        let fold = self.layout.fold(None, &project);
-        let is_open = true;
-        self.layout
-            .set_fold(None, &project, Fold { is_open, ..fold });
-        !fold.is_open
+        let (machine, id) = (None, &*project);
+        self.change_fold(ProjectKey { machine, id }, |fold| fold.is_open = true)
     }
 
     fn entry(&self, session: &str) -> Option<&SessionEntry> {
@@ -495,9 +585,11 @@ impl Sidebar {
     fn by_project(&self) -> Vec<Section<'_>> {
         let mut sections: Vec<Section<'_>> = Vec::new();
         let mut places = HashMap::new();
-        for (key, _) in self.by_use() {
-            let fold = self.layout.fold(key.machine, key.id);
-            places.insert(key, (sections.len(), fold));
+        let joined = self.joined();
+        for all in &joined {
+            let (key, place) = (all.0[0].0, sections.len());
+            let fold = self.fold(key);
+            places.extend(all.0.iter().map(|(copy, _)| (*copy, (place, fold))));
             for (name, is_open) in [
                 (Name::Project(key), true),
                 (Name::Inactive(key), fold.shows_inactive),
@@ -538,10 +630,28 @@ impl Sidebar {
     }
 
     /// The project that the user said something in last comes first.
-    fn by_use(&self) -> Vec<(ProjectKey<'_>, &ProjectEntry)> {
-        let mut projects: Vec<_> = self.all().flat_map(Lists::projects).collect();
-        projects.sort_by_key(|(_, project)| Reverse(project.used_at));
-        projects
+    fn joined(&self) -> Vec<Joined<'_>> {
+        let mut joined: Vec<Joined<'_>> = Vec::new();
+        let mut by_mark: HashMap<&str, usize> = HashMap::new();
+        for (key, project) in self.all().flat_map(Lists::projects) {
+            let mark = project.same.as_deref();
+            let mark = mark.filter(|_| !self.layout.keeps_copies_apart);
+            let place = mark.and_then(|mark| by_mark.get(mark)).copied();
+            // Of one machine only one is among them.
+            let is_new_there =
+                |all: &Joined<'_>| all.0.iter().all(|it| it.0.machine != key.machine);
+            if let Some(place) = place {
+                if is_new_there(&joined[place]) {
+                    joined[place].0.push((key, project));
+                    continue;
+                }
+            } else if let Some(mark) = mark {
+                by_mark.insert(mark, joined.len());
+            }
+            joined.push(Joined(vec![(key, project)]));
+        }
+        joined.sort_by_key(|all| Reverse(all.used_at()));
+        joined
     }
 
     /// What the view is to show. `None` if nothing came yet.
@@ -580,9 +690,9 @@ impl Sidebar {
                 }
             }
         }
-        let projects = self.by_use().into_iter().map(|(key, project)| {
-            let fold = self.layout.fold(key.machine, key.id);
-            project_item(key, project, fold, by_name.get(&key))
+        let projects = self.joined().into_iter().map(|all| {
+            let key = all.key();
+            all.item(self.fold(key), by_name.get(&key))
         });
         let mut others = self.all().flat_map(Lists::rows);
         Some(SidebarSnapshot {
@@ -689,39 +799,6 @@ fn list(section: &Section<'_>, expanded: bool, unsent: u32) -> SessionList {
                 item: row.entry.item.clone(),
             })
             .collect(),
-    }
-}
-
-/// `sections` are what is not put away, what is inactive and what is archived, if their tab is chosen.
-fn project_item(
-    key: ProjectKey<'_>,
-    project: &ProjectEntry,
-    fold: Fold,
-    sections: Option<&Vec<Section<'_>>>,
-) -> ProjectItem {
-    let list = |at: usize, expanded, unsent| {
-        let section = sections.and_then(|sections| sections.get(at));
-        let none = || SessionList {
-            expanded,
-            count: 0,
-            rows: Vec::new(),
-        };
-        section.map_or_else(none, |section| list(section, expanded, unsent))
-    };
-    ProjectItem {
-        machine: key.machine.map(str::to_owned),
-        id: project.id.clone(),
-        name: project.name.clone(),
-        monogram: project.monogram.clone(),
-        icon: project.icon.clone(),
-        path: project.path.clone(),
-        expanded: fold.is_open,
-        sessions: list(0, true, 0),
-        inactive: list(1, fold.shows_inactive, project.unsent_inactive),
-        archived: list(2, fold.shows_archived, project.unsent_archived),
-        checks_worktrees: project.checks_worktrees,
-        can_remove: project.can_remove,
-        is_missing: project.is_missing,
     }
 }
 
@@ -849,7 +926,7 @@ pub(crate) mod tests {
         projects
             .map(|it| {
                 let all = [&it.sessions, &it.inactive, &it.archived].map(brief);
-                (it.id, all)
+                (it.main.id, all)
             })
             .collect()
     }
@@ -887,7 +964,11 @@ pub(crate) mod tests {
         let shown = sidebar.snapshot().unwrap();
         let open: Vec<bool> = shown.inbox.iter().map(|it| it.list.expanded).collect();
         assert_eq!(open, [true, true, true, true, false, false]);
-        let projects: Vec<_> = shown.projects.iter().map(|it| it.id.as_str()).collect();
+        let projects: Vec<_> = shown
+            .projects
+            .iter()
+            .map(|it| it.main.id.as_str())
+            .collect();
         assert_eq!(projects, ["y", "x", "empty"], "also there");
         let is_empty = |it: &ProjectItem| it.sessions.rows.is_empty() && it.sessions.count == 0;
         assert!(shown.projects.iter().all(is_empty), "only once");
@@ -1162,7 +1243,7 @@ pub(crate) mod tests {
         let projects = shown
             .projects
             .iter()
-            .map(|it| (&*it.id, it.machine.is_some()));
+            .map(|it| (&*it.main.id, it.main.machine.is_some()));
         let each = ["y", "x", "empty"].map(|id| [(id, false), (id, true)]);
         assert_eq!(projects.collect::<Vec<_>>(), each.concat());
 
@@ -1171,7 +1252,7 @@ pub(crate) mod tests {
         let closes = Action::SetExpanded { project, on };
         assert!(sidebar.arrange(&HostId::Machine("m".into()), &closes));
         let shown = sidebar.snapshot().unwrap();
-        let of_y = shown.projects.iter().filter(|it| it.id == "y");
+        let of_y = shown.projects.iter().filter(|it| it.main.id == "y");
         let of_y: Vec<_> = of_y
             .map(|it| (rows(&it.sessions).len(), it.expanded))
             .collect();
@@ -1294,6 +1375,165 @@ pub(crate) mod tests {
             .map(|it| (&*it.entry.bot.id, it.machine.as_deref()))
             .collect();
         assert_eq!(bots, [("own", None), ("of x", None), ("own", Some("m"))]);
+    }
+
+    /// What a machine has, with `marks` as what its projects are the same by.
+    fn marked(marks: &[(&str, &str)]) -> SidebarEntries {
+        let mut of = entries();
+        for project in &mut of.projects {
+            let mark = marks.iter().find(|(id, _)| *id == project.id);
+            project.same = mark.map(|(_, mark)| (*mark).to_owned());
+        }
+        of
+    }
+
+    /// The IDs of the copies of each project, those of another machine with a star.
+    fn joined(sidebar: &Sidebar) -> Vec<String> {
+        let name = |it: &ProjectCopy| {
+            let machine = it.machine.as_ref().map_or("", |_| "*");
+            format!("{}{machine}", it.id)
+        };
+        let all = sidebar.snapshot().unwrap().projects;
+        let each = all.iter().map(|it| {
+            let copies = std::iter::once(&it.main).chain(&it.others);
+            copies.map(name).collect::<Vec<_>>().join("+")
+        });
+        each.collect()
+    }
+
+    /// "x" is the same on both.
+    fn with_copies() -> Sidebar {
+        let mut sidebar = two();
+        sidebar.came(marked(&[("x", "one")]));
+        sidebar.came_from("m", marked(&[("x", "one")]), 100);
+        show(&mut sidebar, SidebarTab::Projects);
+        sidebar
+    }
+
+    fn of_x(sidebar: &Sidebar) -> ProjectItem {
+        let projects = sidebar.snapshot().unwrap().projects;
+        let mut projects = projects.into_iter();
+        projects.find(|it| it.main.id == "x").unwrap()
+    }
+
+    #[test]
+    fn copies_of_a_repository_are_one_project() {
+        let mut sidebar = with_copies();
+        assert_eq!(joined(&sidebar), ["y", "y*", "x+x*", "empty", "empty*"]);
+        let x = of_x(&sidebar);
+        assert!(x.marks_rows && !of_x(&two()).marks_rows);
+        let listed = rows(&x.sessions);
+        assert_ne!(listed.len(), 0);
+        let is_pair = |two: &[String]| format!("{}*", two[0]) == two[1];
+        assert!(listed.chunks(2).all(is_pair), "{listed:?}");
+
+        let mut newer = marked(&[("x", "one")]);
+        for project in &mut newer.projects {
+            project.used_at = (project.id == "x").then_some(99);
+        }
+        sidebar.came_from("m", newer, 100);
+        assert_eq!(joined(&sidebar)[0], "x+x*", "used last there");
+    }
+
+    #[test]
+    fn the_numbers_of_all_copies_count() {
+        let sidebar = with_copies();
+        let of = entries();
+        let unsent = of.projects.iter().find(|it| it.id == "x").unwrap();
+        let x = of_x(&sidebar);
+        let archived = |it: &&SessionEntry| it.item.project == "x" && it.item.archived;
+        let sent = of.sessions.iter().filter(archived).count();
+        let each = u32::try_from(sent).unwrap() + unsent.unsent_archived;
+        assert_eq!(x.archived.count, 2 * each);
+    }
+
+    #[test]
+    fn of_one_machine_only_one_is_among_the_copies() {
+        let mut sidebar = two();
+        sidebar.came(marked(&[("x", "one"), ("y", "one")]));
+        sidebar.came_from("m", marked(&[("y", "one"), ("empty", "two")]), 100);
+        let together = joined(&sidebar);
+        assert_eq!(
+            together.iter().filter(|it| it.contains('+')).count(),
+            1,
+            "{together:?}"
+        );
+        assert_eq!(together.len(), 5);
+    }
+
+    #[test]
+    fn what_is_open_goes_for_all_copies_and_stays_when_they_are_apart() {
+        let mut sidebar = with_copies();
+        sidebar.news(|_| true);
+        let (project, on) = ("x".to_owned(), true);
+        let opens = Action::SetArchiveExpanded { project, on };
+        assert!(sidebar.arrange(&HostId::Own, &opens));
+        let told = sidebar.news(|_| true).into_iter().map(|(host, what)| {
+            let FromScreen::Opened { archived, .. } = what else {
+                panic!("{what:?}");
+            };
+            (host, archived)
+        });
+        let of_x_only = || Listed::Of {
+            projects: vec!["x".into()],
+        };
+        let on_m = HostId::Machine("m".into());
+        let both = [(HostId::Own, of_x_only()), (on_m, of_x_only())];
+        assert_eq!(told.collect::<Vec<_>>(), both);
+
+        assert!(sidebar.arrange(&HostId::Own, &Action::JoinCopies { on: false }));
+        assert_eq!(joined(&sidebar).len(), 6);
+        let projects = sidebar.snapshot().unwrap().projects;
+        let of_x = projects.iter().filter(|it| it.main.id == "x");
+        assert!(
+            of_x.clone()
+                .all(|it| it.archived.expanded && !it.marks_rows)
+        );
+        assert_eq!(of_x.count(), 2);
+    }
+
+    #[test]
+    fn a_host_hears_what_is_open_of_the_copy_that_stands_for_its_own() {
+        let mut sidebar = two();
+        let (project, on) = ("x".to_owned(), true);
+        sidebar.arrange(&HostId::Own, &Action::SetInactiveExpanded { project, on });
+        sidebar.news(|_| true);
+        sidebar.came(marked(&[("x", "one")]));
+        sidebar.came_from("m", marked(&[("x", "one")]), 100);
+        let told = sidebar.news(|_| true);
+        let [(host, FromScreen::Opened { inactive, .. })] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(*host, HostId::Machine("m".into()));
+        let projects = vec!["x".into()];
+        assert_eq!(*inactive, Listed::Of { projects });
+    }
+
+    #[test]
+    fn copies_on_other_machines_only_mark_their_rows_and_lend_an_icon() {
+        let mut sidebar = two();
+        let all = [(mac("m", "mini"), true), (mac("n", "studio"), true)];
+        set(&mut sidebar, &all);
+        let mut own = entries();
+        own.projects.retain(|it| it.id != "x");
+        sidebar.came(own);
+        sidebar.came_from("m", marked(&[("x", "one")]), 100);
+        let mut with_icon = marked(&[("x", "one")]);
+        for project in &mut with_icon.projects {
+            project.icon = Some("i".into());
+        }
+        sidebar.came_from("n", with_icon, 100);
+        let x = of_x(&sidebar);
+        assert_eq!(x.main.machine.as_deref(), Some("m"));
+        assert!(x.marks_rows);
+        let icon = x.icon.unwrap();
+        assert_eq!((icon.machine.as_deref(), &*icon.id), (Some("n"), "i"));
+        set(&mut sidebar, &all[1..]);
+        let x = of_x(&sidebar);
+        assert_eq!(
+            (x.main.machine.as_deref(), x.marks_rows),
+            (Some("n"), false)
+        );
     }
 
     /// How long one change takes with three machines and 600 sessions. Run it with `--release --ignored
