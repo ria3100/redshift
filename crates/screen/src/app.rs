@@ -929,6 +929,108 @@ mod tests {
         assert_eq!(trial.app.chosen(&Command::Allow).len(), 0, "only once");
     }
 
+    /// A chat with an approval and a question that the user had the time to see.
+    fn asked(more: &str) -> Trial {
+        let mut trial = Trial::connected();
+        let question = r#"{"id":"q","questions":[{"choices":[{},{}],"multiple":false}]}"#;
+        let chat = format!(
+            r#"{{"session":{{"id":"a"}},"approvals":[{{"id":"1"}}],"inquiries":[{question}],{more}}}"#
+        );
+        trial.on(Event::Showed {
+            number: 1,
+            is_read: true,
+            chat: Some(chat),
+        });
+        trial.on(Event::Did(Action::SeeApproval {
+            session: "a".into(),
+            errand: None,
+            approval: "1".into(),
+            in_view: true,
+        }));
+        trial.now += Duration::from_secs(1);
+        trial
+    }
+
+    const NOTHING_MORE: &str = r#""comments":0,"attachments":[]"#;
+
+    fn pick(trial: &mut Trial) {
+        let session = "a".into();
+        trial.on(Event::Did(Action::PickChoice { session, number: 2 }));
+    }
+
+    /// What the host is told to do when the user presses Return in the message field.
+    fn done_by_return(trial: &mut Trial) -> Vec<Action> {
+        let guard = trial.app.guard_to_show(trial.now);
+        let (session, of) = ("a".into(), None);
+        let event = Event::Did(Action::SubmitAnswers { session, of });
+        let effects = trial.app.on(event, trial.now).into_iter();
+        let done: Vec<_> = effects
+            .filter_map(|effect| match effect {
+                Effect::Wire(Order::Send(FromScreen::Act { action, .. })) => Some(*action),
+                _ => None,
+            })
+            .collect();
+        let says_so = guard.is_some_and(|guard| guard.return_answers);
+        assert_eq!(says_so, !done.is_empty(), "as the chat says");
+        done
+    }
+
+    #[test]
+    fn return_answers_the_questions_and_never_an_approval() {
+        let mut trial = asked(NOTHING_MORE);
+        assert_eq!(done_by_return(&mut trial), [], "the question is open");
+        pick(&mut trial);
+        let done = done_by_return(&mut trial);
+        let [
+            Action::AnswerQuestions {
+                inquiry,
+                answers: Some(answers),
+                ..
+            },
+        ] = &done[..]
+        else {
+            panic!("{done:?}");
+        };
+        assert_eq!((inquiry.as_str(), &answers[0].choices), ("q", &vec![1]));
+    }
+
+    #[test]
+    fn return_answers_nothing_while_there_is_something_to_send() {
+        for more in [
+            r#""comments":1,"attachments":[]"#,
+            r#""comments":0,"attachments":[{}]"#,
+            r#""comments":0,"attachments":[],"redo":{}"#,
+        ] {
+            let mut trial = asked(more);
+            pick(&mut trial);
+            assert_eq!(done_by_return(&mut trial), [], "{more}");
+        }
+        let mut trial = asked(NOTHING_MORE);
+        pick(&mut trial);
+        trial.write(" ");
+        assert_eq!(done_by_return(&mut trial), [], "a text");
+        trial.write("");
+        let compose = |on| {
+            Event::Did(Action::Compose {
+                session: "a".into(),
+                place: ComposePlace::Message,
+                on,
+            })
+        };
+        trial.on(compose(true));
+        assert_eq!(done_by_return(&mut trial), [], "an input method");
+        trial.on(compose(false));
+        assert_eq!(done_by_return(&mut trial).len(), 1);
+    }
+
+    #[test]
+    fn return_answers_no_question_that_just_came_up() {
+        let mut trial = asked(NOTHING_MORE);
+        pick(&mut trial);
+        trial.now -= Duration::from_millis(500);
+        assert_eq!(done_by_return(&mut trial), []);
+    }
+
     #[test]
     fn whether_quitting_asks_depends_on_the_work_that_the_host_told_of_last() {
         let mut trial = Trial::connected();

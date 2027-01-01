@@ -236,6 +236,11 @@ impl Drafts {
             .or_insert_with(|| Copy::new(writing.emptied()))
     }
 
+    /// What the screen has in a field.
+    pub fn written(&self, key: &Key) -> Option<&Writing> {
+        self.copies.get(key).map(|copy| &copy.now)
+    }
+
     /// The user wrote.
     pub fn write(&mut self, session: &str, writing: Writing) {
         let copy = self.copy(session, &writing);

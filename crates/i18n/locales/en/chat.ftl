@@ -12,6 +12,7 @@ chat-placeholder = Ask for anything
 chat-placeholder-working = Add to the work ({ $key }: when done)
 chat-placeholder-approval = Deny and say what to do ({ $key }: when done)
 chat-placeholder-question = Answer in your own words ({ $key }: when done)
+chat-placeholder-answers = Press { $key } to answer
 chat-send = Send
 chat-stop = Stop
 chat-force-stop = Force Stop

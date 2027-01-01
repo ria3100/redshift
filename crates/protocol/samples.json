@@ -61,6 +61,11 @@
     {"session":"a","errand":"a","row":7,"type":"copyAnswer"},
     {"session":"a","errand":"a","approval":"a","decision":{"type":"allow"},"type":"decide"},
     {"session":"a","errand":"a","approval":"a","inView":true,"type":"seeApproval"},
+    {"session":"a","at":{"of":{"errand":null,"inquiry":"a"},"question":7},"choice":7,"type":"takeChoice"},
+    {"session":"a","number":7,"type":"pickChoice"},
+    {"session":"a","at":{"of":{"errand":null,"inquiry":"a"},"question":7},"own":"a","type":"writeOwnAnswer"},
+    {"session":"a","at":{"of":{"errand":null,"inquiry":"a"},"question":7},"on":true,"type":"focusQuestion"},
+    {"session":"a","of":{"errand":null,"inquiry":"a"},"type":"submitAnswers"},
     {"session":"a","place":{"type":"message"},"on":true,"type":"compose"},
     {"session":"a","of":{"text":"a","type":"file"},"type":"complete"},
     {"session":"a","type":"chooseFiles"},
@@ -478,7 +483,7 @@
     {"text":"a","streaming":true}
   ],
   "GuardState": [
-    {"session":"a","answerable":[{"errand":null,"approval":"a"}],"denies":["a"],"settled":["a"],"outOfView":{"errand":null,"approval":"a"},"note":{"count":7,"others":7,"type":"denies"}}
+    {"session":"a","answerable":[{"errand":null,"approval":"a"}],"denies":["a"],"settled":["a"],"outOfView":{"errand":null,"approval":"a"},"note":{"count":7,"others":7,"type":"denies"},"inquiries":[{"of":{"errand":null,"inquiry":"a"},"answers":[],"isComplete":true}],"atQuestion":{"of":{"errand":null,"inquiry":"a"},"question":7},"returnAnswers":true}
   ],
   "HolderState": [
     {"type":"working"},
@@ -498,6 +503,12 @@
   ],
   "InquiryItem": [
     {"id":"a","questions":[{"text":"a","header":"a","choices":[],"multiple":true}],"asker":{"errand":"a","name":"a","isWorker":true}}
+  ],
+  "InquiryKey": [
+    {"errand":"a","inquiry":"a"}
+  ],
+  "InquiryState": [
+    {"of":{"errand":null,"inquiry":"a"},"answers":[{"choices":[],"own":"a","usesOwn":true}],"isComplete":true}
   ],
   "Interruption": [
     {"type":"user"},
@@ -833,6 +844,9 @@
   ],
   "QuestionItem": [
     {"text":"a","header":"a","choices":[{"label":"a","detail":"a"}],"multiple":true}
+  ],
+  "QuestionSpot": [
+    {"of":{"errand":null,"inquiry":"a"},"question":7}
   ],
   "QueueState": [
     {"type":"goes"},

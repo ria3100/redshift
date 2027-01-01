@@ -15,6 +15,8 @@ use redshift_protocol::contract::{
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
+use crate::questions::Inquiry;
+
 /// How long something is there before a press can be about it.
 const DELAY: Duration = Duration::from_millis(600);
 
@@ -24,9 +26,20 @@ const DELAY: Duration = Duration::from_millis(600);
 pub struct Chat {
     session: Option<Header>,
     approvals: Vec<Item>,
-    inquiries: Vec<Item>,
+    inquiries: Vec<Inquiry>,
     comments: u32,
     attachments: Vec<IgnoredAny>,
+    redo: Option<IgnoredAny>,
+}
+
+impl Chat {
+    pub(crate) fn session(&self) -> Option<&str> {
+        Some(&self.session.as_ref()?.id)
+    }
+
+    pub(crate) fn inquiries(&self) -> &[Inquiry] {
+        &self.inquiries
+    }
 }
 
 #[derive(Deserialize)]
@@ -78,6 +91,8 @@ pub struct Guard {
     commented: HashMap<String, Instant>,
     /// By session, since when there are files or comments to send. They count only without a text.
     added: HashMap<String, Instant>,
+    /// What the user writes is to start over with.
+    starts_over: bool,
 }
 
 impl Guard {
@@ -86,13 +101,16 @@ impl Guard {
         if session != self.session {
             self.in_view.clear();
         }
-        let key = |item: Item, is_question| Key {
-            errand: item.asker.map(|asker| asker.errand),
-            id: item.id,
+        self.starts_over = chat.redo.is_some();
+        let key = |id, asker: Option<Asker>, is_question| Key {
+            errand: asker.map(|asker| asker.errand),
+            id,
             is_question,
         };
-        let approvals = chat.approvals.into_iter().map(|item| key(item, false));
-        let inquiries = chat.inquiries.into_iter().map(|item| key(item, true));
+        let approvals = chat.approvals.into_iter();
+        let approvals = approvals.map(|item| key(item.id, item.asker, false));
+        let inquiries = chat.inquiries.into_iter();
+        let inquiries = inquiries.map(|item| key(item.id, item.asker, true));
         self.waiting = approvals.chain(inquiries).collect();
         self.in_view.retain(|key, _| self.waiting.contains(key));
         if let Some(session) = &session {
@@ -192,6 +210,24 @@ impl Guard {
         begun.copied()
     }
 
+    /// Whether Return in the message field can be about the questions: there is nothing to send, and
+    /// the user had the time to see them all.
+    pub fn leaves_return(&self, now: Instant) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let message = (session.clone(), ComposePlace::Message);
+        let mut questions = self.waiting.iter().filter(|key| key.is_question);
+        !self.starts_over
+            && !self.begun.contains_key(&message)
+            && !self.added.contains_key(session)
+            && !self.commented.contains_key(session)
+            && questions.all(|key| {
+                let known = self.known_since(key);
+                known.is_some_and(|known| known + DELAY <= now)
+            })
+    }
+
     /// Since when the user could know of it.
     fn known_since(&self, key: &Key) -> Option<Instant> {
         let session = self.session.as_ref()?;
@@ -229,6 +265,7 @@ impl Guard {
                 self.note_on_view()
             },
             denies,
+            ..GuardState::default()
         }
     }
 
@@ -339,29 +376,32 @@ mod tests {
     use super::*;
 
     fn chat(session: &str, approvals: &[&str], questions: &[&str]) -> Chat {
-        let items = |ids: &[&str]| {
-            let item = |id: &&str| match id.split_once('/') {
-                Some((errand, id)) => Item {
-                    id: id.into(),
-                    asker: Some(Asker {
-                        errand: errand.into(),
-                        name: "Bot".into(),
-                        is_worker: false,
-                    }),
-                },
-                None => Item {
-                    id: (*id).into(),
-                    asker: None,
-                },
-            };
-            ids.iter().map(item).collect()
+        let parts = |id: &str| match id.split_once('/') {
+            Some((errand, id)) => {
+                let asker = Asker {
+                    errand: errand.into(),
+                    name: "Bot".into(),
+                    is_worker: false,
+                };
+                (id.to_owned(), Some(asker))
+            }
+            None => (id.to_owned(), None),
         };
+        let approvals = approvals.iter().map(|id| {
+            let (id, asker) = parts(id);
+            Item { id, asker }
+        });
+        let inquiries = questions.iter().map(|id| {
+            let (id, asker) = parts(id);
+            Inquiry::new(&id, asker, &[(2, false)])
+        });
         Chat {
             session: Some(Header { id: session.into() }),
-            approvals: items(approvals),
-            inquiries: items(questions),
+            approvals: approvals.collect(),
+            inquiries: inquiries.collect(),
             comments: 0,
             attachments: Vec::new(),
+            redo: None,
         }
     }
 

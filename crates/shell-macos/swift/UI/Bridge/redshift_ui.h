@@ -57,6 +57,10 @@ typedef enum __attribute__((enum_extensibility(closed))) : uint8_t {
 char *redshift_ui_shortcut(RedshiftShortcut which);
 /// Whether an `NSEvent` of a key is of these keys.
 bool redshift_ui_shortcut_matches(RedshiftShortcut which, const void *event);
+/// The same for a choice of a question by its number, which counts from 1. Null if it has none.
+char *redshift_ui_choice_shortcut(size_t number);
+/// The number of the choice whose keys an `NSEvent` of a key is of, or 0.
+uint8_t redshift_ui_choice(const void *event);
 
 /// How often a text is in `whole`, both UTF-8. Writes where the first `room` of them are to `places`,
 /// each as its start and its length in UTF-16 units.

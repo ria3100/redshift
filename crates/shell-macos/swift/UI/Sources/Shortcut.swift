@@ -8,6 +8,22 @@ import RedshiftUIBridge
 /// The keys for something, which `shortcuts.rs` has.
 typealias Shortcut = RedshiftShortcut
 
+/// The keys that take a choice of a question.
+enum ChoiceShortcut {
+    /// Counts from 1. Only the first choices have keys.
+    static func text(_ number: Int) -> String? {
+        guard let raw = redshift_ui_choice_shortcut(number) else { return nil }
+        defer { redshift_ui_free_string(raw) }
+        return String(cString: raw)
+    }
+
+    /// The number of the choice that the event is for.
+    static func number(_ event: NSEvent) -> UInt32? {
+        let number = redshift_ui_choice(Unmanaged.passUnretained(event).toOpaque())
+        return number == 0 ? nil : UInt32(number)
+    }
+}
+
 extension Shortcut {
     var text: String {
         guard let raw = redshift_ui_shortcut(self) else { return "" }

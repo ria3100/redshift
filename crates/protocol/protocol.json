@@ -148,6 +148,11 @@
           "forward": "bool",
           "session": "text"
         },
+        "focusQuestion": {
+          "at": "QuestionSpot",
+          "on": "bool",
+          "session": "text"
+        },
         "forceStop": {
           "session": "text"
         },
@@ -204,6 +209,10 @@
           "errand": "text?",
           "on": "bool",
           "row": "u32",
+          "session": "text"
+        },
+        "pickChoice": {
+          "number": "u32",
           "session": "text"
         },
         "queue": {
@@ -506,6 +515,15 @@
           "run": "text",
           "session": "text"
         },
+        "submitAnswers": {
+          "of": "InquiryKey?",
+          "session": "text"
+        },
+        "takeChoice": {
+          "at": "QuestionSpot",
+          "choice": "u32",
+          "session": "text"
+        },
         "takeStep": {
           "session": "text",
           "step": "Step"
@@ -531,6 +549,11 @@
         "write": {
           "session": "text",
           "writing": "Writing"
+        },
+        "writeOwnAnswer": {
+          "at": "QuestionSpot",
+          "own": "text",
+          "session": "text"
         }
       },
       "else": "unknown"
@@ -1301,9 +1324,12 @@
     "GuardState": {
       "fields": {
         "answerable": "[ApprovalKey]",
+        "atQuestion": "QuestionSpot?",
         "denies": "[text]",
+        "inquiries": "[InquiryState]",
         "note": "SendNote?",
         "outOfView": "ApprovalKey?",
+        "returnAnswers": "bool",
         "session": "text?",
         "settled": "[text]"
       }
@@ -1351,6 +1377,19 @@
         "asker": "Asker?",
         "id": "text",
         "questions": "[QuestionItem]"
+      }
+    },
+    "InquiryKey": {
+      "fields": {
+        "errand": "text?",
+        "inquiry": "text"
+      }
+    },
+    "InquiryState": {
+      "fields": {
+        "answers": "[WrittenAnswer]",
+        "isComplete": "bool",
+        "of": "InquiryKey"
       }
     },
     "Interruption": {
@@ -1839,6 +1878,12 @@
         "header": "text",
         "multiple": "bool",
         "text": "text"
+      }
+    },
+    "QuestionSpot": {
+      "fields": {
+        "of": "InquiryKey",
+        "question": "u32"
       }
     },
     "QueueState": {

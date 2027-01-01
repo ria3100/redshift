@@ -943,6 +943,7 @@ redshift_shape::contract! {
     }
 
     /// What the user has filled in for a question.
+    #[derive(Default)]
     struct WrittenAnswer {
         /// Indices of the choices taken.
         choices: Vec<u32>,
@@ -1046,8 +1047,30 @@ redshift_shape::contract! {
         approval: String,
     }
 
+    /// An agent's questions, and the errand they are asked on.
+    struct InquiryKey {
+        errand: Option<String>,
+        inquiry: String,
+    }
+
+    struct QuestionSpot {
+        of: InquiryKey,
+        /// Its index among those of the inquiry.
+        question: u32,
+    }
+
+    /// How far the user is with the answers.
+    struct InquiryState {
+        of: InquiryKey,
+        /// One for each question.
+        answers: Vec<WrittenAnswer>,
+        /// Every question has one.
+        is_complete: bool,
+    }
+
     /// What the app lets the user do about approvals of the selected session, so that nothing is
     /// answered by a press that was meant for something else.
+    #[derive(Default)]
     struct GuardState {
         session: Option<String>,
         /// Their buttons can be pressed.
@@ -1060,6 +1083,11 @@ redshift_shape::contract! {
         /// The approval that waits the longest of those out of view.
         out_of_view: Option<ApprovalKey>,
         note: Option<SendNote>,
+        inquiries: Vec<InquiryState>,
+        /// The question whose choices the keys with a number take.
+        at_question: Option<QuestionSpot>,
+        /// Return in the empty message field answers all questions.
+        return_answers: bool,
     }
 
     /// Starting over from a message, or undoing that, before it is done.
@@ -1815,6 +1843,16 @@ redshift_shape::contract! {
         Decide { session: String, errand: Option<String>, approval: String, decision: Decision },
         /// The answers to an approval came into view or went out of it. Only for the app.
         SeeApproval { session: String, errand: Option<String>, approval: String, in_view: bool },
+        /// The user took a choice, or took it back where there can be several. Only for the app, as the
+        /// next four.
+        TakeChoice { session: String, at: QuestionSpot, choice: u32 },
+        /// The same by a key with a number, which counts from 1, for the question that it is about.
+        PickChoice { session: String, number: u32 },
+        WriteOwnAnswer { session: String, at: QuestionSpot, own: String },
+        /// The keyboard came to a question, or left it.
+        FocusQuestion { session: String, at: QuestionSpot, on: bool },
+        /// Answers an inquiry. Without one, Return in the message field does, which is for all.
+        SubmitAnswers { session: String, of: Option<InquiryKey> },
         /// An input method began to compose a text in a field, or ended that. Only for the app.
         Compose { session: String, place: ComposePlace, on: bool },
         /// Asks for `completion`; without `of`, ends it.

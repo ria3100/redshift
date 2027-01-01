@@ -37,10 +37,12 @@ final class ChatModel {
     private var drafts: [String: Draft] = [:]
     /// Texts for messages that the user starts over from, by the ID of the `RedoItem`.
     private var redrafts: [String: Draft] = [:]
-    /// Answers not yet given, by session and inquiry.
-    fileprivate var answers: [String: [AnswerDraft]] = [:]
-    /// What can be done about approvals now, as Rust has it.
+    /// What is in the fields for another answer, by session and inquiry. Rust has the rest of an answer.
+    private var owns: [String: [String]] = [:]
+    /// What can be done about approvals and questions now, as Rust has it.
     private var guardState: GuardState?
+    /// A key for the choice with this number was pressed, and VoiceOver is to say what it did.
+    @ObservationIgnored private var picked: Int?
     /// The inquiry with the field that has the keyboard.
     @ObservationIgnored private var answering: String?
     fileprivate let rust: RustBridge
@@ -103,7 +105,7 @@ final class ChatModel {
             redrafts[id] = draft
             if isShown, redo?.id == id { editor.show(draft, of: id, goesOn: goesOn) }
         case let .answers(errand, inquiry, written):
-            answers[answersKey(session, errand, inquiry)] = written.map(AnswerDraft.init)
+            owns[answersKey(session, errand, inquiry)] = written.map(\.own)
         case .comment:
             return false
         }
@@ -111,12 +113,50 @@ final class ChatModel {
     }
 
     fileprivate func show(_ state: GuardState) {
+        let before = guarded
         guardState = state
+        if let picked, before?.inquiries != state.inquiries { announce(picked, before?.atQuestion) }
+        picked = nil
+    }
+
+    /// Takes a choice of the question that the keys are about. Returns whether the event is for that.
+    fileprivate func pick(_ event: NSEvent) -> Bool {
+        guard let session = snapshot.session?.id, !snapshot.inquiries.isEmpty, Connection.shared.isOpen, let number = ChoiceShortcut.number(event) else { return false }
+        // Held down, it would go on to the next question.
+        if !event.isARepeat {
+            picked = Int(number)
+            rust.send(.pickChoice(session: session, number: number))
+        }
+        return true
+    }
+
+    /// Says which choice was taken, and what is asked next.
+    private func announce(_ number: Int, _ spot: QuestionSpot?) {
+        guard let spot, let question = question(at: spot), question.choices.indices.contains(number - 1) else { return }
+        let answers = guarded?.inquiries.first { $0.of == spot.of }?.answers ?? []
+        let index = Int(spot.question)
+        guard answers.indices.contains(index), answers[index].choices.contains(UInt32(number - 1)) else { return }
+        let next = guarded?.atQuestion.flatMap { $0 == spot ? nil : self.question(at: $0)?.text }
+        AccessibilityNotification.Announcement([question.choices[number - 1].label, next].compactMap(\.self).joined(separator: ". ")).post()
+    }
+
+    private func question(at spot: QuestionSpot) -> QuestionItem? {
+        let questions = snapshot.inquiries.first { $0.spot == spot.of }?.questions ?? []
+        return questions.indices.contains(Int(spot.question)) ? questions[Int(spot.question)] : nil
     }
 
     /// That of the session that shows.
     fileprivate var guarded: GuardState? {
         guardState.flatMap { $0.session == snapshot.session?.id ? $0 : nil }
+    }
+
+    fileprivate func state(of inquiry: InquiryItem) -> InquiryState? {
+        guarded?.inquiries.first { $0.of == inquiry.spot }
+    }
+
+    /// The question of the inquiry whose choices the keys take.
+    fileprivate func current(in inquiry: InquiryItem) -> Int? {
+        guarded?.atQuestion.flatMap { $0.of == inquiry.spot ? Int($0.question) : nil }
     }
 
     fileprivate func canAnswer(_ approval: ApprovalItem) -> Bool {
@@ -207,18 +247,19 @@ extension InquiryItem {
 }
 
 extension ChatModel {
-    func answers(to inquiry: InquiryItem, in session: String) -> Binding<[AnswerDraft]> {
-        let errand = inquiry.asker?.errand
-        let key = answersKey(session, errand, inquiry.id)
-        let count = inquiry.questions.count
+    func own(at index: Int, of inquiry: InquiryItem, in session: String) -> Binding<String> {
+        let key = answersKey(session, inquiry.asker?.errand, inquiry.id)
         return Binding {
             // Of an answer that was not begun there may be none.
-            let known = (self.answers[key] ?? []).prefix(count)
-            return known + Array(repeating: AnswerDraft(), count: count - known.count)
-        } set: {
-            guard $0 != self.answers[key] else { return }
-            self.answers[key] = $0
-            self.rust.send(.write(session: session, writing: .answers(errand: errand, inquiry: inquiry.id, answers: $0.map(\.written))))
+            let known = self.owns[key] ?? []
+            return known.indices.contains(index) ? known[index] : ""
+        } set: { text in
+            var known = self.owns[key] ?? []
+            if known.count <= index { known += Array(repeating: "", count: index + 1 - known.count) }
+            guard text != known[index] else { return }
+            known[index] = text
+            self.owns[key] = known
+            self.rust.send(.writeOwnAnswer(session: session, at: QuestionSpot(of: inquiry.spot, question: UInt32(index)), own: text))
         }
     }
 }
@@ -297,6 +338,7 @@ struct ChatScreen: View {
                         Composer(model: model, session: session, rust: rust)
                             .layoutPriority(1)
                     }
+                    .background { ChoiceKeys(press: model.pick).accessibilityHidden(true) }
                     .dropDestination(for: URL.self) { urls, _ in
                         let paths = urls.filter(\.isFileURL).map { $0.path(percentEncoded: false) }
                         if !paths.isEmpty { rust.send(.attach(session: session.id, paths: paths)) }
@@ -784,11 +826,11 @@ private struct Conversation: View {
                         }
                     }
                     ForEach(snapshot.inquiries, id: \.key) { inquiry in
-                        QuestionCard(inquiry: inquiry, agent: inquiry.asker?.name ?? session.bot?.name ?? session.agent, drafts: model.answers(to: inquiry, in: session.id)) {
+                        QuestionCard(inquiry: inquiry, agent: inquiry.asker?.name ?? session.bot?.name ?? session.agent, session: session.id, state: model.state(of: inquiry), current: model.current(in: inquiry)) {
+                            model.own(at: $0, of: inquiry, in: session.id)
+                        } onTyping: {
                             model.answers(inquiry, isTyped: $0)
-                        } answer: {
-                            rust.send(.answerQuestions(session: session.id, errand: inquiry.asker?.errand, inquiry: inquiry.id, answers: $0))
-                        }
+                        } send: { rust.send($0) }
                     }
                     if let since = snapshot.workingSince, snapshot.approvals.isEmpty, snapshot.inquiries.isEmpty {
                         WorkingRow(since: since, progress: snapshot.progress)
@@ -1370,6 +1412,32 @@ private struct UnsavedNote: View {
     }
 }
 
+/// Gets the keys that are pressed while the keyboard is in the chat and no input method composes a text.
+private struct ChoiceKeys: NSViewRepresentable {
+    /// Returns whether it was for that.
+    let press: (NSEvent) -> Bool
+
+    final class Catcher: NSView {
+        var press: (NSEvent) -> Bool = { _ in false }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if event.type == .keyDown, isInChat, !MessageEditor.isComposing, press(event) { return true }
+            return super.performKeyEquivalent(with: event)
+        }
+
+        /// The chat is all that one host shows.
+        private var isInChat: Bool {
+            var chat: NSView = self
+            while let parent = chat.superview, !(chat is any SnapshotReceiver) { chat = parent }
+            return (window?.firstResponder as? NSView)?.isDescendant(of: chat) == true
+        }
+    }
+
+    func makeNSView(context _: Context) -> Catcher { Catcher() }
+
+    func updateNSView(_ view: Catcher, context _: Context) { view.press = press }
+}
+
 private struct Composer: View {
     @Bindable var model: ChatModel
     let session: SessionHeader
@@ -1511,7 +1579,7 @@ private struct Composer: View {
     }
 
     private var input: some View {
-        MessageInput(text: $model.draft.text, mentions: $model.draft.mentions, label: placeholder, focus: model.snapshot.redo?.id ?? session.id, editor: model.editor, onSubmit: { send() }, onSubmitLater: sendLater, onEditQueued: editLastQueued) {
+        MessageInput(text: $model.draft.text, mentions: $model.draft.mentions, label: placeholder, focus: model.snapshot.redo?.id ?? session.id, editor: model.editor, onSubmit: pressReturn, onSubmitLater: sendLater, onEditQueued: editLastQueued) {
             typed = $0
         } onKey: {
             press($0)
@@ -1613,6 +1681,7 @@ private struct Composer: View {
     }
 
     private var placeholder: String {
+        if model.guarded?.returnAnswers == true { return L10n.chatPlaceholderAnswers(key: Shortcut.send.text) }
         let denies = model.guarded?.denies ?? []
         if model.snapshot.approvals.contains(where: { $0.asker == nil && denies.contains($0.id) }) { return L10n.chatPlaceholderApproval(key: Shortcut.sendLater.text) }
         if model.snapshot.inquiries.contains(where: { $0.asker == nil && denies.contains($0.id) }) { return L10n.chatPlaceholderQuestion(key: Shortcut.sendLater.text) }
@@ -1921,6 +1990,14 @@ private struct Composer: View {
         if model.snapshot.redo != nil { return send() }
         rust.send(.queue(session: session.id, text: model.draft.text, mentions: model.draft.mentions))
         model.draft = Draft()
+    }
+
+    /// Sends the message, or without one the answers to questions. Rust looks whether that is meant.
+    private func pressReturn() {
+        if !isBlank { return send() }
+        // Held down, it may still be for what was sent before.
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        rust.send(.submitAnswers(session: session.id, of: nil))
     }
 
     /// Denies what the user was told, or `denying` if they chose that.

@@ -12,6 +12,7 @@ chat-placeholder = 質問や作業の内容
 chat-placeholder-working = 追加の指示（{ $key } で後から送信）
 chat-placeholder-approval = 拒否して別の指示（{ $key } で後から送信）
 chat-placeholder-question = 自分の言葉で答える（{ $key } で後から送信）
+chat-placeholder-answers = { $key } で回答を送信
 chat-send = 送信
 chat-stop = 停止
 chat-force-stop = 強制停止

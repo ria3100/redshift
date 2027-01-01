@@ -11,7 +11,9 @@ use objc2::runtime::Sel;
 use objc2::sel;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 use redshift_screen::menus::Command;
+use redshift_vt::Key;
 
+use crate::keys::named;
 use crate::swift_ui::guarded;
 
 const COMMAND: NSEventModifierFlags = NSEventModifierFlags::Command;
@@ -45,6 +47,9 @@ pub(crate) enum Does {
     SendLater,
     /// Where the insertion point is before all of the text.
     EditLastQueued,
+    /// In the chat, for a question: the first for its first choice, and so on. In no menu either, as a
+    /// shell needs them.
+    PickChoice,
 }
 
 /// What macOS answers itself.
@@ -135,7 +140,7 @@ const fn standard(standard: Standard, strokes: &'static [Stroke]) -> Shortcut {
 
 /// Not here on purpose: allowing and denying, as what is asked is to be read before, and the steps
 /// that make work public.
-static TABLE: [Shortcut; 35] = [
+static TABLE: [Shortcut; 36] = [
     command(Command::OpenSettings, &[on(",", COMMAND)]),
     command(Command::QuitAndStop, &[on("q", COMMAND_OPTION)]),
     command(Command::NewSession, &[on("n", COMMAND)]),
@@ -185,6 +190,20 @@ static TABLE: [Shortcut; 35] = [
         does: Does::EditLastQueued,
         strokes: &[on(UP, NSEventModifierFlags::Option)],
     },
+    Shortcut {
+        does: Does::PickChoice,
+        strokes: &[
+            on("1", CONTROL),
+            on("2", CONTROL),
+            on("3", CONTROL),
+            on("4", CONTROL),
+            on("5", CONTROL),
+            on("6", CONTROL),
+            on("7", CONTROL),
+            on("8", CONTROL),
+            on("9", CONTROL),
+        ],
+    },
 ];
 
 /// Empty for what has no keys.
@@ -196,7 +215,12 @@ pub(crate) fn strokes(does: &Does) -> &'static [Stroke] {
 #[cfg(test)]
 pub(crate) fn of_menus() -> impl Iterator<Item = &'static Does> {
     let all = TABLE.iter().map(|shortcut| &shortcut.does);
-    all.filter(|does| !matches!(does, Does::Send | Does::SendLater | Does::EditLastQueued))
+    all.filter(|does| {
+        !matches!(
+            does,
+            Does::Send | Does::SendLater | Does::EditLastQueued | Does::PickChoice
+        )
+    })
 }
 
 impl Stroke {
@@ -214,12 +238,34 @@ impl Stroke {
 
     /// `typed` is without what the modifiers make of the key, but for Shift.
     fn is(self, typed: &str, held: NSEventModifierFlags) -> bool {
-        let of_shortcuts = SYMBOLS
-            .iter()
-            .fold(NSEventModifierFlags::empty(), |all, (flag, _)| all | *flag);
         (typed == self.key || self.key == RETURN && typed == ENTER)
-            && held & of_shortcuts == self.held
+            && of_shortcuts(held) == self.held
     }
+}
+
+/// Those of the modifiers that make a difference to what keys do.
+fn of_shortcuts(held: NSEventModifierFlags) -> NSEventModifierFlags {
+    let all = SYMBOLS.iter().map(|(flag, _)| *flag);
+    held & all.fold(NSEventModifierFlags::empty(), |all, flag| all | flag)
+}
+
+/// The number of the choice that a key takes, from 1 on. It goes by the place in the row of digits,
+/// where many keyboards type something else.
+fn choice(key: Key, held: NSEventModifierFlags) -> Option<u8> {
+    let digit = match key {
+        Key::Digit1 => 1,
+        Key::Digit2 => 2,
+        Key::Digit3 => 3,
+        Key::Digit4 => 4,
+        Key::Digit5 => 5,
+        Key::Digit6 => 6,
+        Key::Digit7 => 7,
+        Key::Digit8 => 8,
+        Key::Digit9 => 9,
+        _ => return None,
+    };
+    let stroke = strokes(&Does::PickChoice).get(usize::from(digit) - 1)?;
+    (of_shortcuts(held) == stroke.held).then_some(digit)
 }
 
 /// `RedshiftShortcut` in `redshift_ui.h`: what the screens name keys for.
@@ -299,13 +345,40 @@ pub unsafe extern "C" fn redshift_ui_shortcut_matches(which: Named, event: *cons
     })
 }
 
+/// The keys for a choice of a question by its `number`, which counts from 1, as [`redshift_ui_shortcut`].
+/// Null if it has none.
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_ui_choice_shortcut(number: usize) -> *mut c_char {
+    guarded("redshift_ui_choice_shortcut", std::ptr::null_mut(), || {
+        let index = number.checked_sub(1);
+        let stroke = index.and_then(|index| strokes(&Does::PickChoice).get(index));
+        stroke.map_or(std::ptr::null_mut(), |stroke| {
+            CString::new(stroke.text()).unwrap_or_default().into_raw()
+        })
+    })
+}
+
+/// The number of the choice whose keys the event is of, or 0.
+///
+/// # Safety
+///
+/// `event` points to an `NSEvent` of a key.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_ui_choice(event: *const c_void) -> u8 {
+    guarded("redshift_ui_choice", 0, || {
+        // SAFETY: The caller passes one.
+        let event = unsafe { &*event.cast::<NSEvent>() };
+        choice(named(event.keyCode()), event.modifierFlags()).unwrap_or(0)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
     use objc2_app_kit::NSEventType;
     use objc2_foundation::{NSPoint, NSString};
-    use redshift_vt::{Key, KeyAction, KeyEvent, Modifiers, OptionKey};
+    use redshift_vt::{KeyAction, KeyEvent, Modifiers, OptionKey};
 
     use super::*;
     use crate::keys::{Meaning, meaning};
@@ -485,6 +558,21 @@ mod tests {
             &event(UP, of_arrows | option)
         ));
         assert!(!matches(Named::EditLastQueued, &event(UP, of_arrows)));
+    }
+
+    #[test]
+    fn a_choice_is_taken_by_the_place_of_its_digit() {
+        let caps_lock = NSEventModifierFlags::CapsLock;
+        assert_eq!(choice(Key::Digit1, CONTROL), Some(1));
+        assert_eq!(choice(Key::Digit9, CONTROL | caps_lock), Some(9));
+        assert_eq!(choice(Key::Digit0, CONTROL), None);
+        assert_eq!(choice(Key::A, CONTROL), None);
+        for held in [NSEventModifierFlags::empty(), COMMAND, COMMAND_CONTROL] {
+            assert_eq!(choice(Key::Digit1, held), None, "{held:?}");
+        }
+        let shown = strokes(&Does::PickChoice).iter().map(|it| it.text());
+        let expected = (1..=9).map(|digit| format!("⌃{digit}"));
+        assert!(shown.eq(expected));
     }
 
     /// They would not follow the table.

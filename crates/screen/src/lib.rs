@@ -26,6 +26,7 @@ pub mod menus;
 mod not_done;
 pub mod paste;
 pub mod pointer;
+pub mod questions;
 pub mod quitting;
 pub mod replica;
 mod screen;

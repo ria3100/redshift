@@ -31,7 +31,7 @@ scripts/update.sh                  # puts the last commit of main into /Applicat
 - Below them, projects and their sessions with branch, state and age
 - Watching a pull request: the agent fixes failed checks, conflicts and what reviewers ask, and you push the fixes, or let Redshift push them
 - What needs you across all projects in one list, with macOS notifications; sessions can be snoozed or archived
-- Several sessions working at once; a session that waits for approval or an answer is marked, and ⌘J goes to the next one
+- Several sessions working at once; a session that waits for approval or an answer is marked, and ⌘J goes to the next one; the choices of a question can be taken with ⌃1 to ⌃9 and sent with Return
 - Files (`@`) and commands (`/`) completed while typing; images and files attached by paste, drop or choice
 - Messages that wait until the agent is done, sent one by one
 - Streaming answers in Markdown, and what the agent ran and changed, with outputs and differences

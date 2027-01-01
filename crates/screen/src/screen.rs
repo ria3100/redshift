@@ -16,9 +16,10 @@ use crate::app::{Alarm, Effect, Event, Look};
 use crate::asking::Asking;
 use crate::connection::{self, Connection, Quits};
 use crate::drafts::{Came, Drafts, Key, PAUSE};
-use crate::guard::Guard;
+use crate::guard::{self, Guard};
 use crate::leaving;
 use crate::not_done::NotDone;
+use crate::questions::Questions;
 use crate::wire::Order;
 
 /// Bytes of an action besides an image.
@@ -28,6 +29,7 @@ pub(crate) struct Screen {
     connection: Connection,
     drafts: Drafts,
     guard: Guard,
+    questions: Questions,
     /// What the chat shows of it.
     shown_guard: Option<GuardState>,
     asking: Asking,
@@ -51,6 +53,7 @@ impl Screen {
             connection: Connection::new(language),
             drafts: Drafts::default(),
             guard: Guard::default(),
+            questions: Questions::default(),
             shown_guard: None,
             asking: Asking::default(),
             menus: Menus::default(),
@@ -77,7 +80,15 @@ impl Screen {
     }
 
     pub(crate) fn guard_to_show(&self, now: Instant) -> Option<GuardState> {
-        let state = self.guard.state(now);
+        let (inquiries, at_question) = self.questions.state(&self.drafts);
+        let state = GuardState {
+            return_answers: !inquiries.is_empty()
+                && inquiries.iter().all(|inquiry| inquiry.is_complete)
+                && self.guard.leaves_return(now),
+            inquiries,
+            at_question,
+            ..self.guard.state(now)
+        };
         (self.shown_guard.as_ref() != Some(&state)).then_some(state)
     }
 
@@ -229,10 +240,7 @@ impl Screen {
     pub(crate) fn act(&mut self, action: Action, now: Instant, does: &mut Vec<Effect>) {
         match action {
             Action::Write { session, writing } => {
-                self.guard_writing(&session, &writing, now);
-                self.look_at_guard(now, does);
-                self.drafts.write(&session, writing);
-                return self.look_at_drafts_soon(does);
+                return self.write(&session, writing, now, does);
             }
             Action::SeeApproval {
                 session,
@@ -248,6 +256,11 @@ impl Screen {
                 self.guard.compose((session, place), on, now);
                 return self.look_at_guard(now, does);
             }
+            Action::TakeChoice { .. }
+            | Action::PickChoice { .. }
+            | Action::WriteOwnAnswer { .. }
+            | Action::FocusQuestion { .. }
+            | Action::SubmitAnswers { .. } => return self.answer_agent(action, now, does),
             Action::Complete { .. } => {}
             _ => {
                 if std::mem::take(&mut self.shows_not_done) {
@@ -287,6 +300,52 @@ impl Screen {
                     does.push(Order::Send(act).into());
                 }
             }
+        }
+    }
+
+    fn write(&mut self, session: &str, writing: Writing, now: Instant, does: &mut Vec<Effect>) {
+        self.guard_writing(session, &writing, now);
+        self.drafts.write(session, writing);
+        self.look_at_guard(now, does);
+        self.look_at_drafts_soon(does);
+    }
+
+    /// What the user does about an agent's questions.
+    fn answer_agent(&mut self, action: Action, now: Instant, does: &mut Vec<Effect>) {
+        let (questions, drafts) = (&mut self.questions, &self.drafts);
+        let (session, writing) = match action {
+            Action::TakeChoice {
+                session,
+                at,
+                choice,
+            } => {
+                let writing = questions.take(&session, at, choice, drafts);
+                (session, writing)
+            }
+            Action::PickChoice { session, number } => {
+                let writing = questions.pick(&session, number, drafts);
+                (session, writing)
+            }
+            Action::WriteOwnAnswer { session, at, own } => {
+                let writing = questions.write(&session, at, own, drafts);
+                (session, writing)
+            }
+            Action::FocusQuestion { session, at, on } => {
+                questions.focus(&session, at, on);
+                return self.look_at_guard(now, does);
+            }
+            Action::SubmitAnswers { session, of } => {
+                if of.is_some() || self.guard.leaves_return(now) {
+                    for answers in questions.submit(&session, of.as_ref(), drafts) {
+                        self.act(answers, now, does);
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        if let Some(writing) = writing {
+            self.write(&session, writing, now, does);
         }
     }
 
@@ -412,7 +471,9 @@ impl Screen {
         does: &mut Vec<Effect>,
     ) {
         if let Some(chat) = chat {
-            if let Ok(chat) = serde_json::from_str(chat) {
+            if let Ok(chat) = serde_json::from_str::<guard::Chat>(chat) {
+                let inquiries = chat.inquiries().to_vec();
+                self.questions.show(chat.session(), inquiries);
                 self.guard.show(chat, now);
             } else {
                 let what = "read what waits for the user";

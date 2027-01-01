@@ -203,7 +203,7 @@ pub(crate) fn meaning(event: KeyEvent, is_full_screen: bool) -> Meaning {
 
 /// By the virtual key code that macOS has for it (`kVK_…`).
 #[expect(clippy::too_many_lines, reason = "a table")]
-fn named(code: u16) -> Key {
+pub(crate) fn named(code: u16) -> Key {
     match code {
         0x00 => Key::A,
         0x01 => Key::S,

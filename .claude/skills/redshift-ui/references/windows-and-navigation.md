@@ -218,6 +218,12 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Question card**: in the timeline, last. Each question with its choices (round marks for one, square for several) and
   a field for another answer, then Skip and Answer, which waits until every question has an answer. What is filled in
   stays while the user looks at other sessions. The composer's placeholder says that a message answers too, if it would.
+  ⌃1 to ⌃9 take the choices of one question, which has the keys beside them: the one with the keyboard, else the next without
+  an answer. After a question with several choices the keys stay until the user answers another. They go by the place of the
+  digit, work while the keyboard is in the chat and nothing is composed, and never send. Return sends: in a field of the
+  card its answers, and in the empty message field all of them, once every question has an answer, nothing is attached and
+  the questions showed for 0.6 s; the placeholder says so then. It never answers an approval. All of this is decided in
+  `crates/screen` (`questions.rs`); Swift keeps only the text of the fields.
 - **Approval card**: in the timeline, last. What is asked, then all of the command or change, then Deny, Allow and a
   menu with Allow for This Session, which says what it covers: the agent's rules, only this same command, or edits in
   the folder and where not. No key equivalents; no input until its buttons were in view for 0.6 s. That of a bot on an errand has the bot's

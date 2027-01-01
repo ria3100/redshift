@@ -1528,6 +1528,38 @@ nonisolated public struct ApprovalKey: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct InquiryKey: Codable, Hashable, Sendable {
+    public var errand: String?
+    public var inquiry: String
+
+    public init(errand: String?, inquiry: String) {
+        self.errand = errand
+        self.inquiry = inquiry
+    }
+}
+
+nonisolated public struct QuestionSpot: Codable, Hashable, Sendable {
+    public var of: InquiryKey
+    public var question: UInt32
+
+    public init(of: InquiryKey, question: UInt32) {
+        self.of = of
+        self.question = question
+    }
+}
+
+nonisolated public struct InquiryState: Codable, Hashable, Sendable {
+    public var of: InquiryKey
+    public var answers: [WrittenAnswer]
+    public var isComplete: Bool
+
+    public init(of: InquiryKey, answers: [WrittenAnswer], isComplete: Bool) {
+        self.of = of
+        self.answers = answers
+        self.isComplete = isComplete
+    }
+}
+
 nonisolated public struct GuardState: Codable, Hashable, Sendable {
     public var session: String?
     public var answerable: [ApprovalKey]
@@ -1535,14 +1567,20 @@ nonisolated public struct GuardState: Codable, Hashable, Sendable {
     public var settled: [String]
     public var outOfView: ApprovalKey?
     public var note: SendNote?
+    public var inquiries: [InquiryState]
+    public var atQuestion: QuestionSpot?
+    public var returnAnswers: Bool
 
-    public init(session: String?, answerable: [ApprovalKey], denies: [String], settled: [String], outOfView: ApprovalKey?, note: SendNote?) {
+    public init(session: String?, answerable: [ApprovalKey], denies: [String], settled: [String], outOfView: ApprovalKey?, note: SendNote?, inquiries: [InquiryState], atQuestion: QuestionSpot?, returnAnswers: Bool) {
         self.session = session
         self.answerable = answerable
         self.denies = denies
         self.settled = settled
         self.outOfView = outOfView
         self.note = note
+        self.inquiries = inquiries
+        self.atQuestion = atQuestion
+        self.returnAnswers = returnAnswers
     }
 }
 
@@ -4951,6 +4989,11 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case copyAnswer(session: String, errand: String?, row: UInt32)
     case decide(session: String, errand: String?, approval: String, decision: Decision)
     case seeApproval(session: String, errand: String?, approval: String, inView: Bool)
+    case takeChoice(session: String, at: QuestionSpot, choice: UInt32)
+    case pickChoice(session: String, number: UInt32)
+    case writeOwnAnswer(session: String, at: QuestionSpot, own: String)
+    case focusQuestion(session: String, at: QuestionSpot, on: Bool)
+    case submitAnswers(session: String, of: InquiryKey?)
     case compose(session: String, place: ComposePlace, on: Bool)
     case complete(session: String, of: Completing?)
     case chooseFiles(session: String)
@@ -5045,7 +5088,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case unknown
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, of, on, operation, operations, page, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
+        case type, address, agent, answers, approval, at, body, bot, choice, cleanup, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, number, of, on, operation, operations, own, page, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -5163,6 +5206,16 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .decide(session: try container.decode(String.self, forKey: .session), errand: try container.decodeIfPresent(String.self, forKey: .errand), approval: try container.decode(String.self, forKey: .approval), decision: try container.decode(Decision.self, forKey: .decision))
         case "seeApproval":
             self = .seeApproval(session: try container.decode(String.self, forKey: .session), errand: try container.decodeIfPresent(String.self, forKey: .errand), approval: try container.decode(String.self, forKey: .approval), inView: try container.decode(Bool.self, forKey: .inView))
+        case "takeChoice":
+            self = .takeChoice(session: try container.decode(String.self, forKey: .session), at: try container.decode(QuestionSpot.self, forKey: .at), choice: try container.decode(UInt32.self, forKey: .choice))
+        case "pickChoice":
+            self = .pickChoice(session: try container.decode(String.self, forKey: .session), number: try container.decode(UInt32.self, forKey: .number))
+        case "writeOwnAnswer":
+            self = .writeOwnAnswer(session: try container.decode(String.self, forKey: .session), at: try container.decode(QuestionSpot.self, forKey: .at), own: try container.decode(String.self, forKey: .own))
+        case "focusQuestion":
+            self = .focusQuestion(session: try container.decode(String.self, forKey: .session), at: try container.decode(QuestionSpot.self, forKey: .at), on: try container.decode(Bool.self, forKey: .on))
+        case "submitAnswers":
+            self = .submitAnswers(session: try container.decode(String.self, forKey: .session), of: try container.decodeIfPresent(InquiryKey.self, forKey: .of))
         case "compose":
             self = .compose(session: try container.decode(String.self, forKey: .session), place: try container.decode(ComposePlace.self, forKey: .place), on: try container.decode(Bool.self, forKey: .on))
         case "complete":
@@ -5576,6 +5629,29 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encodeIfPresent(errand, forKey: .errand)
             try container.encode(approval, forKey: .approval)
             try container.encode(inView, forKey: .inView)
+        case let .takeChoice(session, at, choice):
+            try container.encode("takeChoice", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(at, forKey: .at)
+            try container.encode(choice, forKey: .choice)
+        case let .pickChoice(session, number):
+            try container.encode("pickChoice", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(number, forKey: .number)
+        case let .writeOwnAnswer(session, at, own):
+            try container.encode("writeOwnAnswer", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(at, forKey: .at)
+            try container.encode(own, forKey: .own)
+        case let .focusQuestion(session, at, on):
+            try container.encode("focusQuestion", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(at, forKey: .at)
+            try container.encode(on, forKey: .on)
+        case let .submitAnswers(session, of):
+            try container.encode("submitAnswers", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encodeIfPresent(of, forKey: .of)
         case let .compose(session, place, on):
             try container.encode("compose", forKey: .type)
             try container.encode(session, forKey: .session)
