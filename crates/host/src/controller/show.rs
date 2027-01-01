@@ -13,9 +13,8 @@ use crate::snapshot::pull::PullShown;
 use redshift_i18n as i18n;
 use redshift_protocol::contract::{
     Asker, ChatRow, ChatSnapshot, ErrandsSnapshot, Growth, SettingsSnapshot, SidePanel,
-    SidebarSnapshot,
 };
-use redshift_protocol::message::{Menus, Sight, Snapshot, ToScreen};
+use redshift_protocol::message::{Menus, SidebarEntries, Sight, Snapshot, ToScreen};
 
 /// How many rows of a conversation go at once, the last ones first. One goes in any case.
 #[derive(Clone, Copy, PartialEq)]
@@ -38,7 +37,7 @@ const SOME: Amount = Amount {
 struct Sent {
     /// The number of the icons.
     icons: u64,
-    sidebar: SidebarSnapshot,
+    sidebar: SidebarEntries,
     menus: Menus,
     settings: Option<SettingsSnapshot>,
     /// `None` if the screen was not in front yet.
@@ -822,7 +821,6 @@ mod tests {
     use super::super::testing::{open, shows, take, with_sessions};
     use super::super::{Activity, STATE};
     use super::*;
-    use crate::snapshot::sidebar::rows_of;
     use redshift_protocol::contract::{Action, Decision, Interruption};
     use redshift_protocol::link::Readable as _;
     use redshift_protocol::message::{Part, Question, Refusal, Shown};
@@ -1330,7 +1328,7 @@ mod tests {
         let mut titles = Vec::new();
         for snapshot in snapshots(sent) {
             if let Snapshot::Sidebar { body: sidebar } = snapshot {
-                titles.push(&*rows_of(sidebar).next().unwrap().title);
+                titles.push(&*sidebar.sessions[0].item.title);
             }
         }
         titles

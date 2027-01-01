@@ -2645,6 +2645,54 @@ impl From<BotSymbol> for redshift_core::workspace::Symbol {
     }
 }
 
+impl From<redshift_core::sidebar::Tab> for SidebarTab {
+    fn from(tab: redshift_core::sidebar::Tab) -> Self {
+        use redshift_core::sidebar::Tab;
+        match tab {
+            Tab::Inbox => Self::Inbox,
+            Tab::Projects => Self::Projects,
+        }
+    }
+}
+
+impl From<SidebarTab> for redshift_core::sidebar::Tab {
+    fn from(tab: SidebarTab) -> Self {
+        match tab {
+            SidebarTab::Inbox => Self::Inbox,
+            SidebarTab::Projects => Self::Projects,
+        }
+    }
+}
+
+impl From<redshift_core::sidebar::Heading> for SidebarGroup {
+    fn from(heading: redshift_core::sidebar::Heading) -> Self {
+        use redshift_core::sidebar::Heading;
+        match heading {
+            Heading::NeedsYou => Self::NeedsYou,
+            Heading::Done => Self::Done,
+            Heading::Working => Self::Working,
+            Heading::Sessions => Self::Sessions,
+            Heading::Inactive => Self::Inactive,
+            Heading::Archived => Self::Archived,
+            Heading::Bots => Self::Bots,
+        }
+    }
+}
+
+impl From<SidebarGroup> for redshift_core::sidebar::Heading {
+    fn from(group: SidebarGroup) -> Self {
+        match group {
+            SidebarGroup::NeedsYou => Self::NeedsYou,
+            SidebarGroup::Done => Self::Done,
+            SidebarGroup::Working => Self::Working,
+            SidebarGroup::Sessions => Self::Sessions,
+            SidebarGroup::Inactive => Self::Inactive,
+            SidebarGroup::Archived => Self::Archived,
+            SidebarGroup::Bots => Self::Bots,
+        }
+    }
+}
+
 impl From<DelegationChoice> for redshift_core::delegation::Delegation {
     fn from(choice: DelegationChoice) -> Self {
         match choice {

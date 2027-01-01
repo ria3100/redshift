@@ -135,9 +135,9 @@ use crate::work::{self, Preparation, Prepared, Preparing};
 use redshift_protocol::contract::{
     Action, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
     ComposePlace, Decision, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel,
-    SidebarPlace, SidebarSnapshot,
+    SidebarPlace,
 };
-use redshift_protocol::message::{self, ToScreen};
+use redshift_protocol::message::{self, SessionEntry, SidebarEntries, ToScreen};
 
 /// Seconds that changes from an agent are gathered before the screens get them.
 const REFRESH_INTERVAL: f64 = 0.05;
@@ -3313,15 +3313,15 @@ impl State {
         }
     }
 
-    fn sidebar(&self, screen: &Screen) -> SidebarSnapshot {
+    fn sidebar(&self, screen: &Screen) -> SidebarEntries {
         let source = snapshot::sidebar::Source {
             workspace: &self.workspace,
             lives: &self.lives,
             branches: &self.branches,
             bots: &self.bots,
         };
-        let mut sidebar = source.sidebar(screen, &self.sections(screen));
-        for row in snapshot::sidebar::rows(&mut sidebar) {
+        let mut sidebar = source.sidebar(screen, &self.entries(screen));
+        for SessionEntry { item: row, .. } in &mut sidebar.sessions {
             row.operation = self.operation_mark(&row.id);
             row.archive_stops = self.archive_stops(&row.id);
             row.can_delete = self.can_delete(&row.id);
@@ -3333,7 +3333,6 @@ impl State {
             item.can_remove = self.can_remove(&item.id);
             item.is_missing = self.can_choose_folder(screen.id, &item.id);
         }
-        sidebar.others_wait = self.next_waiting(screen.id).is_some();
         sidebar.place = screen.place.clone();
         sidebar.schedule_trouble = self.has_schedule_trouble();
         sidebar.bot_agents = self.bot_agents();

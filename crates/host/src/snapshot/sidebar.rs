@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use redshift_core::agent::AgentId;
-use redshift_core::sidebar::{Heading, Name, Section, Tab};
-use redshift_core::workspace::{Project, Session, Workspace, monogram};
+use redshift_core::sidebar::{Entry, Heading, Tab};
+use redshift_core::workspace::{Session, Workspace, monogram};
 
 use super::{
     Branches, agent_name, asked_in, bot_entries, bot_of, branch_of, count, headline, meaning,
@@ -19,10 +19,8 @@ use crate::bots::FOLDER;
 use crate::controller::Live;
 use crate::controller::bots::{Bots, Sheet};
 use crate::controller::screen::Screen;
-use redshift_protocol::contract::{
-    InboxList, ProjectItem, SessionItem, SessionList, SidebarGroup, SidebarPlace, SidebarSnapshot,
-    SidebarTab,
-};
+use redshift_protocol::contract::{SessionItem, SidebarPlace};
+use redshift_protocol::message::{ProjectEntry, SessionEntry, SidebarEntries};
 
 /// What the rows are made from.
 pub(crate) struct Source<'a> {
@@ -72,62 +70,72 @@ impl Source<'_> {
         }
     }
 
-    /// Without rows where they do not show, as there can be many.
-    fn list(&self, screen: &Screen, section: &Section<'_>, expanded: bool) -> SessionList {
-        let shown = section.sessions.iter().filter(|_| section.is_open);
-        SessionList {
-            expanded,
-            count: count(section.sessions.len()),
-            rows: shown.map(|session| self.row(screen, session)).collect(),
+    /// Whether the screen does not show the session while that is put away: there can be many.
+    fn is_hidden(&self, screen: &Screen, entry: &Entry<'_, &Session>) -> bool {
+        let heading = entry.spot.heading;
+        if entry.is_selected || !heading.is_aside() {
+            return false;
         }
-    }
-
-    fn project(&self, screen: &Screen, project: &Project, sections: &[Section<'_>]) -> ProjectItem {
-        let list = |name: Name<'_>, expanded| {
-            let section = sections.iter().find(|section| section.name == name);
-            section.map_or_else(
-                || SessionList {
-                    expanded,
-                    count: 0,
-                    rows: Vec::new(),
-                },
-                |section| self.list(screen, section, expanded),
-            )
+        let is_open = match screen.tab {
+            Tab::Inbox => self.workspace.sidebar.is_open(heading),
+            Tab::Projects => self.workspace.project(entry.project).is_some_and(|it| {
+                let is_open = if heading == Heading::Archived {
+                    it.archive_expanded
+                } else {
+                    it.inactive_expanded
+                };
+                it.expanded && is_open
+            }),
         };
-        let id = project.id.as_str();
-        ProjectItem {
-            id: project.id.clone(),
-            name: project.name.clone(),
-            monogram: monogram(&project.name),
-            icon: None,
-            path: with_tilde(&project.path),
-            expanded: project.expanded,
-            sessions: list(Name::Project(id), true),
-            inactive: list(Name::Inactive(id), project.inactive_expanded),
-            archived: list(Name::Archived(id), project.archive_expanded),
-            checks_worktrees: false,
-            can_remove: true,
-            is_missing: false,
-        }
+        !is_open
     }
 
-    /// `sections` are those that the screen lists.
-    pub(crate) fn sidebar(&self, screen: &Screen, sections: &[Section<'_>]) -> SidebarSnapshot {
+    /// `entries` are all sessions, as the screen lists them.
+    pub(crate) fn sidebar(
+        &self,
+        screen: &Screen,
+        entries: &[Entry<'_, &Session>],
+    ) -> SidebarEntries {
         let workspace = self.workspace;
         let project = workspace.current_project(screen.selected.as_deref());
-        let inbox = sections.iter().filter_map(|section| match section.name {
-            Name::Heading(heading) => Some(InboxList {
-                group: group_of(heading),
-                list: self.list(screen, section, section.is_open),
-            }),
-            Name::Project(_) | Name::Inactive(_) | Name::Archived(_) => None,
+        let (hidden, sent): (Vec<_>, Vec<_>) = entries
+            .iter()
+            .partition(|entry| self.is_hidden(screen, entry));
+        let projects = workspace.uses().into_iter().map(|(project, used_at)| {
+            let unsent = |heading| {
+                let own = hidden.iter().filter(|entry| entry.project == project.id);
+                count(own.filter(|entry| entry.spot.heading == heading).count())
+            };
+            ProjectEntry {
+                id: project.id.clone(),
+                name: project.name.clone(),
+                monogram: monogram(&project.name),
+                icon: None,
+                path: with_tilde(&project.path),
+                expanded: project.expanded,
+                inactive_expanded: project.inactive_expanded,
+                archive_expanded: project.archive_expanded,
+                used_at,
+                unsent_inactive: unsent(Heading::Inactive),
+                unsent_archived: unsent(Heading::Archived),
+                same: workspace.common_mark(&project.id).map(str::to_owned),
+                checks_worktrees: false,
+                can_remove: true,
+                is_missing: false,
+            }
         });
-        let projects = workspace.projects_by_use().into_iter();
-        SidebarSnapshot {
-            tab: tab_item(screen.tab),
-            others_wait: false,
-            inbox: inbox.collect(),
-            bots_expanded: workspace.sidebar.is_open(Heading::Bots),
+        let sessions = sent.into_iter().map(|entry| SessionEntry {
+            item: self.row(screen, entry.session),
+            group: entry.spot.heading.into(),
+            rank: entry.spot.rank,
+            at: entry.spot.at,
+            used_at: entry.used_at,
+        });
+        SidebarEntries {
+            tab: screen.tab.into(),
+            closed: workspace.sidebar.closed().map(Into::into).collect(),
+            sessions: sessions.collect(),
+            projects: projects.collect(),
             bots: bot_entries(workspace, project, self.bots),
             bots_folder: FOLDER.to_owned(),
             project: project.map(|project| project.id.clone()),
@@ -139,76 +147,19 @@ impl Source<'_> {
             schedules: None,
             schedule_sheet: None,
             schedule_history: None,
-            projects: projects
-                .map(|project| self.project(screen, project, sections))
-                .collect(),
             selected: screen.selected.clone(),
         }
     }
 }
 
-/// All rows that were sent, from top to bottom.
-pub(crate) fn rows(sidebar: &mut SidebarSnapshot) -> impl Iterator<Item = &mut SessionItem> {
-    let inbox = sidebar.inbox.iter_mut().map(|it| &mut it.list);
-    let projects = sidebar.projects.iter_mut();
-    let projects = projects.flat_map(|it| [&mut it.sessions, &mut it.inactive, &mut it.archived]);
-    inbox.chain(projects).flat_map(|list| &mut list.rows)
-}
-
-/// The same to look at.
 #[cfg(test)]
-pub(crate) fn rows_of(sidebar: &SidebarSnapshot) -> impl Iterator<Item = &SessionItem> {
-    let inbox = sidebar.inbox.iter().map(|it| &it.list);
-    let projects = sidebar.projects.iter();
-    let projects = projects.flat_map(|it| [&it.sessions, &it.inactive, &it.archived]);
-    inbox.chain(projects).flat_map(|list| &list.rows)
-}
-
-#[cfg(test)]
-pub(crate) fn row<'a>(sidebar: &'a SidebarSnapshot, session: &str) -> &'a SessionItem {
-    rows_of(sidebar).find(|row| row.id == session).unwrap()
+pub(crate) fn row<'a>(sidebar: &'a SidebarEntries, session: &str) -> &'a SessionItem {
+    let mut rows = sidebar.sessions.iter().map(|entry| &entry.item);
+    rows.find(|row| row.id == session).unwrap()
 }
 
 fn asks_to_do(live: &Live, folder: Option<&Path>) -> Option<String> {
     let mut talks = live.exchanges();
     let approval = talks.find_map(|(_, talk)| talk.approvals.first())?;
     Some(headline(approval, folder))
-}
-
-fn tab_item(tab: Tab) -> SidebarTab {
-    match tab {
-        Tab::Inbox => SidebarTab::Inbox,
-        Tab::Projects => SidebarTab::Projects,
-    }
-}
-
-pub(crate) fn tab_of(item: &SidebarTab) -> Tab {
-    match item {
-        SidebarTab::Inbox => Tab::Inbox,
-        SidebarTab::Projects => Tab::Projects,
-    }
-}
-
-fn group_of(heading: Heading) -> SidebarGroup {
-    match heading {
-        Heading::NeedsYou => SidebarGroup::NeedsYou,
-        Heading::Done => SidebarGroup::Done,
-        Heading::Working => SidebarGroup::Working,
-        Heading::Sessions => SidebarGroup::Sessions,
-        Heading::Inactive => SidebarGroup::Inactive,
-        Heading::Archived => SidebarGroup::Archived,
-        Heading::Bots => SidebarGroup::Bots,
-    }
-}
-
-pub(crate) fn heading_of(item: &SidebarGroup) -> Heading {
-    match item {
-        SidebarGroup::NeedsYou => Heading::NeedsYou,
-        SidebarGroup::Done => Heading::Done,
-        SidebarGroup::Working => Heading::Working,
-        SidebarGroup::Sessions => Heading::Sessions,
-        SidebarGroup::Inactive => Heading::Inactive,
-        SidebarGroup::Archived => Heading::Archived,
-        SidebarGroup::Bots => Heading::Bots,
-    }
 }

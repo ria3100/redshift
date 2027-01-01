@@ -150,14 +150,15 @@ mod tests {
 
     use redshift_core::attention::Snooze;
     use redshift_core::saving::Failing;
+    use redshift_core::sidebar::{Name, Section};
     use redshift_core::store::Saved;
     use redshift_core::workspace::{Outcome, Session};
     use redshift_os::time_offset;
-    use redshift_protocol::contract::{Action, SessionItem, SidebarTab, SnoozeUntil};
+    use redshift_protocol::contract::{Action, SidebarTab, SnoozeUntil};
 
     use super::*;
     use crate::controller::now;
-    use crate::controller::testing::{open, with_sessions};
+    use crate::controller::testing::{lists, open, with_sessions};
 
     const AT: ScreenId = ScreenId::WINDOW;
 
@@ -209,19 +210,16 @@ mod tests {
 
     /// Each heading that is open, with the sessions under it.
     fn headings(state: &State) -> Vec<(String, Vec<String>)> {
-        let sidebar = state.sidebar(state.screens.get(AT).unwrap());
-        let inbox = sidebar.inbox.into_iter();
-        let mut lists: Vec<_> = inbox
-            .map(|it| (format!("{:?}", it.group), it.list))
-            .collect();
-        for project in sidebar.projects {
-            lists.push(("project".into(), project.sessions));
-            lists.push(("inactive".into(), project.inactive));
-            lists.push(("archived".into(), project.archived));
-        }
-        let ids = |rows: Vec<SessionItem>| rows.into_iter().map(|row| row.id).collect();
-        let lists = lists.into_iter();
-        lists.map(|(name, list)| (name, ids(list.rows))).collect()
+        let open = lists(state, AT).into_iter().filter(|list| list.is_open);
+        let ids = |list: &Section<'_, &Session>| {
+            let ids = list.sessions.iter().map(|session| session.id.clone());
+            ids.collect::<Vec<_>>()
+        };
+        let name = |list: &Section<'_, _>| match list.name {
+            Name::Heading(heading) => format!("{heading:?}"),
+            of_project => format!("{of_project:?}"),
+        };
+        open.map(|list| (name(&list), ids(&list))).collect()
     }
 
     #[test]

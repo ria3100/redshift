@@ -9,14 +9,16 @@ use std::path::PathBuf;
 
 use redshift_core::id::new_id;
 use redshift_core::settings::Defaults;
+use redshift_core::sidebar::Section;
 use redshift_core::store::Store;
-use redshift_core::workspace::{Place, Reuse, Workspace};
+use redshift_core::workspace::{Place, Reuse, Session, Workspace};
 
 use super::agents::Agents;
 use super::bots::Bots;
 use super::schedule::Scheduling;
 use super::screen::ScreenId;
 use super::{State, now};
+use crate::snapshot::activity_of;
 use redshift_protocol::message::ToScreen;
 
 /// With the sessions "a", "b" and "c" of a project, in this order; "a" is selected. The caller
@@ -73,4 +75,11 @@ pub(super) fn take(state: &mut State, at: ScreenId) -> Vec<ToScreen> {
     let (own, others): (VecDeque<_>, _) = all.into_iter().partition(|(to, _)| *to == at);
     state.for_screens = others;
     own.into_iter().map(|(_, what)| what).collect()
+}
+
+/// The lists that the screen makes of what it is sent, each with its sessions.
+pub(super) fn lists(state: &State, at: ScreenId) -> Vec<Section<'_, &Session>> {
+    let activity = |session: &str| activity_of(&state.lives, session);
+    let screen = state.screens.get(at).unwrap();
+    (state.workspace).sections(screen.view(), activity, |session| state.is_at_rest(session))
 }

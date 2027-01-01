@@ -396,13 +396,13 @@ mod tests {
     use redshift_core::workspace::{Mode, Outcome};
 
     use super::super::State;
-    use super::super::testing::{open, with_sessions};
+    use super::super::testing::{lists, open, with_sessions};
     use super::*;
     use crate::bots::{Found, Head};
     use crate::changes::Loaded;
     use crate::snapshot::activity_of;
     use crate::snapshot::sidebar::row;
-    use redshift_core::sidebar::Heading;
+    use redshift_core::sidebar::{Heading, Name};
     use redshift_core::workspace::Session;
     use redshift_protocol::contract::Action;
     use redshift_protocol::contract::{
@@ -597,11 +597,14 @@ mod tests {
 
     /// The headings that have any, each with its rows.
     fn inbox(app: &App, at: ScreenId) -> Vec<(SidebarGroup, Vec<String>)> {
-        let inbox = app.state.sidebar(app.screen(at)).inbox.into_iter();
-        let some = inbox.filter(|it| it.list.count > 0);
-        some.map(|it| {
-            let rows = it.list.rows.into_iter().map(|row| row.id);
-            (it.group, rows.collect())
+        let some = lists(&app.state, at).into_iter();
+        let some = some.filter(|list| !list.sessions.is_empty());
+        some.map(|list| {
+            let Name::Heading(heading) = list.name else {
+                panic!("not in the inbox: {:?}", list.name);
+            };
+            let ids = list.sessions.iter().map(|session| session.id.clone());
+            (heading.into(), ids.collect())
         })
         .collect()
     }
@@ -715,13 +718,11 @@ mod tests {
         arrange(&mut app, ONE, SidebarTab::Projects);
         let shown = app.state.sidebar(app.screen(ONE));
         assert_eq!(
-            (shown.tab, shown.place, shown.inbox.len()),
-            (SidebarTab::Projects, SidebarPlace::Sessions, 0)
+            (shown.tab, shown.place),
+            (SidebarTab::Projects, SidebarPlace::Sessions)
         );
-        assert_eq!(shown.projects[0].sessions.rows.len(), 3);
         let other = app.state.sidebar(app.screen(app.other));
-        assert_eq!((other.tab, other.inbox.len()), (SidebarTab::Inbox, 6));
-        assert!(other.projects[0].sessions.rows.is_empty(), "only once");
+        assert_eq!(other.tab, SidebarTab::Inbox);
         assert!(app.state.menus(app.screen(ONE)).lists_projects);
         app.state.save_workspace();
         let saved = app.state.store.load_workspace().unwrap().unwrap();
@@ -730,14 +731,39 @@ mod tests {
         let (group, on) = (SidebarGroup::Sessions, false);
         app.state
             .perform(ONE, Action::SetGroupExpanded { group, on });
-        let closed = app
-            .state
-            .sidebar(app.screen(app.other))
-            .inbox
-            .remove(3)
-            .list;
-        assert_eq!((closed.expanded, closed.count), (false, 3));
-        assert!(closed.rows.is_empty(), "what does not show is not sent");
+        let closed = app.state.sidebar(app.screen(app.other)).closed;
+        assert!(closed.contains(&SidebarGroup::Sessions), "{closed:?}");
+    }
+
+    #[test]
+    fn what_is_put_away_in_a_closed_list_is_only_counted() {
+        let mut app = App::new();
+        let change = |app: &mut App, id, change: fn(&mut Session)| {
+            change(app.state.workspace.session_mut(id).unwrap());
+        };
+        change(&mut app, "b", |it| it.archive(1));
+        change(&mut app, "c", |it| it.updated_at = 0);
+        let sent = |app: &App| {
+            let sidebar = app.state.sidebar(app.screen(ONE));
+            let ids = sidebar.sessions.into_iter().map(|entry| entry.item.id);
+            let project = &sidebar.projects[0];
+            let unsent = (project.unsent_inactive, project.unsent_archived);
+            (ids.collect::<Vec<_>>(), unsent)
+        };
+        assert_eq!(sent(&app), (rows(&["a"]), (1, 1)));
+        app.state.workspace.sidebar.open(Heading::Archived, true);
+        assert_eq!(sent(&app), (rows(&["a", "b"]), (1, 0)));
+        app.state.screens.get_mut(ONE).unwrap().tab = Tab::Projects;
+        assert_eq!(sent(&app), (rows(&["a"]), (1, 1)), "the lists of projects");
+        app.state.workspace.projects[0].inactive_expanded = true;
+        assert_eq!(sent(&app), (rows(&["a", "c"]), (0, 1)));
+        app.state.workspace.projects[0].expanded = false;
+        assert_eq!(sent(&app), (rows(&["a"]), (1, 1)));
+        change(&mut app, "b", |it| it.cut_off = true);
+        assert_eq!(sent(&app), (rows(&["a", "b"]), (1, 0)), "it calls the user");
+        change(&mut app, "b", |it| it.cut_off = false);
+        app.select(ONE, "c");
+        assert_eq!(sent(&app), (rows(&["a", "c"]), (0, 1)), "it is selected");
     }
 
     #[test]
@@ -1213,9 +1239,8 @@ mod tests {
         }
         app.select(app.other, "b");
         let listed = |at| {
-            let inbox = app.state.sidebar(app.screen(at)).inbox;
-            let shown = inbox.into_iter().flat_map(|it| it.list.rows);
-            let sessions = shown.map(|session| session.id);
+            let sidebar = app.state.sidebar(app.screen(at));
+            let sessions = sidebar.sessions.into_iter().map(|entry| entry.item.id);
             sessions.collect::<Vec<_>>()
         };
         assert_eq!(listed(ONE), ["a"]);
@@ -1251,15 +1276,11 @@ mod tests {
             session.archive(archived);
         }
         app.state.workspace.sidebar.open(Heading::Archived, true);
-        let inbox = app.state.sidebar(app.screen(ONE)).inbox;
-        let archived = inbox.iter().find(|it| it.group == SidebarGroup::Archived);
-        let times = archived
-            .unwrap()
-            .list
-            .rows
-            .iter()
-            .map(|it| (&*it.id, it.changed_at));
-        assert_eq!(times.collect::<Vec<_>>(), [("c", 30.0), ("b", 20.0)]);
+        let sidebar = app.state.sidebar(app.screen(ONE));
+        let archived = (sidebar.sessions.iter()).filter(|it| it.group == SidebarGroup::Archived);
+        let times = archived.map(|it| (&*it.item.id, it.item.changed_at, it.at));
+        let expected = [("b", 20.0, Some(20)), ("c", 30.0, Some(30))];
+        assert_eq!(times.collect::<Vec<_>>(), expected);
     }
 
     #[test]

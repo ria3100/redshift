@@ -22,6 +22,7 @@ use crate::not_done::NotDone;
 use crate::pictures::{self, Pictures};
 use crate::put_away::{self, Pressed, PutAway};
 use crate::questions::{Asked, Questions};
+use crate::sidebar;
 use crate::wire::Order;
 
 /// Bytes of an action besides an image.
@@ -231,10 +232,15 @@ impl Screen {
             // Only a command gets a report. After the last the connection ends, and the host soon
             // after.
             ToScreen::Pong | ToScreen::Ping | ToScreen::Report { .. } | ToScreen::Ended => {}
-            message => does.push(Effect::Pass {
-                from: self.host.clone(),
-                message: Box::new(message),
-            }),
+            mut message => {
+                if let ToScreen::Show { snapshots, .. } = &mut message {
+                    sidebar::arrange(snapshots);
+                }
+                does.push(Effect::Pass {
+                    from: self.host.clone(),
+                    message: Box::new(message),
+                });
+            }
         }
         None
     }

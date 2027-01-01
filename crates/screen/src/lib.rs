@@ -35,5 +35,6 @@ pub mod quitting;
 pub mod replica;
 pub mod report;
 mod screen;
+mod sidebar;
 pub mod typing;
 pub mod wire;

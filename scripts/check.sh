@@ -129,9 +129,9 @@ boundaries() {
         found=1
     fi
     # Rules that a screen needs too: which texts are the same, which addresses can be opened,
-    # which characters would not show, and what can be noted.
+    # which characters would not show, what can be noted, and how sessions are ordered.
     if in_code 'redshift_core' crates/screen/src |
-        sed -E 's/redshift_core::(address|fold|log|text::visible)([^a-z_]|$)//g' | grep redshift_core; then
+        sed -E 's/redshift_core::(address|fold|log|sidebar|text::visible)([^a-z_]|$)//g' | grep redshift_core; then
         echo "error: these are not among the parts of crates/core that a screen may use" >&2
         found=1
     fi

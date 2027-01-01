@@ -2021,6 +2021,25 @@
         "usable": {}
       }
     },
+    "ProjectEntry": {
+      "fields": {
+        "archiveExpanded": "bool",
+        "canRemove": "bool",
+        "checksWorktrees": "bool",
+        "expanded": "bool",
+        "icon": "text?",
+        "id": "text",
+        "inactiveExpanded": "bool",
+        "isMissing": "bool",
+        "monogram": "text",
+        "name": "text",
+        "path": "text",
+        "same": "text?",
+        "unsentArchived": "u32",
+        "unsentInactive": "u32",
+        "usedAt": "i64?"
+      }
+    },
     "ProjectItem": {
       "fields": {
         "archived": "SessionList",
@@ -2716,6 +2735,15 @@
         }
       }
     },
+    "SessionEntry": {
+      "fields": {
+        "at": "i64?",
+        "group": "SidebarGroup",
+        "item": "SessionItem",
+        "rank": "u32",
+        "usedAt": "i64?"
+      }
+    },
     "SessionHeader": {
       "fields": {
         "accepts": "AcceptedWork",
@@ -2938,6 +2966,26 @@
         "pull": {}
       }
     },
+    "SidebarEntries": {
+      "fields": {
+        "botAgents": "[BotAgentItem]",
+        "botSaved": "BotSaved?",
+        "botSheet": "BotSheet?",
+        "bots": "[BotEntry]",
+        "botsFolder": "text",
+        "closed": "[SidebarGroup]",
+        "place": "SidebarPlace",
+        "project": "text?",
+        "projects": "[ProjectEntry]",
+        "scheduleHistory": "ScheduleHistory?",
+        "scheduleSheet": "ScheduleSheet?",
+        "scheduleTrouble": "bool",
+        "schedules": "ScheduleList?",
+        "selected": "text?",
+        "sessions": "[SessionEntry]",
+        "tab": "SidebarTab"
+      }
+    },
     "SidebarGroup": {
       "oneOf": {
         "archived": {},
@@ -3022,7 +3070,7 @@
           "body": "SettingsSnapshot"
         },
         "sidebar": {
-          "body": "SidebarSnapshot"
+          "body": "SidebarEntries"
         },
         "terminal": {
           "body": "TerminalSnapshot"

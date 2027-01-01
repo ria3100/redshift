@@ -10,7 +10,6 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::attention::Call;
 use crate::workspace::{Activity, Project, Session, Status, Workspace};
 
 /// How the sessions are arranged.
@@ -47,7 +46,7 @@ impl Heading {
     ];
 
     /// Its sessions are put away, so its list is closed at first.
-    fn is_aside(self) -> bool {
+    pub fn is_aside(self) -> bool {
         matches!(self, Self::Inactive | Self::Archived)
     }
 }
@@ -70,6 +69,10 @@ impl Default for Layout {
 }
 
 impl Layout {
+    pub fn closed(&self) -> impl Iterator<Item = Heading> {
+        self.closed.iter().copied()
+    }
+
     pub fn is_open(&self, heading: Heading) -> bool {
         !self.closed.contains(&heading)
     }
@@ -83,12 +86,18 @@ impl Layout {
     }
 }
 
-/// Where a session is listed in the inbox. The first has the smallest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// Where a session is listed in the inbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spot {
-    heading: Heading,
-    call: Option<Call>,
-    at: Reverse<i64>,
+    pub heading: Heading,
+    /// The more urgent, the smaller. The same for all that do not call.
+    pub rank: u32,
+    /// Of the same rank the latest is the first, and before it those without a time.
+    pub at: Option<i64>,
+}
+
+fn latest_first(at: Option<i64>) -> Reverse<i64> {
+    Reverse(at.unwrap_or(i64::MAX))
 }
 
 impl Spot {
@@ -107,18 +116,18 @@ impl Spot {
             } else {
                 Heading::NeedsYou
             };
-            (heading, session.updated_at)
+            (heading, Some(session.updated_at))
         } else if session.archived {
-            (Heading::Archived, session.changed_at())
+            (Heading::Archived, Some(session.changed_at()))
         } else if session.status(activity) == Status::Working {
             (Heading::Working, session.used_at())
         } else if session.is_inactive(activity, now) && is_at_rest() {
-            (Heading::Inactive, session.changed_at())
+            (Heading::Inactive, Some(session.changed_at()))
         } else {
             (Heading::Sessions, session.used_at())
         };
-        let at = Reverse(at);
-        Self { heading, call, at }
+        let rank = call.map_or(0, |call| call as u32);
+        Self { heading, rank, at }
     }
 }
 
@@ -158,7 +167,7 @@ impl Held {
     /// What the user does there still moves it among those that are ordered by that.
     fn spot(&self, session: &Session) -> Spot {
         let at = match self.spot.heading {
-            Heading::Working | Heading::Sessions => Reverse(session.used_at()),
+            Heading::Working | Heading::Sessions => session.used_at(),
             _ => self.spot.at,
         };
         Spot { at, ..self.spot }
@@ -184,31 +193,145 @@ pub enum Name<'a> {
     Archived(&'a str),
 }
 
+/// A session as `T`, with what the lists go by.
+#[derive(Debug)]
+pub struct Entry<'a, T> {
+    pub session: T,
+    pub project: &'a str,
+    pub is_selected: bool,
+    pub is_archived: bool,
+    pub spot: Spot,
+    /// When the user said something there last. `None` if nobody did.
+    pub used_at: Option<i64>,
+    /// When it was put away, or else when something happened there last.
+    pub changed_at: i64,
+}
+
+/// A project, and which of its lists are open.
+#[derive(Debug, Clone, Copy)]
+pub struct Fold<'a> {
+    pub project: &'a str,
+    pub is_open: bool,
+    /// Only while the project is open.
+    pub shows_inactive: bool,
+    pub shows_archived: bool,
+}
+
 /// A part of the list, which can be empty.
 #[derive(Debug)]
-pub struct Section<'a> {
+pub struct Section<'a, T> {
     pub name: Name<'a>,
     /// Its rows show.
     pub is_open: bool,
-    pub sessions: Vec<&'a Session>,
+    pub sessions: Vec<T>,
+}
+
+/// The lists of the inbox from top to bottom. The selected session is never hidden with those that
+/// are put away: it is among them only while their list is open.
+pub fn inbox<T>(
+    mut entries: Vec<Entry<'_, T>>,
+    is_open: impl Fn(Heading) -> bool,
+) -> Vec<Section<'static, T>> {
+    for entry in &mut entries {
+        let heading = entry.spot.heading;
+        if entry.is_selected && heading.is_aside() && !is_open(heading) {
+            entry.spot = Spot {
+                heading: Heading::Sessions,
+                at: entry.used_at,
+                ..entry.spot
+            };
+        }
+    }
+    entries.sort_by_key(|Entry { spot, .. }| (spot.heading, spot.rank, latest_first(spot.at)));
+    let mut sections = Heading::OF_SESSIONS.map(|heading| Section {
+        name: Name::Heading(heading),
+        is_open: is_open(heading),
+        sessions: Vec::new(),
+    });
+    for entry in entries {
+        let name = Name::Heading(entry.spot.heading);
+        if let Some(section) = sections.iter_mut().find(|section| section.name == name) {
+            section.sessions.push(entry.session);
+        }
+    }
+    sections.into()
+}
+
+/// The lists of each project, in the order of `projects`, with the selected session as in [`inbox`].
+pub fn by_project<'a, T>(
+    entries: Vec<Entry<'_, T>>,
+    projects: impl IntoIterator<Item = Fold<'a>>,
+) -> Vec<Section<'a, T>> {
+    let mut sections = Vec::new();
+    let mut places = HashMap::new();
+    for fold in projects {
+        places.insert(fold.project, (sections.len(), fold));
+        for (name, is_open) in [
+            (Name::Project(fold.project), true),
+            (Name::Inactive(fold.project), fold.shows_inactive),
+            (Name::Archived(fold.project), fold.shows_archived),
+        ] {
+            sections.push((name, fold.is_open && is_open, Vec::new()));
+        }
+    }
+    for entry in entries {
+        let Some((first, fold)) = places.get(entry.project) else {
+            continue;
+        };
+        let part = if entry.is_archived && (fold.shows_archived || !entry.is_selected) {
+            2
+        } else {
+            let is_inactive = entry.spot.heading == Heading::Inactive;
+            usize::from(is_inactive && (fold.shows_inactive || !entry.is_selected))
+        };
+        sections[first + part].2.push(entry);
+    }
+    let sections = sections.into_iter().map(|(name, is_open, mut entries)| {
+        let is_main = matches!(name, Name::Project(_));
+        entries.sort_by_key(|entry| {
+            latest_first(if is_main {
+                entry.used_at
+            } else {
+                Some(entry.changed_at)
+            })
+        });
+        Section {
+            name,
+            is_open,
+            sessions: entries.into_iter().map(|entry| entry.session).collect(),
+        }
+    });
+    sections.collect()
+}
+
+/// Puts projects into the order in which they were used last ([`Workspace::uses`]).
+pub fn sort_projects<T>(projects: &mut [T], used_at: impl Fn(&T) -> Option<i64>) {
+    projects.sort_by_key(|project| Reverse(used_at(project)));
 }
 
 impl Session {
     /// Orders sessions by what the user did, so that nothing an agent does moves them. One that
-    /// nothing was said in is the first.
-    fn used_at(&self) -> i64 {
-        if self.title.is_empty() {
-            i64::MAX
-        } else {
-            self.said_at.unwrap_or(self.updated_at)
+    /// nothing was said in has no time, and is the first.
+    fn used_at(&self) -> Option<i64> {
+        (!self.title.is_empty()).then(|| self.said_at.unwrap_or(self.updated_at))
+    }
+}
+
+impl Project {
+    fn fold(&self) -> Fold<'_> {
+        Fold {
+            project: &self.id,
+            is_open: self.expanded,
+            shows_inactive: self.inactive_expanded,
+            shows_archived: self.archive_expanded,
         }
     }
 }
 
 impl Workspace {
-    /// The projects in the order in which the user said something there last. One where they never
-    /// did counts from when something happened there.
-    pub fn projects_by_use(&self) -> Vec<&Project> {
+    /// When the user said something in each project last. One where they never did counts from when
+    /// something happened there, and has no time if nothing did.
+    pub fn uses(&self) -> Vec<(&Project, Option<i64>)> {
         let mut said: HashMap<&str, i64> = HashMap::new();
         let mut changed: HashMap<&str, i64> = HashMap::new();
         for session in &self.sessions {
@@ -222,110 +345,57 @@ impl Workspace {
                 last(&mut said, at);
             }
         }
-        let mut projects: Vec<&Project> = self.projects.iter().collect();
-        projects.sort_by_key(|project| {
+        let projects = self.projects.iter().map(|project| {
             let id = project.id.as_str();
-            Reverse(said.get(id).or_else(|| changed.get(id)).copied())
+            (project, said.get(id).or_else(|| changed.get(id)).copied())
         });
-        projects
+        projects.collect()
     }
 
-    /// All sessions as `view` lists them, from top to bottom. The selected session is never hidden
-    /// with those that are put away: it is among them only while their list is open.
+    /// All sessions, with what `view` lists them by.
+    pub fn entries<'a>(
+        &'a self,
+        view: View<'_>,
+        activity: impl Fn(&str) -> Activity,
+        is_at_rest: impl Fn(&str) -> bool,
+    ) -> Vec<Entry<'a, &'a Session>> {
+        let entries = self.sessions.iter().map(|session| {
+            let id = session.id.as_str();
+            let is_selected = view.selected == Some(id);
+            let held = view.held.filter(|held| is_selected && held.holds(session));
+            let spot = held.map_or_else(
+                || Spot::of(session, view.now, activity(id), || is_at_rest(id)),
+                |held| held.spot(session),
+            );
+            Entry {
+                session,
+                project: &session.project,
+                is_selected,
+                is_archived: session.archived,
+                spot,
+                used_at: session.used_at(),
+                changed_at: session.changed_at(),
+            }
+        });
+        entries.collect()
+    }
+
+    /// All sessions as `view` lists them, from top to bottom.
     pub fn sections(
         &self,
         view: View<'_>,
         activity: impl Fn(&str) -> Activity,
         is_at_rest: impl Fn(&str) -> bool,
-    ) -> Vec<Section<'_>> {
-        let spots = self.sessions.iter().map(|session| {
-            let id = session.id.as_str();
-            let held = view.held.filter(|_| view.selected == Some(id));
-            let spot = held.filter(|held| held.holds(session)).map_or_else(
-                || Spot::of(session, view.now, activity(id), || is_at_rest(id)),
-                |held| held.spot(session),
-            );
-            (spot, session)
-        });
+    ) -> Vec<Section<'_, &Session>> {
+        let entries = self.entries(view, activity, is_at_rest);
         match view.tab {
-            Tab::Inbox => self.inbox(spots, view.selected),
-            Tab::Projects => self.by_project(spots, view.selected),
-        }
-    }
-
-    fn inbox<'a>(
-        &'a self,
-        spots: impl Iterator<Item = (Spot, &'a Session)>,
-        selected: Option<&str>,
-    ) -> Vec<Section<'a>> {
-        let mut all: Vec<(Spot, &Session)> = spots
-            .map(|(mut spot, session)| {
-                let is_hidden = spot.heading.is_aside() && !self.sidebar.is_open(spot.heading);
-                if is_hidden && selected == Some(&*session.id) {
-                    spot.heading = Heading::Sessions;
-                    spot.at = Reverse(session.used_at());
-                }
-                (spot, session)
-            })
-            .collect();
-        all.sort_by_key(|(spot, _)| *spot);
-        let sections = Heading::OF_SESSIONS.into_iter().map(|heading| {
-            let own = all.iter().filter(|(spot, _)| spot.heading == heading);
-            Section {
-                name: Name::Heading(heading),
-                is_open: self.sidebar.is_open(heading),
-                sessions: own.map(|(_, session)| *session).collect(),
-            }
-        });
-        sections.collect()
-    }
-
-    fn by_project<'a>(
-        &'a self,
-        spots: impl Iterator<Item = (Spot, &'a Session)>,
-        selected: Option<&str>,
-    ) -> Vec<Section<'a>> {
-        let projects = self.projects_by_use();
-        let mut sections: Vec<Section<'_>> = Vec::with_capacity(3 * projects.len());
-        let mut places = HashMap::new();
-        for project in projects {
-            let id = project.id.as_str();
-            places.insert(id, (sections.len(), project));
-            for (name, is_open) in [
-                (Name::Project(id), true),
-                (Name::Inactive(id), project.inactive_expanded),
-                (Name::Archived(id), project.archive_expanded),
-            ] {
-                sections.push(Section {
-                    name,
-                    is_open: project.expanded && is_open,
-                    sessions: Vec::new(),
-                });
+            Tab::Inbox => inbox(entries, |heading| self.sidebar.is_open(heading)),
+            Tab::Projects => {
+                let mut projects = self.uses();
+                sort_projects(&mut projects, |(_, used_at)| *used_at);
+                by_project(entries, projects.iter().map(|(project, _)| project.fold()))
             }
         }
-        for (spot, session) in spots {
-            let Some((first, project)) = places.get(session.project.as_str()) else {
-                continue;
-            };
-            let is_selected = selected == Some(&*session.id);
-            let part = if session.archived && (project.archive_expanded || !is_selected) {
-                2
-            } else {
-                let is_inactive = spot.heading == Heading::Inactive;
-                usize::from(is_inactive && (project.inactive_expanded || !is_selected))
-            };
-            sections[first + part].sessions.push(session);
-        }
-        for (place, section) in sections.iter_mut().enumerate() {
-            section.sessions.sort_by_key(|session| {
-                Reverse(if place % 3 == 0 {
-                    session.used_at()
-                } else {
-                    session.changed_at()
-                })
-            });
-        }
-        sections
     }
 
     /// The session after the selected one, or before it, of those that `view` shows, from top to
@@ -619,13 +689,17 @@ mod tests {
         change(&mut workspace, &id, |it| it.id = "new".into());
         assert_eq!(all(&workspace), "two: d c; one: new a b", "nor a new one");
         let third = workspace.add_project(Path::new("/three"));
+        let first = |workspace: &Workspace| {
+            let mut projects = workspace.uses();
+            sort_projects(&mut projects, |(_, used_at)| *used_at);
+            projects[0].0.id.clone()
+        };
         workspace.begin(&third, None, Place::Folder, NOW + 10);
-        assert_eq!(workspace.projects_by_use()[0].id, third, "a new project");
+        assert_eq!(first(&workspace), third, "a new project");
         for session in &mut workspace.sessions {
             session.said_at = None;
         }
-        let first = &workspace.projects_by_use()[0].id;
-        assert_eq!(*first, third, "saved before this was known");
+        assert_eq!(first(&workspace), third, "saved before this was known");
     }
 
     #[test]

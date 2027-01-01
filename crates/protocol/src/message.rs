@@ -18,10 +18,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
 use crate::contract::{
-    Action, AgentMode, ChangesSnapshot, ChatSnapshot, DelegationChoice, Departure, EffortItem,
-    ErrandsSnapshot, IconsSnapshot, LimitOffer, ModelItem, PullSnapshot, PutAwayNotice,
-    SessionPlace, SettingsSnapshot, Sharing, SidePanel, SidebarSnapshot, Step, TerminalSnapshot,
-    Writing,
+    Action, AgentMode, BotAgentItem, BotEntry, BotSaved, BotSheet, ChangesSnapshot, ChatSnapshot,
+    DelegationChoice, Departure, EffortItem, ErrandsSnapshot, IconsSnapshot, LimitOffer, ModelItem,
+    PullSnapshot, PutAwayNotice, ScheduleHistory, ScheduleList, ScheduleSheet, SessionItem,
+    SessionPlace, SettingsSnapshot, Sharing, SidePanel, SidebarGroup, SidebarPlace, SidebarTab,
+    Step, TerminalSnapshot, Writing,
 };
 use crate::envelope::HEADS;
 use crate::link::{Sent, Way};
@@ -144,6 +145,78 @@ redshift_shape::contract! {
             booked: usize,
             /// Some changes cannot be saved now, and would be lost.
             is_unsaved: bool,
+        }
+
+        /// What the sidebar shows, not yet in lists: the screen makes those, as it may show those of
+        /// other hosts with them ([`crate::contract::SidebarSnapshot`]).
+        struct SidebarEntries {
+            tab: SidebarTab,
+            /// The lists that the user closed. Of those with what is put away the rows are not sent then,
+            /// unless a session is selected, but of all others.
+            closed: Vec<SidebarGroup>,
+            /// In no order that counts, but for those that are equal by all that [`SessionEntry`] has.
+            sessions: Vec<SessionEntry>,
+            /// Likewise.
+            projects: Vec<ProjectEntry>,
+            bots: Vec<BotEntry>,
+            /// Where a project keeps its own, in its folder.
+            bots_folder: String,
+            /// The project new sessions go to.
+            project: Option<String>,
+            bot_sheet: Option<BotSheet>,
+            bot_saved: Option<BotSaved>,
+            /// For the editor of a bot.
+            bot_agents: Vec<BotAgentItem>,
+            /// The schedules take the place of all else there.
+            place: SidebarPlace,
+            /// Something keeps a schedule from running.
+            schedule_trouble: bool,
+            /// While they are shown.
+            schedules: Option<ScheduleList>,
+            schedule_sheet: Option<ScheduleSheet>,
+            schedule_history: Option<ScheduleHistory>,
+            selected: Option<String>,
+        }
+
+        /// A session, and where the sidebar lists it.
+        struct SessionEntry {
+            item: SessionItem,
+            /// In the inbox.
+            group: SidebarGroup,
+            /// There the smaller comes first.
+            rank: u32,
+            /// Of the same rank the later comes first, in seconds since 1970, and before it those
+            /// without a time.
+            at: Option<i64>,
+            /// When the user said something in it last. `None` if nobody did.
+            used_at: Option<i64>,
+        }
+
+        struct ProjectEntry {
+            id: String,
+            name: String,
+            monogram: String,
+            /// That of [`crate::contract::IconImage`].
+            icon: Option<String>,
+            /// Abbreviated with a tilde.
+            path: String,
+            expanded: bool,
+            inactive_expanded: bool,
+            archive_expanded: bool,
+            /// The later comes first, and those without a time at last.
+            used_at: Option<i64>,
+            /// How many of its sessions are not sent, as they are put away in a list that is closed.
+            unsent_inactive: u32,
+            unsent_archived: u32,
+            /// The same for the copy of the repository on another machine, with which it is shown as one.
+            /// Nobody is shown it.
+            same: Option<String>,
+            /// Its worktrees are looked at before the user is asked whether to remove it, which takes long.
+            checks_worktrees: bool,
+            /// All of its sessions can be deleted.
+            can_remove: bool,
+            /// Its folder is not there, so the user can choose it again.
+            is_missing: bool,
         }
 
         /// How the user has a screen before them.
@@ -443,7 +516,7 @@ redshift_shape::contract! {
         /// What a part of the screen shows from now on, without what it has already.
         enum Snapshot {
             Icons { body: IconsSnapshot },
-            Sidebar { body: Box<SidebarSnapshot> },
+            Sidebar { body: Box<SidebarEntries> },
             Chat { body: Box<ChatSnapshot> },
             Changes { body: ChangesSnapshot },
             Terminal { body: TerminalSnapshot },

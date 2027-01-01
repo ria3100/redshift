@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use redshift_core::attention::{Alert, Kind, Snooze};
 use redshift_core::put_away::PutAway;
-use redshift_core::sidebar::{Held, Section, View};
+use redshift_core::sidebar::{Entry, Held, View};
 use redshift_core::workspace::Session;
 use redshift_os::{after, time_offset};
 
@@ -19,7 +19,6 @@ use super::question::About;
 use super::screen::{Screen, ScreenId};
 use super::{State, now, refresh_soon, with};
 use crate::snapshot::activity_of;
-use crate::snapshot::sidebar::{heading_of, tab_of};
 use redshift_protocol::contract::{Action, PutAwayKind, SnoozeUntil};
 use redshift_protocol::message::{Question, Sight, ToScreen};
 
@@ -95,10 +94,10 @@ impl State {
                 }
             }
             Action::SetGroupExpanded { group, on } => {
-                self.workspace.sidebar.open(heading_of(&group), on);
+                self.workspace.sidebar.open(group.into(), on);
             }
             Action::ArrangeSidebar { tab } => {
-                let tab = tab_of(&tab);
+                let tab = tab.into();
                 if let Some(screen) = self.screens.get_mut(at) {
                     screen.tab = tab;
                 }
@@ -264,9 +263,9 @@ impl State {
             .map(|session| session.id.clone())
     }
 
-    /// The sessions as the screen lists them.
-    pub(super) fn sections(&self, screen: &Screen) -> Vec<Section<'_>> {
-        self.workspace.sections(
+    /// All sessions, with what the screen lists them by.
+    pub(super) fn entries(&self, screen: &Screen) -> Vec<Entry<'_, &Session>> {
+        self.workspace.entries(
             screen.view(),
             |session| activity_of(&self.lives, session),
             |session| self.is_at_rest(session),
