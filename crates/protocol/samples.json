@@ -413,13 +413,13 @@
   "Fit": [
     {"grid":{"columns":7,"rows":7,"cellWidth":7,"cellHeight":7},"isDark":true,"foreground":[7,7,7],"background":[7,7,7],"named":[[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7]]}
   ],
-  "FolderHolder": [
-    {"session":"a","title":"a","why":{"type":"working"}}
-  ],
   "FoldReason": [
     {"type":"resolved"},
     {"type":"outdated"},
     {"type":"hidden"}
+  ],
+  "FolderHolder": [
+    {"session":"a","title":"a","why":{"type":"working"}}
   ],
   "Found": [
     {"text":"a","total":7,"at":{"number":7,"below":7,"column":7},"goes":true}

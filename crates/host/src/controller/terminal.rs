@@ -12,6 +12,7 @@ use redshift_core::errand::quote_shown;
 use redshift_core::id::new_id;
 use redshift_core::rewind::overlap;
 use redshift_core::text::visible;
+use redshift_os::after;
 use redshift_os::group::Exit;
 use redshift_os::shell::own_shell;
 
@@ -25,6 +26,9 @@ use crate::shells;
 use crate::snapshot;
 use redshift_protocol::contract::{Action, ShellItem, ShellStage, TabItem, TerminalSnapshot};
 use redshift_protocol::message::{Question, Running, ToScreen};
+
+/// Seconds that closing a shell waits for a look at what runs there.
+const LOOK_PATIENCE: f64 = 0.5;
 
 /// What a screen has of the terminal.
 pub(super) struct SentOutput {
@@ -49,6 +53,13 @@ pub(super) struct ShellTab {
     ground: PathBuf,
     /// The user knows that it cannot be stopped.
     is_known_stuck: bool,
+    closings: Vec<Closing>,
+}
+
+/// A screen has it closed, once a look that began afterwards tells whether something runs there.
+struct Closing {
+    at: ScreenId,
+    look: u64,
 }
 
 #[derive(Default)]
@@ -94,9 +105,18 @@ impl Shells {
             .collect()
     }
 
-    /// Whether nothing runs now but those of [`Self::at_work`] with these IDs.
-    pub(super) fn run_only(&self, ids: &[String]) -> bool {
-        self.tabs.iter().all(|tab| tab.shell.runs_only(ids))
+    /// Has all be looked at in which something can run. Returns the looks.
+    pub(super) fn ask_looks(&self) -> Vec<(String, u64)> {
+        let running = (self.tabs.iter()).filter(|tab| tab.shell.state().phase == Phase::Runs);
+        running
+            .map(|tab| (tab.id.clone(), tab.shell.ask_look()))
+            .collect()
+    }
+
+    /// Whether [`Self::at_work`] is from these looks or later ones.
+    pub(super) fn have_looked(&self, looks: &[(String, u64)]) -> bool {
+        let has_looked = |tab: &ShellTab, look| tab.shell.has_looked(look);
+        (looks.iter()).all(|(id, look)| self.tab(id).is_none_or(|tab| has_looked(tab, *look)))
     }
 
     fn at<'a>(&'a self, ground: &'a Path) -> impl Iterator<Item = &'a ShellTab> {
@@ -227,13 +247,10 @@ impl State {
             }
             Action::CloseTab { session, tab } => {
                 let open = self.shells.tab(&tab);
-                let open = open.filter(|open| open.session == session);
-                // What it was at the last look may be old.
-                let runs = open.map(|open| !open.shell.programs().is_empty());
-                match runs {
-                    Some(true) => self.ask_user(at, About::CloseShell { shell: tab }),
-                    Some(false) => self.close_shell(&tab),
-                    None => self.ask_to_close_run(at, &session, tab),
+                if open.is_some_and(|open| open.session == session) {
+                    self.begin_closing(at, &tab);
+                } else {
+                    self.ask_to_close_run(at, &session, tab);
                 }
             }
             Action::QuoteShell { shell, text } => {
@@ -293,9 +310,66 @@ impl State {
             shell,
             ground,
             is_known_stuck: false,
+            closings: Vec::new(),
         });
         self.show_tab(at, session, id.clone());
         self.send_to(at, ToScreen::ShowTerminal { shell: Some(id) });
+    }
+
+    /// What ran at the last look may be old, and the next one may take long.
+    fn begin_closing(&mut self, at: ScreenId, id: &str) {
+        let Some(tab) = self.shells.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        if tab.closings.iter().any(|closing| closing.at == at) {
+            return;
+        }
+        let look = tab.shell.ask_look();
+        tab.closings.push(Closing { at, look });
+        self.go_on_closing(id);
+        let is_open = |tab: &ShellTab| tab.closings.iter().any(|closing| closing.look == look);
+        if self.shells.tab(id).is_some_and(is_open) {
+            let id = id.to_owned();
+            after(LOOK_PATIENCE, move || {
+                with(|state| state.close_without_look(&id, look));
+                super::refresh_soon();
+            });
+        }
+    }
+
+    fn go_on_closing(&mut self, id: &str) {
+        let Some(tab) = self.shells.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        let shell = &tab.shell;
+        let looked: Vec<Closing> = tab
+            .closings
+            .extract_if(.., |closing| shell.has_looked(closing.look))
+            .collect();
+        if looked.is_empty() {
+            return;
+        }
+        if shell.ran().is_empty() {
+            self.close_shell(id);
+        } else {
+            self.ask_to_close(id, looked);
+        }
+    }
+
+    /// Something may run there.
+    fn close_without_look(&mut self, id: &str, look: u64) {
+        let Some(tab) = self.shells.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        let late = tab.closings.extract_if(.., |closing| closing.look == look);
+        let late = late.collect();
+        self.ask_to_close(id, late);
+    }
+
+    fn ask_to_close(&mut self, id: &str, closings: Vec<Closing>) {
+        for Closing { at, .. } in closings {
+            self.ask_user(at, About::CloseShell { shell: id.into() });
+        }
     }
 
     /// Its tab goes once all that was started there has ended.
@@ -310,13 +384,31 @@ impl State {
         }
     }
 
-    /// `None` if nothing runs in it any more.
+    /// `None` if nothing runs in it any more. The names are those of the last look.
     pub(super) fn question_of_shell(&self, id: &str) -> Option<Question> {
-        let programs = self.shells.tab(id)?.shell.programs();
-        let names: Vec<_> = programs.iter().map(|name| visible(name)).collect();
-        (!names.is_empty()).then(|| Question::Confirm {
-            title: tr!("terminal-close-title", names = names.join(", ")),
-            message: tr!("terminal-close-message", count = names.len()),
+        let shell = &self.shells.tab(id)?.shell;
+        // First, as what ran is replaced with the look.
+        let is_unsure = shell.awaits_look();
+        let programs = shell.ran();
+        let names: Vec<_> = (programs.iter())
+            .map(|program| visible(&program.name))
+            .collect();
+        let (title, message) = if !names.is_empty() {
+            (
+                tr!("terminal-close-title", names = names.join(", ")),
+                tr!("terminal-close-message", count = names.len()),
+            )
+        } else if is_unsure {
+            (
+                tr!("terminal-close-unsure-title"),
+                tr!("terminal-close-unsure-message"),
+            )
+        } else {
+            return None;
+        };
+        Some(Question::Confirm {
+            title,
+            message,
             button: tr!("terminal-close-button"),
         })
     }
@@ -327,6 +419,7 @@ impl State {
     }
 
     fn shell_changed(&mut self, id: &str) {
+        self.go_on_closing(id);
         let Some(tab) = self.shells.tabs.iter_mut().find(|tab| tab.id == id) else {
             return;
         };
@@ -549,6 +642,25 @@ mod tests {
     }
 
     fn close(tab: &str) {
+        press_close(tab);
+        await_look(tab);
+    }
+
+    /// Has what was asked for come back, and the controller hear of it.
+    fn await_look(tab: &str) {
+        let shell = on(|state| state.shells.tab(tab).map(|open| open.shell.clone()));
+        if let Some(shell) = shell {
+            let start = Instant::now();
+            while shell.awaits_look() {
+                assert!(start.elapsed() < PATIENCE);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            changed(tab);
+        }
+    }
+
+    /// Without waiting for a look at what runs there.
+    fn press_close(tab: &str) {
         let (session, tab) = ("a".into(), tab.into());
         perform(AT, Action::CloseTab { session, tab });
     }
@@ -755,14 +867,107 @@ mod tests {
         assert_eq!((asked(), tabs().len()), (None, 0), "it did not begin");
     }
 
-    /// Has `seconds` pass for the app that is to quit. Returns whether it is told to.
+    #[test]
+    fn who_closes_a_shell_is_asked_if_what_runs_there_is_not_known_in_time() {
+        let _app = App::new();
+        for (ran, found, words) in [
+            (&[] as &[&str], &["vim"] as &[&str], "vim"),
+            (&["less"], &[], "less"),
+        ] {
+            let id = open();
+            let shell = shell(&id);
+            shell.pretend_to_run();
+            shell.pretend_to_look(ran);
+            press_close(&id);
+            press_close(&id);
+            assert_eq!(asked(), None, "the look may return yet");
+            let look = on(|state| state.shells.tab(&id).unwrap().closings[0].look);
+            on(|state| state.close_without_look(&id, look));
+            let (question, text) = asked().expect("something may run");
+            assert!(
+                !text.contains("vim") && !text.contains("terminal-close"),
+                "{text}"
+            );
+            assert_eq!(text.contains("less"), !ran.is_empty(), "{text}");
+            answered(AT, &question, Answer::Cancelled);
+            assert_eq!(asked(), None, "once for both");
+            // The look returned after all.
+            shell.pretend_to_look(found);
+            changed(&id);
+            assert_eq!(asked(), None);
+
+            press_close(&id);
+            shell.pretend_to_look(&[words]);
+            changed(&id);
+            let (question, text) = asked().unwrap();
+            assert!(text.contains(words), "{text}");
+            answered(AT, &question, Answer::Cancelled);
+            on(|state| state.close_without_look(&id, look + 1));
+            assert_eq!(asked(), None, "it was decided before");
+
+            press_close(&id);
+            shell.pretend_to_look(&[]);
+            assert!(!shell.state().closes());
+            changed(&id);
+            assert!(shell.state().closes(), "nothing runs");
+            shell.state().phase = Phase::Waits;
+        }
+    }
+
+    #[test]
+    fn the_app_does_not_quit_before_a_look_that_began_after_all_was_quiet() {
+        let _app = App::new();
+        let id = open();
+        let shell = shell(&id);
+        shell.pretend_to_run();
+        let start = Instant::now();
+        let second = |second: u64| {
+            crate::controller::shown(AT, u64::MAX);
+            on(|state| {
+                state.look_at_departure(start + Duration::from_secs(second));
+                take(state, AT).contains(&ToScreen::Done)
+            })
+        };
+        let wish = Wish {
+            purpose: Departure::Update,
+            agreed: Vec::new(),
+        };
+        on(|state| state.depart(wish));
+        assert!((0..10).all(|at| !second(at)));
+        assert!(
+            !shell.awaits_look(),
+            "not before it was quiet for long enough"
+        );
+        assert!((10..60).all(|at| !second(at)), "the look does not return");
+        shell.pretend_to_look(&["vim"]);
+        assert!((60..90).all(|at| !second(at)), "it found something");
+        shell.pretend_to_look(&[]);
+        assert!((90..101).all(|at| !second(at)), "it is quiet anew");
+        assert!(shell.awaits_look());
+        shell.pretend_to_look(&[]);
+        assert!(second(101));
+        shell.state().phase = Phase::Waits;
+    }
+
+    /// Has `seconds` pass for the app that is to quit, and then the looks that it asked for. Returns
+    /// whether it is told to.
     fn passes(seconds: u32) -> bool {
         crate::controller::shown(AT, u64::MAX);
-        on(|state| {
-            let start = Instant::now();
+        let start = Instant::now();
+        let at = |second: u32| start + Duration::from_secs(second.into());
+        let shells: Vec<Shell> = on(|state| {
             for second in 0..seconds {
-                state.look_at_departure(start + Duration::from_secs(second.into()));
+                state.look_at_departure(at(second));
             }
+            let tabs = state.shells.tabs.iter();
+            tabs.map(|tab| tab.shell.clone()).collect()
+        });
+        while shells.iter().any(Shell::awaits_look) {
+            assert!(start.elapsed() < PATIENCE);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        on(|state| {
+            state.look_at_departure(at(seconds));
             take(state, AT).contains(&ToScreen::Done)
         })
     }
@@ -905,6 +1110,7 @@ mod tests {
         let close = || {
             let (session, tab) = ("a".into(), id.clone());
             perform(far, Action::CloseTab { session, tab });
+            await_look(&id);
         };
         close();
         assert_eq!(asked(), None, "who closes it is asked");

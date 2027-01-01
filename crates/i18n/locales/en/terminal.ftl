@@ -18,6 +18,8 @@ terminal-close-message =
         [one] This program will be ended.
        *[other] These programs will be ended.
     }
+terminal-close-unsure-title = Close the terminal?
+terminal-close-unsure-message = It could not be checked what runs there. Whatever does will be ended.
 terminal-close-button = Close
 terminal-quote = Add to Chat
 terminal-find-field = Search terminal

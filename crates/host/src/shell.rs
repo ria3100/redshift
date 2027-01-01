@@ -147,8 +147,11 @@ pub(crate) struct State {
     pub(crate) problem: Option<String>,
     /// How it ended, if that was soon and not well.
     pub(crate) failure: Option<Exit>,
-    /// As [`Shell::programs`], when it was looked at last.
+    /// What ran when it was looked at last, the one in front first.
     pub(crate) ran: Vec<Program>,
+    /// How often [`Shell::ask_look`] was called, and how often before the last look began.
+    asked: u64,
+    looked: u64,
     /// Of the shell, while there are processes of it.
     pid: Option<i32>,
     closes: bool,
@@ -210,6 +213,8 @@ impl Shell {
                 problem: None,
                 failure: None,
                 ran: Vec::new(),
+                asked: 0,
+                looked: 0,
                 pid: None,
                 closes: false,
             }),
@@ -247,7 +252,7 @@ impl Shell {
         state.phase == Phase::Over
     }
 
-    /// As [`Self::programs`], but as it was at the last look.
+    /// What ran at the last look, the one in front first. Empty while it waits for a command.
     pub(crate) fn ran(&self) -> Vec<Program> {
         let state = self.state();
         if state.phase == Phase::Runs {
@@ -257,30 +262,27 @@ impl Shell {
         }
     }
 
-    /// The names of the programs that run in it, the one in front first. Empty while it waits for a
-    /// command.
-    pub(crate) fn programs(&self) -> Vec<String> {
-        self.look().into_iter().map(|(_, name)| name).collect()
+    /// Has a look begin as soon as it can. Returns its number for [`Self::has_looked`].
+    pub(crate) fn ask_look(&self) -> u64 {
+        let look = {
+            let mut state = self.state();
+            state.asked += 1;
+            state.asked
+        };
+        self.0.line.wake();
+        look
     }
 
-    /// Whether nothing runs now but those of [`Self::ran`] with these IDs.
-    pub(crate) fn runs_only(&self, ids: &[String]) -> bool {
-        let runs = self.look();
-        let ran = self.ran();
-        let is_one = |group| {
-            let mut known = ran.iter().filter(|program| ids.contains(&program.id));
-            known.any(|program| program.group == group)
-        };
-        runs.into_iter().all(|(group, _)| is_one(group))
+    /// Whether [`Self::ran`] is from that look or a later one, or nothing can run.
+    pub(crate) fn has_looked(&self, look: u64) -> bool {
+        let state = self.state();
+        state.phase != Phase::Runs || state.looked >= look
     }
 
-    /// The groups that run, and their names.
-    fn look(&self) -> Vec<(i32, String)> {
-        let pid = {
-            let state = self.state();
-            state.pid.filter(|_| state.phase == Phase::Runs)
-        };
-        pid.map_or_else(Vec::new, programs)
+    /// Whether what runs is being looked at for someone.
+    pub(crate) fn awaits_look(&self) -> bool {
+        let state = self.state();
+        state.phase == Phase::Runs && state.looked < state.asked
     }
 
     fn set_phase(&self, phase: Phase) {
@@ -332,15 +334,17 @@ impl Shell {
         carrier.stay();
     }
 
-    /// `runs` are the groups that were seen, and their names.
-    fn has_seen(&self, runs: Vec<(i32, String)>, report: &Report) {
+    /// `runs` are the groups that were seen, and their names, by the look with this number.
+    fn has_seen(&self, runs: Vec<(i32, String)>, look: u64, report: &Report) {
         let mut state = self.state();
+        let is_awaited = state.looked < look;
+        state.looked = look;
         let runs = if state.phase == Phase::Runs {
             recognized(&state.ran, runs)
         } else {
             Vec::new()
         };
-        if runs != state.ran {
+        if is_awaited || runs != state.ran {
             state.ran = runs;
             drop(state);
             self.report(report);
@@ -368,6 +372,8 @@ impl Shell {
             move || line.wake(),
         );
         let mut stop: Option<(Instant, Ending)> = None;
+        // Of the last look that began.
+        let mut look = 0;
         let mut has_exit = false;
         loop {
             let pause = if stop.is_some() { LAST_LOOK } else { LOOK };
@@ -420,10 +426,17 @@ impl Shell {
                 if left == Some(Left::Nothing) {
                     break;
                 }
-                self.has_seen(seen.more, report);
+                self.has_seen(seen.more, look, report);
             }
-            let pause = if stop.is_some() { LAST_LOOK } else { LOOK };
-            lookout.go_on(pause, stop.is_some());
+            let asked = self.state().asked;
+            let pause = match stop {
+                Some(_) => LAST_LOOK,
+                None if asked > look => Duration::ZERO,
+                None => LOOK,
+            };
+            if lookout.go_on(pause, stop.is_some()) {
+                look = asked;
+            }
         }
         if let Some(device) = device {
             carry(carrier, &*device);
@@ -603,7 +616,7 @@ fn programs(shell: i32) -> Vec<(i32, String)> {
     names(shell, front, &found, Found::is_shell)
 }
 
-/// The programs that run in `shell` as [`Shell::programs`] has them, with their groups. `front` is the group that has the
+/// The programs that run in `shell` as [`Shell::ran`] has them, with their groups. `front` is the group that has the
 /// keyboard, and `found` are the shell, what it started, and all in the groups of those.
 fn names(
     shell: i32,
@@ -641,6 +654,7 @@ fn names(
 pub(crate) mod tests {
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
+    use std::sync::atomic::AtomicUsize;
 
     use redshift_os::group::{exists, lead_session};
     use redshift_os::pty::start_on;
@@ -654,6 +668,38 @@ pub(crate) mod tests {
     use redshift_protocol::message::{Input, Typed};
 
     const PATIENCE: Duration = Duration::from_secs(15);
+
+    impl State {
+        pub(crate) fn closes(&self) -> bool {
+            self.closes
+        }
+    }
+
+    impl Shell {
+        /// The names of what runs now, whatever was seen last.
+        pub(crate) fn programs(&self) -> Vec<String> {
+            let pid = {
+                let state = self.state();
+                state.pid.filter(|_| state.phase == Phase::Runs)
+            };
+            let runs = pid.map_or_else(Vec::new, programs);
+            runs.into_iter().map(|(_, name)| name).collect()
+        }
+
+        /// Has one that never began be as if it ran, and no look return.
+        pub(crate) fn pretend_to_run(&self) {
+            self.state().phase = Phase::Runs;
+        }
+
+        /// As if the look that was asked for last had found these.
+        pub(crate) fn pretend_to_look(&self, names: &[&str]) {
+            let mut state = self.state();
+            let runs = (1..).zip(names.iter().map(|name| (*name).to_owned()));
+            state.ran = recognized(&state.ran, runs.collect());
+            state.looked = state.asked;
+        }
+    }
+
     /// Has the tests that open terminals begin, which is not enough by `--ignored` alone.
     const OPENS_TERMINALS: &str = "REDSHIFT_OPEN_TERMINALS";
 
@@ -944,6 +990,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn who_asks_what_runs_is_answered_by_a_look_that_began_afterwards() {
+        let (returns, waits) = std::sync::mpsc::channel::<()>();
+        let made = Arc::new(AtomicUsize::new(0));
+        let count = made.clone();
+        // What was seen is told once the test says so.
+        let look = move |pack: &mut Pack, shell, ends| {
+            let seen = look(pack, shell, ends);
+            count.fetch_add(1, Ordering::SeqCst);
+            let _ = waits.recv();
+            seen
+        };
+        let tried = in_turn(&["/bin/sh"], without_terminal, Box::new(look), None);
+        tried.fit(80);
+        until("a look", || made.load(Ordering::SeqCst) == 1);
+        tried.line("set -m; /bin/sleep 60 & echo $! > job");
+        tried.pid("job");
+        let asked = tried.shell.ask_look();
+        returns.send(()).unwrap();
+        // That does not begin before the one before was heard of.
+        until("the next look", || made.load(Ordering::SeqCst) == 2);
+        assert!(!tried.shell.has_looked(asked) && tried.shell.awaits_look());
+        assert_eq!(tried.shell.ran(), []);
+        returns.send(()).unwrap();
+        until("its end", || tried.shell.has_looked(asked));
+        assert!(!tried.shell.ran().is_empty() && !tried.shell.awaits_look());
+        drop(returns);
+    }
+
+    #[test]
     fn a_shell_is_on_record_with_what_it_runs_until_it_is_over() {
         let tried = plain();
         tried.line("echo $$ > shell; /bin/sleep 60 & echo $! > job");
@@ -1191,8 +1266,9 @@ pub(crate) mod tests {
         std::fs::remove_file(&server).unwrap();
         assert_eq!(program(before[0].group), None, "its file is not known");
         assert_eq!(tried.shell.programs(), ["server"]);
-        assert!(!tried.shell.runs_only(&[]));
-        assert!(tried.shell.runs_only(&[before[0].id.clone()]));
+        let look = tried.shell.ask_look();
+        until("a look without its file", || tried.shell.has_looked(look));
+        assert_eq!(tried.shell.ran(), before, "it and nothing else");
         std::thread::sleep(LOOK * 2);
         assert_eq!(tried.shell.ran()[0].id, before[0].id);
     }

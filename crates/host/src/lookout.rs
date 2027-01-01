@@ -107,13 +107,13 @@ impl<T: Send + 'static> Lookout<T> {
     }
 
     /// Has it look again: `pause` after the last look began, or at once if there is something to tell
-    /// or the leader has ended since. Not while a look has not returned.
-    pub(crate) fn go_on(&mut self, pause: Duration, ends: bool) {
+    /// or the leader has ended since. Not while a look has not returned. Returns whether one begins.
+    pub(crate) fn go_on(&mut self, pause: Duration, ends: bool) -> bool {
         let is_due = self.began.is_none_or(|began| began.elapsed() >= pause)
             || !self.tells.is_empty()
             || self.has_exit && !self.after_exit;
         if self.is_out || !is_due {
-            return;
+            return false;
         }
         self.is_out = true;
         self.began = Some(Instant::now());
@@ -121,6 +121,7 @@ impl<T: Send + 'static> Lookout<T> {
         let tells = std::mem::take(&mut self.tells);
         // Without its thread it is as if the look did not return.
         let _ = self.orders.send(Order { tells, ends });
+        true
     }
 
     /// What came of the last look, once.

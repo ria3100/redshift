@@ -1140,18 +1140,18 @@
         "named": "[[u8; 3]; 16]"
       }
     },
-    "FolderHolder": {
-      "fields": {
-        "session": "text",
-        "title": "text",
-        "why": "HolderState"
-      }
-    },
     "FoldReason": {
       "oneOf": {
         "hidden": {},
         "outdated": {},
         "resolved": {}
+      }
+    },
+    "FolderHolder": {
+      "fields": {
+        "session": "text",
+        "title": "text",
+        "why": "HolderState"
       }
     },
     "Found": {

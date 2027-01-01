@@ -18,6 +18,8 @@ terminal-close-message =
         [1] 閉じると、このプログラムは終了します。
        *[other] 閉じると、これらのプログラムは終了します。
     }
+terminal-close-unsure-title = ターミナルを閉じますか？
+terminal-close-unsure-message = 動いているプログラムを確認できませんでした。閉じると、動いているものは終了します。
 terminal-close-button = 閉じる
 terminal-quote = 会話に追加
 terminal-find-field = ターミナル内を検索

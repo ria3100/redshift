@@ -27,12 +27,19 @@ pub(super) struct Departing {
     /// Tells it from another wish.
     serial: u64,
     wish: Wish,
-    /// Nothing goes on since then, and the user did nothing.
-    quiet_since: Option<Instant>,
+    quiet: Option<Quiet>,
     /// The app was told to quit.
     is_told: bool,
     /// The user is in a dialog that only the app knows of.
     is_in_use: bool,
+}
+
+/// Nothing goes on, and the user did nothing.
+struct Quiet {
+    since: Instant,
+    /// At the shells, asked for once that was long enough: something may have begun there since the
+    /// last ones.
+    looks: Option<Vec<(String, u64)>>,
 }
 
 /// What would be cut off if the host ended now.
@@ -70,7 +77,7 @@ pub fn in_use(at: ScreenId) {
 pub fn user_acted() {
     with(|state| {
         if let Some(departing) = &mut state.departing {
-            departing.quiet_since = None;
+            departing.quiet = None;
         }
     });
 }
@@ -161,7 +168,7 @@ impl State {
         self.departing = Some(Departing {
             serial,
             wish,
-            quiet_since: None,
+            quiet: None,
             is_told: false,
             is_in_use: false,
         });
@@ -180,23 +187,32 @@ impl State {
         let Some(departing) = &self.departing else {
             return;
         };
+        // First, as what runs in a shell is replaced with the look.
+        let looks = departing.quiet.as_ref().and_then(|it| it.looks.as_ref());
+        let has_looked = looks.is_some_and(|looks| self.shells.have_looked(looks));
         let work = self.work();
-        // What began since the last look at a shell counts too.
         let is_done = !work.goes_on()
             && !work.is_unsaved
             && !self.has_dialog()
-            && !departing.waits_for_programs(&work)
-            && self.shells.run_only(&departing.wish.agreed);
+            && !departing.waits_for_programs(&work);
         let Some(departing) = &mut self.departing else {
             return;
         };
         if !is_done {
-            departing.quiet_since = None;
+            departing.quiet = None;
             departing.is_told = false;
             return;
         }
-        let since = *departing.quiet_since.get_or_insert(now);
-        if !departing.is_told && now.saturating_duration_since(since) >= QUIET {
+        let quiet = departing.quiet.get_or_insert(Quiet {
+            since: now,
+            looks: None,
+        });
+        if departing.is_told || now.saturating_duration_since(quiet.since) < QUIET {
+            return;
+        }
+        let shells = &self.shells;
+        let looks = quiet.looks.get_or_insert_with(|| shells.ask_looks());
+        if has_looked || looks.is_empty() {
             departing.is_told = true;
             self.send_to(ScreenId::WINDOW, ToScreen::Done);
         }
@@ -481,7 +497,7 @@ mod tests {
         assert_eq!(app.stage(), DepartureStage::Ending);
         assert!(!app.passes(10), "ten seconds are not over");
         // As `user_acted` does.
-        app.state.departing.as_mut().unwrap().quiet_since = None;
+        app.state.departing.as_mut().unwrap().quiet = None;
         assert!(!app.passes(10), "the user did something");
         assert!(app.passes(1));
         assert!(!app.passes(60), "once");
