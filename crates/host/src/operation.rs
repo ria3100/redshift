@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Runs a command of a project in the user's login shell, each on a thread of its own that reads
-//! what it writes and ends all that it started.
+//! what it writes and ends all that it started. Another one looks for that.
 
 use std::io::{PipeReader, Read as _, pipe};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
@@ -21,6 +21,7 @@ use redshift_os::shell::login_shell;
 use redshift_os::wait::has_input;
 
 use crate::leftovers::{self, KeptGroup};
+use crate::lookout::Lookout;
 use crate::shell::Shell;
 
 const POLL: Duration = Duration::from_millis(50);
@@ -137,7 +138,7 @@ impl Run {
         let theirs = run.clone();
         crate::work::spawn(move || {
             let report: Arc<dyn Fn() + Send + Sync> = Arc::new(report);
-            theirs.supervise(&order, &report);
+            theirs.supervise(&order, Box::new(look), &report);
         });
         run
     }
@@ -167,13 +168,13 @@ impl Run {
         !state.course.is_active()
     }
 
-    fn supervise(&self, order: &Order, report: &Arc<dyn Fn() + Send + Sync>) {
+    fn supervise(&self, order: &Order, look: Look, report: &Arc<dyn Fn() + Send + Sync>) {
         // One of an earlier launch may have the port.
         leftovers::wait();
         let began = Instant::now();
         if !self.state().stops {
             match start(order) {
-                Ok((child, reader)) => self.follow(order, child, reader, report),
+                Ok((child, reader)) => self.follow(order, child, reader, look, report),
                 Err(error) => self.state().problem = Some(error.to_string()),
             }
         }
@@ -202,6 +203,7 @@ impl Run {
         order: &Order,
         mut child: Child,
         reader: PipeReader,
+        look: Look,
         report: &Arc<dyn Fn() + Send + Sync>,
     ) {
         let Ok(group) = i32::try_from(child.id()) else {
@@ -209,8 +211,7 @@ impl Run {
         };
         let mut reader = Some(reader);
         let mut kept = KeptGroup::new(&order.session, &order.name, group);
-        let mut pack = Pack::of(group);
-        let mut looked: Option<Instant> = None;
+        let mut lookout = Lookout::new(group, look, || {});
         let mut stop: Option<(Instant, Stop)> = None;
         let mut has_exit = false;
         let mut reported: Option<Instant> = None;
@@ -220,43 +221,49 @@ impl Run {
             // The process is not waited for until its group is empty: nobody else gets its ID.
             if !has_exit && let Some(exit) = exit_of(group) {
                 has_exit = true;
+                lookout.leader_ended();
                 self.state().course.shell_ended(match exit {
                     group::Exit::Code(code) => Exit::Code(code),
                     group::Exit::Signal(signal) => Exit::Signal(signal),
                 });
                 changed = true;
-                (reported, looked) = (None, None);
+                reported = None;
             }
             let stops = std::mem::take(&mut self.state().stops);
             if stops && stop.is_none() {
                 stop = Some((Instant::now(), Stop::default()));
             }
+            let seen = lookout.seen();
+            let runs = seen.as_ref().is_none_or(|seen| !seen.is_over());
             if let Some((began, order)) = &mut stop {
-                let runs = pack.gather();
-                match order.next(began.elapsed(), runs || !has_exit) {
-                    Step::Terminate => pack.tell(Signal::End),
-                    Step::Kill => pack.tell(Signal::Kill),
-                    Step::Wait => {}
-                    Step::Ended => break,
-                    Step::GiveUp => {
-                        stop = None;
-                        self.state().course.gave_up();
-                        self.0.ended.notify_all();
-                        changed = true;
+                if seen.is_some() || lookout.is_late() {
+                    match order.next(began.elapsed(), runs) {
+                        Step::Terminate => lookout.tell(Signal::End),
+                        Step::Kill => lookout.tell(Signal::Kill),
+                        Step::Wait => {}
+                        Step::Ended => break,
+                        Step::GiveUp => {
+                            stop = None;
+                            self.state().course.gave_up();
+                            self.0.ended.notify_all();
+                            changed = true;
+                        }
                     }
                 }
-            } else if looked
-                .is_none_or(|at| at.elapsed() >= if has_exit { LAST_LOOK } else { LOOK })
-            {
-                looked = Some(Instant::now());
-                let runs = pack.look();
+            } else if let Some(seen) = seen {
                 if let Some(kept) = &mut kept {
-                    kept.update(&pack.members);
+                    kept.update(&seen.members);
                 }
-                if has_exit && !runs {
+                if !runs {
                     break;
                 }
             }
+            let pause = match (&stop, has_exit) {
+                (Some(_), _) => POLL,
+                (None, true) => LAST_LOOK,
+                (None, false) => LOOK,
+            };
+            lookout.go_on(pause, stop.is_some());
             if changed && reported.is_none_or(|at| at.elapsed() >= REPORT) {
                 changed = false;
                 reported = Some(Instant::now());
@@ -292,6 +299,18 @@ impl Run {
     }
 }
 
+/// Finds what the command started, with the pack of its group. A process that left while that is not
+/// being ended is on its own.
+type Look = Box<dyn Fn(&mut Pack, bool) + Send>;
+
+fn look(pack: &mut Pack, ends: bool) {
+    if ends {
+        pack.gather();
+    } else {
+        pack.look();
+    }
+}
+
 fn start(order: &Order) -> std::io::Result<(Child, PipeReader)> {
     // One pipe for both, so that the lines keep their order.
     let (reader, writer) = pipe()?;
@@ -306,9 +325,14 @@ mod tests {
     use redshift_core::operation::Outcome;
 
     use super::*;
+    use crate::lookout::tests::Gate;
 
     /// Runs `command` as [`Run::start`] does, without a main thread to report to.
     fn run(command: &str) -> Run {
+        run_with(command, Box::new(look))
+    }
+
+    fn run_with(command: &str, look: Look) -> Run {
         let run = Run::new(Kind::Ends);
         run.0.reports.store(true, Ordering::Release);
         let theirs = run.clone();
@@ -323,7 +347,7 @@ mod tests {
         };
         std::thread::spawn(move || {
             let report: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-            theirs.supervise(&order, &report);
+            theirs.supervise(&order, look, &report);
         });
         run
     }
@@ -409,6 +433,29 @@ mod tests {
         run.stop();
         assert_eq!(outcome(&run), Some(Outcome::Stopped));
         assert!(!is_alive(shell[0]));
+    }
+
+    #[test]
+    fn a_look_that_does_not_return_holds_up_neither_what_is_written_nor_quitting() {
+        let gate = Gate::default();
+        gate.set(true);
+        let theirs = gate.clone();
+        let look = move |pack: &mut Pack, ends| {
+            theirs.pass();
+            look(pack, ends);
+        };
+        let script = "for number in 1 2 3 4 5; do echo $number; /bin/sleep 0.1; done; \
+            /bin/sleep 60 & echo $!; wait";
+        let run = run_with(script, Box::new(look));
+        let child = pids(&run, 6)[5];
+        assert_eq!(gate.count(), 1, "one that does not return");
+        run.stop();
+        assert!(!run.wait(), "nobody saw it end");
+        assert_eq!(run.state().course.phase(), Phase::Stuck);
+        assert_eq!(gate.count(), 1);
+        gate.set(false);
+        until(&run, |state| state.course.phase() == Phase::Over);
+        assert!(!is_alive(child));
     }
 
     #[test]
