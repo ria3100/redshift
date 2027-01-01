@@ -15,14 +15,14 @@ use objc2_app_kit::{
     NSControlStateValueOn, NSMenuDidAddItemNotification, NSMenuDidChangeItemNotification,
     NSMenuItem, NSSplitView, NSSplitViewController, NSSplitViewItem, NSView, NSViewController,
     NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
-    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, NSWorkspaceDidWakeNotification,
 };
 use objc2_foundation::{
     NSBundle, NSInteger, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint,
     NSRect, NSSize, NSString, NSUserDefaults, ns_string,
 };
 use redshift_i18n::tr;
-use redshift_os::after;
+use redshift_os::{after, network};
 use redshift_protocol::contract::{Action, ReportSnapshot, SidePanel};
 use redshift_protocol::message::{FromScreen, Part, Shown, Sight, ToScreen};
 use redshift_protocol::place;
@@ -30,6 +30,7 @@ use redshift_screen::app::Event;
 use redshift_screen::connection;
 use redshift_screen::leaving::{self, How, Reply};
 use redshift_screen::log;
+use redshift_screen::machine::{self, Wake};
 use redshift_screen::menus::{Command, OnQuestion};
 
 use crate::cocoa::{fill, keep_tab_order, keep_when_closed};
@@ -120,12 +121,14 @@ define_class!(
             keep_tab_order(self.mtm());
             DELEGATE.set(Some(self.retain()));
             run::connect();
+            watch_surroundings(self);
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _notification: &NSNotification) {
             tell_sight();
             run::send(FromScreen::Activated);
+            wake_machines(Wake::Returned);
             // The user may come from the settings of macOS.
             if SETTINGS.with(|settings| settings.get().is_some_and(|window| window.isVisible())) {
                 settings_shown();
@@ -205,6 +208,11 @@ define_class!(
     }
 
     impl AppDelegate {
+        #[unsafe(method(macDidWake:))]
+        fn mac_did_wake(&self, _notification: &NSNotification) {
+            wake_machines(Wake::Changed);
+        }
+
         /// Reduce Transparency, Increase Contrast and the like.
         #[unsafe(method(displayOptionsDidChange:))]
         fn display_options_did_change(&self, _notification: &NSNotification) {
@@ -728,6 +736,26 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         | ToScreen::Report { .. }
         | ToScreen::Ended => {}
     }
+}
+
+/// Connections to other machines may have ended without a word, or become possible.
+fn watch_surroundings(delegate: &AppDelegate) {
+    // SAFETY: The delegate lives as long as the app; macDidWake: takes the notification.
+    unsafe {
+        NSWorkspace::sharedWorkspace()
+            .notificationCenter()
+            .addObserver_selector_name_object(
+                delegate,
+                sel!(macDidWake:),
+                Some(NSWorkspaceDidWakeNotification),
+                None,
+            );
+    }
+    network::watch(|| wake_machines(Wake::Changed));
+}
+
+fn wake_machines(wake: Wake) {
+    run::tell(Event::Machine(machine::Event::Wakes(wake)));
 }
 
 /// macOS adds an item to it when the app comes to the front.

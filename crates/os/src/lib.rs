@@ -10,6 +10,7 @@ pub mod files;
 pub mod group;
 pub mod image;
 pub mod login_item;
+pub mod network;
 pub mod peer;
 pub mod power;
 pub mod process;

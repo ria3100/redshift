@@ -189,6 +189,7 @@ The list of other machines is the app's (`machines.json`, `protocol/src/machines
 
 - A failure that may pass is tried again after 1, 2, 4… seconds, up to 5 minutes; a connection that had lasted 30 seconds is made again after a quarter of a second. One that somebody has to do something about (a key, Remote Login that does not let the user in, no Redshift, a host that was stopped) is not tried again by itself. One that cannot be told is tried 5 times, as each may have shown the user a dialog of what keeps their keys.
 - A host is asked every 5 seconds whether it is there, and given up after 15 without an answer.
+- When the Mac wakes or comes into another network (`network.rs` of `crates/os`), what waits is tried at once and the pauses begin anew, and a host is asked at once. When the user comes back to the app, only what was not tried for 30 seconds is.
 - A key that `ssh` does not know is shown, and kept once the user agrees to that one. A machine gets into the list if it was connected to, or if it is known to be the right one and can be used once something is mended there. Its key is forgotten with it, unless another entry has the same.
 - `ssh` needs the `PATH` and `SSH_AUTH_SOCK` of the user's login shell, which is asked once, and only if there is a machine.
 - Nothing of this waits on the main thread (`screen/src/wire/machines.rs`): each attempt has a thread, which ends at once when it is given up, and each farewell has one. When the app quits, it gives all of them together half a second, then ends each `ssh` that is left.
