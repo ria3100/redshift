@@ -309,7 +309,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   the word leaves out, the time it was for if it began late, and how many times passed because of it. Schedules in a bot's menu
   lists only those of that bot, with a button that shows all. A click on a row opens the editor, a sheet, and so do the plus
   and New Schedule… in the File menu. It stays when the sidebar goes back to the sessions. The history opens them, and has Run Now, the editor and the deletion of sessions.
-- **The schedule editor** (`ScheduleEditor.swift`) needs no bot. The files of one that comes with the repository can be looked at
+- **The schedule editor** (`ScheduleEditor.swift`) needs no bot. In a new schedule, choosing one fills in the agent and model that it has, unless the user changed them. The files of one that comes with the repository can be looked at
   and agreed to in a sheet above the editor, which keeps what was typed. It can always save; what is missing or wrong is said below the group that it is about, and goes
   with the next change. Runs repeat on days, chosen with a round button each, at an interval of hours and minutes, whose
   menus offer only what is allowed, or not at all. One without a time to come is off, says so in its row and in the

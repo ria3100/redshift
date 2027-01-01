@@ -1084,11 +1084,25 @@ nonisolated public struct ScheduleBot: Codable, Hashable, Sendable {
     public var isOfProject: Bool
     public var isAgreed: Bool
     public var bot: BotItem
+    public var with: ScheduleMeans?
 
-    public init(isOfProject: Bool, isAgreed: Bool, bot: BotItem) {
+    public init(isOfProject: Bool, isAgreed: Bool, bot: BotItem, with: ScheduleMeans?) {
         self.isOfProject = isOfProject
         self.isAgreed = isAgreed
         self.bot = bot
+        self.with = with
+    }
+}
+
+nonisolated public struct ScheduleMeans: Codable, Hashable, Sendable {
+    public var agent: String
+    public var model: String?
+    public var effort: String?
+
+    public init(agent: String, model: String?, effort: String?) {
+        self.agent = agent
+        self.model = model
+        self.effort = effort
     }
 }
 

@@ -683,7 +683,7 @@ impl State {
     }
 
     /// What the user chose for a bot to work with: of the project, or else one of their own.
-    fn chosen_for(&self, project: Option<&str>, folder: &str) -> Option<&BotAgent> {
+    pub(super) fn chosen_for(&self, project: Option<&str>, folder: &str) -> Option<&BotAgent> {
         let bot = match project {
             Some(_) => BotRef::Project(folder.to_owned()),
             None => BotRef::Own(folder.to_owned()),

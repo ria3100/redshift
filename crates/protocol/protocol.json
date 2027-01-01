@@ -2114,7 +2114,8 @@
       "fields": {
         "bot": "BotItem",
         "isAgreed": "bool",
-        "isOfProject": "bool"
+        "isOfProject": "bool",
+        "with": "ScheduleMeans?"
       }
     },
     "ScheduleDraft": {
@@ -2180,6 +2181,13 @@
         "isLost": "bool",
         "items": "[ScheduleItem]",
         "onlyBot": "text?"
+      }
+    },
+    "ScheduleMeans": {
+      "fields": {
+        "agent": "text",
+        "effort": "text?",
+        "model": "text?"
       }
     },
     "SchedulePart": {

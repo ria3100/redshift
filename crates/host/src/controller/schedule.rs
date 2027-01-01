@@ -48,8 +48,9 @@ use redshift_protocol::contract::Action;
 use redshift_protocol::contract::{
     BotChoice, BotItem, BotSheetPurpose, FolderHolder, HolderState, ModelItem, RefusedMode,
     RunResult, ScheduleAgent, ScheduleBot, ScheduleDraft, ScheduleEfforts, ScheduleHistory,
-    ScheduleItem, ScheduleList, SchedulePart, SchedulePlace, ScheduleProject, ScheduleRefused,
-    ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace, SkipReason, SkippedTimes,
+    ScheduleItem, ScheduleList, ScheduleMeans, SchedulePart, SchedulePlace, ScheduleProject,
+    ScheduleRefused, ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace, SkipReason,
+    SkippedTimes,
 };
 use redshift_protocol::message::ToScreen;
 
@@ -1280,6 +1281,29 @@ impl State {
         }
     }
 
+    /// A bot of the project, or one of the user's own.
+    fn schedule_bot(&self, project: Option<&Project>, bot: BotItem) -> ScheduleBot {
+        let is_agreed = project.is_none_or(|project| {
+            let entry = project.bots.get(&bot.id);
+            entry.is_some_and(|entry| entry.agreed.is_some())
+        });
+        let chosen = self.chosen_for(project.map(|project| project.id.as_str()), &bot.id);
+        let with = chosen.map(|with| {
+            let defaults = self.agents.defaults_of_bot(with);
+            ScheduleMeans {
+                agent: defaults.agent.into(),
+                model: defaults.model,
+                effort: defaults.effort,
+            }
+        });
+        ScheduleBot {
+            is_of_project: project.is_some(),
+            is_agreed,
+            bot,
+            with,
+        }
+    }
+
     fn bot_item(&self, project: &str, bot: &BotRef) -> ScheduleBot {
         let project = self.workspace.project(project);
         let folder = bot.folder();
@@ -1290,7 +1314,7 @@ impl State {
         match bot {
             BotRef::Own(_) => {
                 let look = own_look(&self.workspace, folder);
-                schedule_bot(
+                self.schedule_bot(
                     None,
                     snapshot::bot(folder, &name(self.bots.own(folder)), &look),
                 )
@@ -1300,7 +1324,7 @@ impl State {
                 let read = project.and_then(|project| self.scheduling.grounds.get(&project.id));
                 let bots = read.map_or_else(|| self.bots.of(project), |ground| &ground.bots);
                 let found = bots.iter().find(|bot| bot.folder == folder);
-                schedule_bot(project, snapshot::bot(folder, &name(found), &look))
+                self.schedule_bot(project, snapshot::bot(folder, &name(found), &look))
             }
         }
     }
@@ -1466,7 +1490,7 @@ impl State {
         let entry = |found: &Found, project: Option<&Project>, look| {
             let bot = found.bot.as_ref().ok()?;
             let item = snapshot::bot(&found.folder, &bot.name, &look);
-            Some(schedule_bot(project, item))
+            Some(self.schedule_bot(project, item))
         };
         let of = |project: &Project| {
             let ground = self.scheduling.grounds.get(&project.id);
@@ -1558,19 +1582,6 @@ impl State {
 /// How the user finds it again: the first line of what it says.
 pub(super) fn schedule_name(schedule: &Schedule) -> String {
     title_of(&visible(&schedule.plan.instruction))
-}
-
-/// A bot of the project, or one of the user's own.
-fn schedule_bot(project: Option<&Project>, bot: BotItem) -> ScheduleBot {
-    let is_agreed = project.is_none_or(|project| {
-        let entry = project.bots.get(&bot.id);
-        entry.is_some_and(|entry| entry.agreed.is_some())
-    });
-    ScheduleBot {
-        is_of_project: project.is_some(),
-        is_agreed,
-        bot,
-    }
 }
 
 fn ground(folder: PathBuf) -> Ground {
@@ -1687,6 +1698,7 @@ mod tests {
 
     use redshift_agent::{Approval, Event};
     use redshift_core::timeline::ToolKind;
+    use redshift_core::workspace::{BotAgent, Look};
 
     use super::super::agents::testing::NoBot;
     use super::super::attention::seen;
@@ -1995,6 +2007,49 @@ mod tests {
                 assert_eq!(now, is_refused.then_some(obstacle), "{name}, {mode:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_bot_says_what_a_new_schedule_begins_with_and_changes_none_that_is_saved() {
+        let app = App::new();
+        on(|state| {
+            let head = crate::bots::Head {
+                name: "Checker".into(),
+                description: String::new(),
+            };
+            state.bots.own.push(Found {
+                folder: "checker".into(),
+                bot: Ok(head),
+            });
+        });
+        let with = || {
+            on(|state| {
+                let projects = state.schedule_projects();
+                let mut bots = projects[0].bots.iter();
+                bots.find(|bot| bot.bot.id == "checker")
+                    .unwrap()
+                    .with
+                    .clone()
+            })
+        };
+        let saved = || app.edit(|entry| entry.plan.clone());
+        assert_eq!(with(), None);
+        let before = saved();
+        on(|state| {
+            let agent = Some(BotAgent {
+                agent: AgentId::Antigravity,
+                model: Some("g".into()),
+            });
+            let workspace = &mut state.workspace;
+            workspace.keep_bot("checker", Look::default(), agent);
+        });
+        let expected = ScheduleMeans {
+            agent: AgentId::Antigravity.into(),
+            model: Some("g".into()),
+            effort: None,
+        };
+        assert_eq!(with(), Some(expected));
+        assert_eq!(saved(), before);
     }
 
     #[test]

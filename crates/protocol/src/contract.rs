@@ -759,6 +759,14 @@ redshift_shape::contract! {
         /// The user agreed to its files before, or need not.
         is_agreed: bool,
         bot: BotItem,
+        /// What a new schedule with it begins with, if the user chose an agent for it.
+        with: Option<ScheduleMeans>,
+    }
+
+    struct ScheduleMeans {
+        agent: String,
+        model: Option<String>,
+        effort: Option<String>,
     }
 
     struct BotChoice {

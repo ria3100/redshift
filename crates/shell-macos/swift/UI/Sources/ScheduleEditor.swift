@@ -44,6 +44,7 @@ private struct Choices: Equatable {
             project = sheet.project ?? sheet.projects.first?.id ?? ""
             bot = sheet.bot
             begin(with: sheet.agents.first { $0.id == sheet.defaultAgent }, sheet.defaultAgent)
+            take(meansToBegin(in: sheet), in: sheet)
             return
         }
         project = item.project
@@ -70,6 +71,28 @@ private struct Choices: Equatable {
         self.agent = id
         guard let agent else { return }
         (model, effort, mode) = (agent.model, agent.effort, agent.mode)
+    }
+
+    private var means: ScheduleMeans { ScheduleMeans(agent: agent, model: model, effort: effort) }
+
+    /// What the chosen bot works with, or else what a new schedule begins with.
+    private func meansToBegin(in sheet: ScheduleSheet) -> ScheduleMeans {
+        let bots = sheet.projects.first { $0.id == project }?.bots ?? []
+        if let with = bots.first(where: { $0.choice == bot })?.with { return with }
+        let agent = sheet.agents.first { $0.id == sheet.defaultAgent }
+        return ScheduleMeans(agent: sheet.defaultAgent, model: agent?.model, effort: agent?.effort)
+    }
+
+    mutating func take(_ means: ScheduleMeans, in sheet: ScheduleSheet) {
+        (agent, model, effort) = (means.agent, means.model, means.effort)
+        let modes = sheet.agents.first { $0.id == agent }?.modes
+        if let modes, !modes.contains(mode) { mode = .ask }
+    }
+
+    /// After another bot was chosen than in `old`. What the user chose themselves stays.
+    mutating func follow(_ old: Choices, in sheet: ScheduleSheet) {
+        guard sheet.item == nil, means == old.meansToBegin(in: sheet) else { return }
+        take(meansToBegin(in: sheet), in: sheet)
     }
 
     var trigger: ScheduleTrigger {
@@ -137,7 +160,10 @@ struct ScheduleEditor: View {
             saving = nil
             self.refused = refused
         }
-        .onChange(of: choices) { refused = nil }
+        .onChange(of: choices) { old, new in
+            refused = nil
+            if (old.bot, old.project) != (new.bot, new.project) { choices.follow(old, in: sheet) }
+        }
         .asksToDiscard(isPresented: $asksToDiscard, discard: leave)
         .sheet(item: $agreement) { shown in
             BotAgreement(sheet: shown, project: sheet.projects.first { $0.id == shown.project }?.name ?? "", send: send)
@@ -271,7 +297,7 @@ struct ScheduleEditor: View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
             FormSection(nil) {
                 SettingsRow(L10n.agentTitle, description: agent.flatMap { problem(of: $0) }) {
-                    Picker(L10n.agentTitle, selection: $choices.agent) {
+                    Picker(L10n.agentTitle, selection: agentID) {
                         if agent == nil { Text(verbatim: item?.agentName ?? choices.agent).tag(choices.agent) }
                         ForEach(sheet.agents, id: \.id) { agent in
                             // As a button, the second text stands below the first.
@@ -286,7 +312,7 @@ struct ScheduleEditor: View {
                     .fixedSize()
                 }
                 SettingsRow(L10n.modelTitle) {
-                    Picker(L10n.modelTitle, selection: $choices.model) {
+                    Picker(L10n.modelTitle, selection: modelID) {
                         Text(L10n.modelDefault).tag(String?.none)
                         if let model = choices.model, !models.contains(where: { $0.id == model }) {
                             Text(verbatim: model).tag(String?.some(model))
@@ -314,13 +340,6 @@ struct ScheduleEditor: View {
                     .fixedSize()
                 }
             }
-            .onChange(of: choices.agent) {
-                (choices.model, choices.effort) = (agent?.model, agent?.effort)
-                if !modes.contains(choices.mode) { choices.mode = .ask }
-            }
-            .onChange(of: choices.model) {
-                if !efforts.contains(where: { $0.id == choices.effort }) { choices.effort = nil }
-            }
             switch choices.mode {
             case _ where isModeRefused:
                 Problem(L10n.schedulesModeWithBot(mode: choices.mode.title, agent: agent?.name ?? choices.agent))
@@ -328,6 +347,24 @@ struct ScheduleEditor: View {
             case .auto, .full: EmptyView()
             }
             refusal(.agent, .mode)
+        }
+    }
+
+    /// Another agent has other models, efforts and modes.
+    private var agentID: Binding<String> {
+        Binding { choices.agent } set: { id in
+            guard id != choices.agent else { return }
+            let agent = sheet.agents.first { $0.id == id }
+            choices.take(ScheduleMeans(agent: id, model: agent?.model, effort: agent?.effort), in: sheet)
+        }
+    }
+
+    private var modelID: Binding<String?> {
+        Binding { choices.model } set: { model in
+            guard model != choices.model else { return }
+            let efforts = agent?.efforts.first { $0.model == model }?.efforts ?? []
+            choices.model = model
+            if !efforts.contains(where: { $0.id == choices.effort }) { choices.effort = nil }
         }
     }
 
