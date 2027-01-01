@@ -16,7 +16,7 @@ pub const KEEP_ARGUMENT: &str = "--keep";
 /// Makes this program a command about the host.
 pub const COMMAND_ARGUMENT: &str = "host";
 
-/// Makes this program the way in for an app on another machine.
+/// Makes this program the way in for an app on another machine. A mark for its first line follows.
 pub const CONNECT_ARGUMENT: &str = "--connect";
 
 /// Has the app of a debug build count as one on another Mac.

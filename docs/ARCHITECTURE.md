@@ -163,9 +163,11 @@ A host of another build or version is not asked. Its agents are counted from the
 
 ### From another machine
 
-An app on another machine runs `ssh`, which starts `redshift --connect` here (`connect.rs`). That carries the bytes between `ssh` and the socket of the host without reading them. It starts no host: one from there would not have the user's login, which agents need. No app does this yet.
+An app on another machine runs `ssh`, which starts `redshift --connect <mark>` here (`connect.rs`). That says one line, then carries the bytes between `ssh` and the socket of the host without reading them. It starts no host: one from there would not have the user's login, which agents need. No app does this yet.
 
 Its screen may do all that the window may, but for what only works on this Mac and for quitting (`is_only_for_this_mac`, `depart`). That includes shells: who gets in through `ssh` has a shell of this Mac already, so refusing one here would protect nothing.
+
+The line is the mark, which the app makes up to tell it from what the login shell says before, and `{"state":…,"version":…}` (`protocol/src/opening.rs`). It comes before the two compare what they understand, so any version reads that of any other. `ready` is said once the host has greeted; else the state is a kind of reason, with nothing of this Mac in it, and the program ends. A reason that is not certain is only `refused`. Without a host it waits up to 10 s for one, or 3 s if the user may have stopped it.
 
 As it passes on what anybody gives it, the host asks more of it than of a window (`admit::admit`, `remote_login.rs`):
 
@@ -174,7 +176,7 @@ As it passes on what anybody gives it, the host asks more of it than of a window
 - It is below the `sshd` of macOS: the first process of root above it is `sshd-session` or `sshd`, the one between is the user's `sshd-session`, all below are the user's, and no parent is younger than its child. What was let go of has no such parents, and an `sshd` that the user starts does not run as root.
 - The connection of that `sshd-session` has one other end, which is no address of this Mac. `SSH_CONNECTION` is not asked, as whoever starts a process sets it.
 
-What cannot be read counts as a no; the host logs the reason, and only closes the connection. A debug build whose host has `REDSHIFT_DEBUG_OWN_MAC` leaves out the last check, for trials with one Mac; `scripts/bundle.sh` stops if a release knows it.
+What cannot be read counts as a no; the host logs the reason, and only closes the connection. `--connect` then looks at the same things itself to tell why; the host alone decides. A debug build whose host has `REDSHIFT_DEBUG_OWN_MAC` leaves out the last check, for trials with one Mac; `scripts/bundle.sh` stops if a release knows it.
 
 This does not protect against an agent that can act as the user elsewhere: one that changes what the login shell reads (`~/.zshenv`), which runs below `sshd` when the user connects the next time, or one that gets back in from another machine. In the modes that ask before commands, the user is asked before either, unless rules of their own for the agent allow more. A virtual machine with an address of its own is another machine, and so is a router that sends a connection back. `README.md` tells the user.
 

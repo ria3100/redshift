@@ -181,9 +181,13 @@ pub(crate) fn admit(stream: &UnixStream, data: &Path) -> Option<(Token, Role)> {
         if !marks::is_shared() {
             return None;
         }
-        if let Err(reason) = remote_login::check(token.pid()) {
-            let who = format_args!("another machine: {reason}");
-            log::refused("the host", Some(reason), who);
+        if let Err(doubt) = remote_login::check(token.pid()) {
+            let why = doubt.words();
+            log::refused(
+                "the host",
+                Some(why),
+                format_args!("another machine: {why}"),
+            );
             return None;
         }
     }
@@ -201,6 +205,12 @@ pub(crate) fn is_from_host(data: &Path) -> bool {
 fn is_marked(pid: i32, data: &Path) -> Option<bool> {
     let (name, value) = mark(data);
     has_argument(pid, &[&format!("{name}={value}")])
+}
+
+/// Whether the host of `data`, which is the process `host`, started this one or something above it.
+pub(crate) fn is_below_host(data: &Path, host: i32) -> bool {
+    let own = i32::try_from(std::process::id());
+    is_from_host(data) || own.is_ok_and(|own| is_from(own, host.cast_unsigned()))
 }
 
 /// Whether `pid` was started by what the process `host` started. If those between have ended, its

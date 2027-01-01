@@ -62,6 +62,13 @@ pub fn is_on(store: &Store) -> bool {
     })
 }
 
+/// For a process in another login than the host's, as over SSH: it does not know whether the login
+/// that the host was stopped in is over.
+pub fn may_be_on(store: &Store) -> bool {
+    let stopped = load(store).zip(login());
+    stopped.is_some_and(|(stopped, now)| stopped.boot == now.boot)
+}
+
 pub fn is_unclaimed(store: &Store) -> bool {
     load(store).is_some_and(|stopped| stopped.session.is_none())
 }
@@ -116,7 +123,7 @@ mod tests {
         begin(store);
         assert!(is_on(store) && !is_unclaimed(store));
         end(store);
-        assert!(!is_on(store));
+        assert!(!is_on(store) && !may_be_on(store));
         let now = login().unwrap();
         let later = Login {
             session: now.session.map(|session| session + 1),
@@ -132,6 +139,7 @@ mod tests {
             drop_unclaimed(store);
             assert_eq!(load(store).as_ref(), Some(&other));
             assert!(!is_on(store), "{other:?}");
+            assert_eq!(may_be_on(store), other.boot != "another");
         }
     }
 

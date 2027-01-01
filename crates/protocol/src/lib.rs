@@ -10,6 +10,7 @@ pub mod envelope;
 pub mod link;
 pub mod marks;
 pub mod message;
+pub mod opening;
 pub mod picture;
 pub mod place;
 pub mod reach;

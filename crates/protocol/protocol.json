@@ -1131,6 +1131,13 @@
         "named": "[[u8; 3]; 16]"
       }
     },
+    "FolderHolder": {
+      "fields": {
+        "session": "text",
+        "title": "text",
+        "why": "HolderState"
+      }
+    },
     "Found": {
       "fields": {
         "at": "FoundAt?",
@@ -1144,13 +1151,6 @@
         "below": "u64",
         "column": "u16",
         "number": "u32"
-      }
-    },
-    "FolderHolder": {
-      "fields": {
-        "session": "text",
-        "title": "text",
-        "why": "HolderState"
       }
     },
     "FromScreen": {
@@ -2028,9 +2028,9 @@
         "isWorking": "bool",
         "limitOffer": "LimitOffer?",
         "merged": "u32?",
+        "nextQueued": "text?",
         "offersWatch": "bool",
         "operations": "[Named]",
-        "nextQueued": "text?",
         "project": "text",
         "pushesItself": "bool",
         "queueAwaitsReset": "bool",

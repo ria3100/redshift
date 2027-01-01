@@ -23,25 +23,50 @@ const OWN_MAC: Option<&str> = if cfg!(debug_assertions) {
     None
 };
 
-/// Says why not, for the log.
-pub(crate) fn check(pid: i32) -> Result<(), &'static str> {
-    let above = line(pid).ok_or("what started it cannot be read")?;
-    let session =
-        session(&above, own_user()).ok_or("it did not come through this Mac's Remote Login")?;
-    let far = far_ends(session).ok_or("its connection cannot be read")?;
+/// Why a process does not count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Doubt {
+    /// What started it cannot be read.
+    Origin,
+    /// It did not come through Remote Login.
+    NotThrough,
+    /// Its connection cannot be read, or has more than one other end.
+    Connection,
+    /// What started it has changed meanwhile.
+    Changed,
+    /// The addresses of this Mac cannot be read.
+    Addresses,
+    /// It comes from this Mac.
+    SameMachine,
+}
+
+impl Doubt {
+    /// For the log.
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Self::Origin => "what started it cannot be read",
+            Self::NotThrough => "it did not come through Remote Login",
+            Self::Connection => "its connection cannot be read",
+            Self::Changed => "what started it has changed",
+            Self::Addresses => "the addresses of this Mac cannot be read",
+            Self::SameMachine => "it does not come from another machine",
+        }
+    }
+}
+
+pub(crate) fn check(pid: i32) -> Result<(), Doubt> {
+    let above = line(pid).ok_or(Doubt::Origin)?;
+    let session = session(&above, own_user()).ok_or(Doubt::NotThrough)?;
+    let far = far_ends(session).ok_or(Doubt::Connection)?;
     // An ID may have gone to another process in between.
     if line(pid).as_ref() != Some(&above) {
-        return Err("what started it has changed");
+        return Err(Doubt::Changed);
     }
     if OWN_MAC.is_some_and(|name| std::env::var_os(name).is_some()) {
         return Ok(());
     }
-    let own = own_addresses().ok_or("the addresses of this Mac cannot be read")?;
-    if is_another(&far, &own) {
-        Ok(())
-    } else {
-        Err("it does not come from another machine")
-    }
+    let own = own_addresses().ok_or(Doubt::Addresses)?;
+    doubt(&far, &own).map_or(Ok(()), Err)
 }
 
 /// The process and those above it, up to the server that runs as root or the first of all.
@@ -77,18 +102,22 @@ fn session(line: &[Ancestor], user: u32) -> Option<i32> {
     (is_through && is_users && is_in_order).then_some(session.pid)
 }
 
-/// Whether the connection with the other ends `far` is one, and from a machine without any of the
+/// `None` if the connection with the other ends `far` is one, and from a machine without any of the
 /// addresses `own`.
-fn is_another(far: &[IpAddr], own: &[IpAddr]) -> bool {
+fn doubt(far: &[IpAddr], own: &[IpAddr]) -> Option<Doubt> {
     let mut far = far.iter().copied().map(plain);
     let Some(first) = far.next() else {
-        return false;
+        return Some(Doubt::Connection);
     };
-    far.all(|other| other == first)
-        && !own.is_empty()
-        && !first.is_loopback()
-        && !first.is_unspecified()
-        && !own.iter().copied().map(plain).any(|own| own == first)
+    if !far.all(|other| other == first) || first.is_unspecified() {
+        Some(Doubt::Connection)
+    } else if own.is_empty() {
+        Some(Doubt::Addresses)
+    } else if first.is_loopback() || own.iter().copied().map(plain).any(|own| own == first) {
+        Some(Doubt::SameMachine)
+    } else {
+        None
+    }
 }
 
 /// The same address has one form: of IPv4 also when it comes in one of IPv6, and without the
@@ -190,39 +219,41 @@ mod tests {
             "2001:db8::10",
         ]);
         for (far, expected) in [
-            (&["192.0.2.11"][..], true),
-            (&["::ffff:192.0.2.11"], true),
-            (&["2001:db8::11"], true),
-            (&["fe80::1"], true),
+            (&["192.0.2.11"][..], None),
+            (&["::ffff:192.0.2.11"], None),
+            (&["2001:db8::11"], None),
+            (&["fe80::1"], None),
             // Two files of one connection.
-            (&["192.0.2.11", "::ffff:192.0.2.11"], true),
-            (&["127.0.0.1"], false),
-            (&["127.8.9.10"], false),
-            (&["::1"], false),
-            (&["::ffff:127.0.0.1"], false),
-            (&["192.0.2.10"], false),
-            (&["::ffff:192.0.2.10"], false),
-            (&["2001:db8::10"], false),
-            (&["fe80::1c2b:3aff:fe4d:5e6f"], false),
-            (&["fe80:5::1c2b:3aff:fe4d:5e6f"], false),
-            (&["0.0.0.0"], false),
-            (&["::"], false),
-            (&["192.0.2.11", "192.0.2.12"], false),
-            (&["192.0.2.11", "192.0.2.10"], false),
-            (&[], false),
+            (&["192.0.2.11", "::ffff:192.0.2.11"], None),
+            (&["127.0.0.1"], Some(Doubt::SameMachine)),
+            (&["127.8.9.10"], Some(Doubt::SameMachine)),
+            (&["::1"], Some(Doubt::SameMachine)),
+            (&["::ffff:127.0.0.1"], Some(Doubt::SameMachine)),
+            (&["192.0.2.10"], Some(Doubt::SameMachine)),
+            (&["::ffff:192.0.2.10"], Some(Doubt::SameMachine)),
+            (&["2001:db8::10"], Some(Doubt::SameMachine)),
+            (&["fe80::1c2b:3aff:fe4d:5e6f"], Some(Doubt::SameMachine)),
+            (&["fe80:5::1c2b:3aff:fe4d:5e6f"], Some(Doubt::SameMachine)),
+            (&["0.0.0.0"], Some(Doubt::Connection)),
+            (&["::"], Some(Doubt::Connection)),
+            (&["192.0.2.11", "192.0.2.12"], Some(Doubt::Connection)),
+            (&["192.0.2.11", "192.0.2.10"], Some(Doubt::Connection)),
+            (&[], Some(Doubt::Connection)),
         ] {
-            assert_eq!(is_another(&list(far), &own), expected, "{far:?}");
+            assert_eq!(doubt(&list(far), &own), expected, "{far:?}");
         }
-        assert!(!is_another(&list(&["192.0.2.11"]), &[]));
+        let unknown = doubt(&list(&["192.0.2.11"]), &[]);
+        assert_eq!(unknown, Some(Doubt::Addresses));
     }
 
     #[test]
     fn a_process_of_this_mac_did_not_come_through_it() {
-        assert!(check(i32::try_from(std::process::id()).unwrap()).is_err());
-        assert!(check(i32::MAX).is_err());
+        let pid = i32::try_from(std::process::id()).unwrap();
+        assert!(check(pid).is_err());
+        assert_eq!(check(i32::MAX), Err(Doubt::Origin));
         let own = own_addresses().unwrap();
         for address in &own {
-            assert!(!is_another(&[*address], &own), "{address}");
+            assert!(doubt(&[*address], &own).is_some(), "{address}");
         }
     }
 }

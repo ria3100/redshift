@@ -3,33 +3,155 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `redshift --connect`: the way in for an app on another machine, which starts it through `ssh`. It
-//! carries the bytes between that and the host and reads none of them. It starts no host: agents
-//! need the user's login, and one started from here would not have that.
+//! says in one line how the host stands, then carries the bytes between the two and reads none of
+//! them. It starts no host: agents need the user's login, and one started from here would not have
+//! that.
 
-use std::io::{Read, Result, Write};
+use std::ffi::OsStr;
+use std::io::{ErrorKind, Read, Result, Write};
 use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
-use redshift_os::wait::Reading;
+use redshift_os::wait::{Reading, has_input};
+use redshift_protocol::marks::{self, rest};
+use redshift_protocol::opening::{Standing, is_mark, line};
+use redshift_protocol::place;
+use redshift_protocol::reach::{self, Peer, Reached, Refusal};
 
-use redshift_protocol::reach::{self, Reached, Refusal};
+use crate::remote_login::{self, Doubt};
+use crate::{admit, keep};
 
 const CHUNK: usize = 1 << 16;
+/// For a host that starts, and for its greeting.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// For a host to start that was stopped.
+const STOPPED_PATIENCE: Duration = Duration::from_secs(3);
+const POLL: Duration = Duration::from_millis(250);
 
 const DONE: i32 = 0;
 const FAILED: i32 = 1;
 
-/// Returns the exit code. A host that does not let this in only closes the connection.
-pub fn run() -> i32 {
-    let carried = match reach::connect() {
-        Ok(reached) => carry(&reached).map_err(|error| error.to_string()),
-        Err(Refusal::Stranger(_)) => Err("a host of another build or version runs".to_owned()),
-        Err(Refusal::NoHost(error)) => Err(format!("there is no host: {error}")),
+/// Returns the exit code. `mark` begins the line.
+pub fn run(mark: Option<&OsStr>) -> i32 {
+    let Some(mark) = mark.and_then(OsStr::to_str).filter(|mark| is_mark(mark)) else {
+        eprintln!("redshift: --connect needs a mark of letters and digits");
+        return FAILED;
     };
-    match carried {
-        Ok(()) => DONE,
-        Err(reason) => {
-            eprintln!("redshift: cannot connect: {reason}");
-            FAILED
+    let carried = match reach_host() {
+        Ok((reached, greeting)) => {
+            tell(mark, Standing::Ready, &greeting).and_then(|()| carry(&reached))
+        }
+        Err(state) => tell(mark, state, &[]).and(Err(ErrorKind::NotConnected.into())),
+    };
+    if carried.is_ok() { DONE } else { FAILED }
+}
+
+fn tell(mark: &str, state: Standing, greeting: &[u8]) -> Result<()> {
+    let line = line(mark, state, env!("CARGO_PKG_VERSION"))?;
+    let mut out = std::io::stdout().lock();
+    out.write_all(line.as_bytes())?;
+    out.write_all(greeting)?;
+    out.flush()
+}
+
+/// The host that let this process in, with the first bytes that it sent.
+fn reach_host() -> std::result::Result<(Reached, Vec<u8>), Standing> {
+    let start = Instant::now();
+    loop {
+        match reach::connect() {
+            Ok(reached) => match greeting(&reached) {
+                Greeting::Came(bytes) => return Ok((reached, bytes)),
+                Greeting::Late => return Err(Standing::Silent),
+                // It may have ended instead.
+                Greeting::Closed if reached.host.is_running() => {
+                    return Err(why_refused(&reached.host));
+                }
+                Greeting::Closed => {}
+            },
+            Err(Refusal::Stranger(Some(_))) => return Err(Standing::OtherBuild),
+            Err(Refusal::Stranger(None)) => return Err(Standing::Refused),
+            Err(Refusal::NoHost(_)) => {}
+        }
+        let without = Without {
+            waited: start.elapsed(),
+            is_shared: marks::is_shared(),
+            may_be_stopped: rest::may_be_on(&place::store()),
+            is_kept: keep::running(&place::data()).is_some(),
+        };
+        if let Some(state) = without.standing() {
+            return Err(state);
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// What is so while there is no host.
+struct Without {
+    waited: Duration,
+    is_shared: bool,
+    may_be_stopped: bool,
+    is_kept: bool,
+}
+
+impl Without {
+    /// `None` if it is worth to wait on.
+    fn standing(&self) -> Option<Standing> {
+        if !self.is_shared {
+            Some(Standing::Off)
+        } else if self.may_be_stopped && self.waited >= STOPPED_PATIENCE {
+            Some(Standing::Stopped)
+        } else if self.waited < PATIENCE {
+            None
+        } else if self.is_kept {
+            Some(Standing::Starting)
+        } else {
+            Some(Standing::Absent)
+        }
+    }
+}
+
+enum Greeting {
+    Came(Vec<u8>),
+    Closed,
+    Late,
+}
+
+/// The host greets whom it lets in, and only closes the connection of others.
+fn greeting(reached: &Reached) -> Greeting {
+    let mut stream = &reached.stream;
+    match has_input(stream, Some(PATIENCE)) {
+        Ok(true) => {}
+        Ok(false) => return Greeting::Late,
+        Err(_) => return Greeting::Closed,
+    }
+    let mut bytes = vec![0; CHUNK];
+    match stream.read(&mut bytes) {
+        Ok(length) if length > 0 && reached.trusts()(stream) => {
+            bytes.truncate(length);
+            Greeting::Came(bytes)
+        }
+        _ => Greeting::Closed,
+    }
+}
+
+/// The host decided, and does not say why. So this looks at the same things again.
+fn why_refused(host: &Peer) -> Standing {
+    if admit::is_below_host(&place::data(), host.pid()) {
+        return Standing::FromHost;
+    }
+    if !marks::is_shared() {
+        return Standing::Off;
+    }
+    let own = i32::try_from(std::process::id()).map_err(|_| Doubt::Origin);
+    refused_for(own.and_then(remote_login::check).err())
+}
+
+fn refused_for(doubt: Option<Doubt>) -> Standing {
+    match doubt {
+        Some(Doubt::NotThrough) => Standing::NotRemote,
+        Some(Doubt::SameMachine) => Standing::SameMachine,
+        Some(Doubt::Origin | Doubt::Connection | Doubt::Changed | Doubt::Addresses) | None => {
+            Standing::Refused
         }
     }
 }
@@ -87,5 +209,41 @@ mod tests {
         let mut none = Vec::new();
         copy(&bytes[..], &mut none, || false);
         assert!(none.is_empty(), "the other end is another process");
+    }
+
+    #[test]
+    fn without_a_host_it_is_told_what_the_user_can_do() {
+        let (now, soon, late) = (Duration::ZERO, STOPPED_PATIENCE, PATIENCE);
+        for (waited, is_shared, may_be_stopped, is_kept, expected) in [
+            (now, false, true, true, Some(Standing::Off)),
+            (now, true, true, true, None),
+            (soon, true, true, true, Some(Standing::Stopped)),
+            (soon, true, false, false, None),
+            (late, true, false, true, Some(Standing::Starting)),
+            (late, true, false, false, Some(Standing::Absent)),
+        ] {
+            let without = Without {
+                waited,
+                is_shared,
+                may_be_stopped,
+                is_kept,
+            };
+            assert_eq!(without.standing(), expected);
+        }
+    }
+
+    #[test]
+    fn a_reason_is_told_only_if_it_is_known() {
+        for (doubt, expected) in [
+            (Some(Doubt::NotThrough), Standing::NotRemote),
+            (Some(Doubt::SameMachine), Standing::SameMachine),
+            (Some(Doubt::Origin), Standing::Refused),
+            (Some(Doubt::Connection), Standing::Refused),
+            (Some(Doubt::Changed), Standing::Refused),
+            (Some(Doubt::Addresses), Standing::Refused),
+            (None, Standing::Refused),
+        ] {
+            assert_eq!(refused_for(doubt), expected, "{doubt:?}");
+        }
     }
 }
