@@ -131,7 +131,7 @@ const fn standard(standard: Standard, strokes: &'static [Stroke]) -> Shortcut {
 
 /// Not here on purpose: allowing and denying, as what is asked is to be read before, and the steps
 /// that make work public.
-static TABLE: [Shortcut; 31] = [
+static TABLE: [Shortcut; 32] = [
     command(Command::OpenSettings, &[on(",", COMMAND)]),
     command(Command::QuitAndStop, &[on("q", COMMAND_OPTION)]),
     command(Command::NewSession, &[on("n", COMMAND)]),
@@ -152,6 +152,7 @@ static TABLE: [Shortcut; 31] = [
     command(Command::PreviousSession, &[on("{", COMMAND)]),
     command(Command::NextSession, &[on("}", COMMAND)]),
     command(Command::Stop, &[on(".", COMMAND)]),
+    command(Command::Archive, &[on("s", COMMAND_SHIFT)]),
     command(Command::RunFirstOperation, &[on("r", COMMAND)]),
     command(Command::StopOperations, &[on("r", COMMAND_OPTION)]),
     standard(Standard::Hide, &[on("h", COMMAND)]),
@@ -323,6 +324,18 @@ mod tests {
                 assert!(!taken.contains(stroke), "{does:?}");
                 taken.push(*stroke);
             }
+        }
+    }
+
+    #[test]
+    fn what_macos_does_with_keys_elsewhere_stays() {
+        // Its services look for man pages by these.
+        for key in ["m", "a"] {
+            let stroke = on(key, COMMAND_SHIFT);
+            assert!(
+                !TABLE.iter().any(|it| it.strokes.contains(&stroke)),
+                "{key}"
+            );
         }
     }
 

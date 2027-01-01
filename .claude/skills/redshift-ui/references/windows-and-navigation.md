@@ -102,7 +102,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Mark as Unread** is in the same two menus, before Archive. It gives a row its Done or Failed back, also while the
   session is on the screen; a click on the row takes it away. It is off unless the last request ended by itself, and
   while the row says something else.
-- Archive and Snooze are in a row's context menu and in the Session menu, off when they do not apply. Archiving the
+- Archive (⇧⌘S, which also brings back) and Snooze are in a row's context menu and in the Session menu, off when they do not apply. Archiving the
   selected session selects the next one that the sidebar shows, round again, as deleting does; never one in a closed
   list, an archived or a snoozed one. While commands run there, the
   item is called Archive and Stop Commands, and so is the button after a merge.
