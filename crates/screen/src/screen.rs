@@ -28,6 +28,8 @@ const ACTION_ROOM: usize = 4096;
 
 #[expect(clippy::struct_excessive_bools, reason = "each is another fact")]
 pub(crate) struct Screen {
+    /// Files of the host are not files here.
+    is_far: bool,
     connection: Connection,
     drafts: Drafts,
     guard: Guard,
@@ -61,8 +63,9 @@ fn is_too_large(action: &Action) -> bool {
 }
 
 impl Screen {
-    pub(crate) fn new(language: impl Into<String>) -> Self {
+    pub(crate) fn new(language: impl Into<String>, is_far: bool) -> Self {
         Self {
+            is_far,
             connection: Connection::new(language),
             drafts: Drafts::default(),
             guard: Guard::default(),
@@ -226,6 +229,10 @@ impl Screen {
                 does.push(Order::Note(Entry::Refused { what, why: reason }).into());
                 self.show_not_done(NotDone::Refused(why), does);
                 self.put_back(number, does);
+            }
+            ToScreen::ShowFile { .. } if self.is_far => {
+                let (what, why) = ("a file of another machine", None);
+                does.push(Order::Note(Entry::Refused { what, why }).into());
             }
             ToScreen::Lost => does.push(Effect::WatchShells),
             ToScreen::Picture { path, data } => {

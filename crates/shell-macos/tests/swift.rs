@@ -96,6 +96,26 @@ fn only_links_that_can_be_opened_are_links() {
     assert_eq!(read, [["https://a.b"]; 3]);
 }
 
+#[test]
+fn files_are_links_where_they_are_named_as_code_or_linked_to() {
+    let read = read_blocks(
+        "links",
+        &[
+            "`a.rs` [b](b.rs) b.rs `b.txt` [c](c.txt)",
+            "[`a.rs`](https://a.b) [`a.rs`](x-other:f) **`a.rs`**",
+            "```\na.rs\n```\n\n    a.rs",
+            "|a|\n|-|\n|`a.rs`|",
+        ],
+    );
+    let links: [&[&str]; 4] = [
+        &["code:a.rs", "link:b.rs"],
+        &["https://a.b", "code:a.rs"],
+        &[],
+        &["code:a.rs"],
+    ];
+    assert_eq!(read, links);
+}
+
 /// Written in the text or as codes of Markdown.
 #[test]
 fn characters_that_do_not_show_are_shown_but_not_in_code() {

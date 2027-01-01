@@ -445,6 +445,10 @@ redshift_shape::contract! {
             Elsewhere,
             /// The screen had not shown yet what it answers.
             NotShown,
+            /// There is no such file, or it is a folder or the like.
+            NoFile,
+            /// The file is not in the folder of the session.
+            Outside,
             /// It cannot be done now.
             #[serde(other)]
             Busy,
@@ -719,6 +723,13 @@ redshift_shape::contract! {
             /// Among the files of its folder.
             Reveal {
                 path: String,
+            },
+            /// What is in a file, in a window that only shows it. `title` is for that window.
+            ShowFile {
+                path: String,
+                title: String,
+                /// It is shown as the text it consists of, whatever its name says.
+                as_text: bool,
             },
             /// Text for the clipboard.
             Copy {
@@ -1096,6 +1107,8 @@ impl Refusal {
             Self::Gone => "gone",
             Self::Elsewhere => "elsewhere",
             Self::NotShown => "not shown",
+            Self::NoFile => "no file",
+            Self::Outside => "outside",
             Self::Busy => "busy",
         }
     }

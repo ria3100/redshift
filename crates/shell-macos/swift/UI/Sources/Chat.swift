@@ -604,6 +604,8 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
     let session: String
     let errand: String?
     let rust: RustBridge
+    /// Files of the session can be looked at from here.
+    let showsFiles: Bool
     /// How much of the top is covered. It can be scrolled free.
     var covered: CGFloat = 0
     @ViewBuilder let content: (RowActions) -> Content
@@ -624,6 +626,8 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                     .coordinateSpace(.named(conversationSpace))
             }
                 .contentMargins(.top, covered, for: .scrollContent)
+                .opening(files: showsFiles ? { rust.send(.showFile(session: session, place: $0)) } : nil)
+                .onChange(of: showsFiles, initial: true) { list.showsFiles = showsFiles }
                 .environment(\.onReveal, state.revealed)
                 .environment(\.onFound, state.found)
                 .modifier(ListKeys(
@@ -762,7 +766,7 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
     }
 
     private var actions: RowActions {
-        RowActions(session: session, errand: errand, rust: rust, stay: state.stay)
+        RowActions(session: session, errand: errand, rust: rust, showsFiles: showsFiles, stay: state.stay)
     }
 
     /// Goes up to something, or asks for it and goes there once it is here.
@@ -845,7 +849,7 @@ private struct Conversation: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            GrowingScroll(restart: model.list.turns, list: model.list, session: session.id, errand: nil, rust: rust, covered: model.finder.isOpen ? findBarRoom : 0) { actions in
+            GrowingScroll(restart: model.list.turns, list: model.list, session: session.id, errand: nil, rust: rust, showsFiles: snapshot.canShowFiles, covered: model.finder.isOpen ? findBarRoom : 0) { actions in
                 VStack(alignment: .leading, spacing: Spacing.large) {
                     if !model.list.rows.isEmpty { RowsView(list: model.list, actions: actions).equatable() }
                     ForEach(snapshot.approvals, id: \.key) { approval in
@@ -894,7 +898,7 @@ struct RowView: View, Equatable {
                     .listStop(model.stop(.main))
                 }
                 VStack(alignment: .leading, spacing: Spacing.standard) {
-                    if !files.isEmpty { AttachmentList(files: files, session: actions.session) }
+                    if !files.isEmpty { AttachmentList(files: files, session: actions.session, row: model, show: actions.showsFiles ? { press(.file($0.path)) } : nil) }
                     if !text.isEmpty {
                         Text(marked(text, mentions).marking(model.find))
                             .textRole(.listRow)
@@ -1520,7 +1524,9 @@ private struct Composer: View {
                 }
                 if snapshot.redo?.undoes != true {
                     if !snapshot.attachments.isEmpty {
-                        AttachmentList(files: snapshot.attachments, session: session.id) {
+                        AttachmentList(files: snapshot.attachments, session: session.id, show: snapshot.canShowFiles ? {
+                            rust.send(.showAttachment(session: session.id, path: $0.path))
+                        } : nil) {
                             rust.send(.removeAttachment(session: session.id, path: $0.path))
                         }
                     }

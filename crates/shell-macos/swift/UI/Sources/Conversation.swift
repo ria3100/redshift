@@ -19,6 +19,8 @@ enum RowPart: Hashable {
     case tokens
     /// Copies what the agent said at the end.
     case answer
+    /// Shows the file at this path, which went with the message.
+    case file(String)
 }
 
 /// Where the keyboard is in a conversation.
@@ -66,13 +68,13 @@ final class RowModel {
     private var isGrowing: Bool { if case .assistant(_, _, streaming: true) = row { true } else { false } }
 
     /// The blocks of `text`, which is what the row says.
-    func blocks(of text: String) -> [MarkdownBlock] {
-        guard isGrowing else { return markdownBlocks(text, canOpen: canOpen, visible: visible) }
+    func blocks(of text: String, file: (String, Bool) -> URL?) -> [MarkdownBlock] {
+        guard isGrowing else { return markdownBlocks(text, canOpen: canOpen, file: file, visible: visible) }
         var growth = self.growth ?? MarkdownGrowth()
         // Otherwise it is copied.
         self.growth = nil
         defer { self.growth = growth }
-        return growth.read(text, canOpen: canOpen, visible: visible)
+        return growth.read(text, canOpen: canOpen, file: file, visible: visible)
     }
 
     /// For the part of the row that is `part`.
@@ -102,7 +104,8 @@ final class RowModel {
     /// What the keyboard goes through, from the top. A message of the user is one also when nothing can be done with it.
     var stops: [RowPart] {
         switch row {
-        case .user, .app, .remembered, .renewed: [.main]
+        case let .user(_, _, _, files, _): files.map { .file($0.path) } + [.main]
+        case .app, .remembered, .renewed: [.main]
         case let .errand(_, errand): errand.canStop ? [.main, .stop] : [.main]
         case .assistant: codes.indices.map(RowPart.copy)
         case let .work(_, _, _, isOpen, entries):
@@ -119,6 +122,8 @@ final class RowModel {
     /// What VoiceOver says for a part.
     func spoken(_ part: RowPart) -> String {
         switch (row, part) {
+        case let (.user(_, _, _, files, _), .file(path)):
+            files.first { $0.path == path }.map { L10n.attachShow(name: $0.name) } ?? ""
         case let (.user(_, text, _, _, canRedo), _): canRedo ? L10n.rewindBegin + ", " + text : text
         case let (.app(_, _, reason), _): reason.title
         case let (.renewed(_, _, turns), _): L10n.lostRenewed(turns: Int(turns))
@@ -222,6 +227,8 @@ final class RowList {
     @ObservationIgnored private var turn = 0
     /// Where the view is to go as soon as that is drawn.
     private(set) var sought: FindMark?
+    /// Files can be looked at from here.
+    @ObservationIgnored var showsFiles = false
     /// Goes to a row, so that it is drawn.
     @ObservationIgnored var seek: (FindMark) -> Void = { _ in }
     /// Asks for rows before this one, for the very first if the user wants to go there.
@@ -522,6 +529,10 @@ final class RowList {
 
     func model(of spot: RowSpot) -> RowModel? { index(of: spot.row).map { rows[$0] } }
 
+    private func stops(of row: RowModel) -> [RowPart] {
+        showsFiles ? row.stops : row.stops.filter { if case .file = $0 { false } else { true } }
+    }
+
     /// Finds the last thing that shows, unless the keyboard was here before.
     func enter() {
         guard spot == nil else { return }
@@ -533,7 +544,7 @@ final class RowList {
     /// Goes to the next thing that can be pressed. Returns whether there is one.
     func move(forward: Bool) -> Bool {
         guard let spot, let row = index(of: spot.row) else { enter(); return spot != nil }
-        let stops = rows[row].stops
+        let stops = stops(of: rows[row])
         if let at = stops.firstIndex(of: spot.part), stops.indices.contains(forward ? at + 1 : at - 1) {
             go(to: RowSpot(row: spot.row, part: stops[forward ? at + 1 : at - 1]))
             return true
@@ -572,13 +583,13 @@ final class RowList {
 
     private func first(from index: Int) -> RowSpot? {
         guard index < rows.count else { return nil }
-        for row in rows[index...] { if let part = row.stops.first { return RowSpot(row: row.id, part: part) } }
+        for row in rows[index...] { if let part = stops(of: row).first { return RowSpot(row: row.id, part: part) } }
         return nil
     }
 
     private func last(upTo index: Int) -> RowSpot? {
         guard index >= 0 else { return nil }
-        for row in rows[...index].reversed() { if let part = row.stops.last { return RowSpot(row: row.id, part: part) } }
+        for row in rows[...index].reversed() { if let part = stops(of: row).last { return RowSpot(row: row.id, part: part) } }
         return nil
     }
 
@@ -586,7 +597,7 @@ final class RowList {
     private func settle() {
         guard let gone = spot else { return }
         if let row = model(of: gone) {
-            let stops = row.stops
+            let stops = stops(of: row)
             if stops.contains(gone.part) { return mark() }
             if let part = stops.last { spot = RowSpot(row: row.id, part: part); return mark() }
         }
@@ -611,11 +622,14 @@ struct RowActions {
     let session: String
     let errand: String?
     let rust: RustBridge
+    /// Files can be looked at from here.
+    let showsFiles: Bool
     /// What the user opens or closes stays in place, also at the end of the conversation.
     let stay: () -> Void
 
     func press(_ part: RowPart, of model: RowModel) {
         switch (model.row, part) {
+        case let (.user, .file(path)): rust.send(.showAttachment(session: session, path: path))
         case let (.user(id, _, _, _, canRedo), _): if canRedo { rust.send(.beginRedo(session: session, row: id)) }
         case (.redone, _): rust.send(.beginUndo(session: session))
         case (.interrupted, _): rust.send(.continueCutOff(session: session))

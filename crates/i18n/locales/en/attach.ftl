@@ -5,6 +5,8 @@
 attach-choose = Attach Files…
 attach-choose-button = Attach
 attach-pasted = Pasted image
+attach-show = Show { $name }
+attach-cut = Only the beginning of the file is shown.
 attach-remove = Remove { $name }
 attach-failed-title = These could not be attached
 attach-many-title = Too many files

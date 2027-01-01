@@ -1669,6 +1669,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var comments: UInt32
     public var quotes: [QuoteItem]
     public var attachments: [AttachmentItem]
+    public var canShowFiles: Bool
     public var completion: CompletionList?
     public var branches: BranchList?
     public var pick: StartPick?
@@ -1689,7 +1690,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var isRecalled: Bool
     public var unsaved: String?
 
-    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, find: FindItem?, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, quotes: [QuoteItem], attachments: [AttachmentItem], completion: CompletionList?, branches: BranchList?, pick: StartPick?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, takesMessage: Bool, canSendQueued: Bool, stop: StopItem?, departure: DepartureItem?, hearsWhileAsking: Bool, isRecalled: Bool, unsaved: String?) {
+    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, find: FindItem?, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, quotes: [QuoteItem], attachments: [AttachmentItem], canShowFiles: Bool, completion: CompletionList?, branches: BranchList?, pick: StartPick?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, takesMessage: Bool, canSendQueued: Bool, stop: StopItem?, departure: DepartureItem?, hearsWhileAsking: Bool, isRecalled: Bool, unsaved: String?) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -1706,6 +1707,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.comments = comments
         self.quotes = quotes
         self.attachments = attachments
+        self.canShowFiles = canShowFiles
         self.completion = completion
         self.branches = branches
         self.pick = pick
@@ -1968,18 +1970,20 @@ nonisolated public struct ErrandsSnapshot: Codable, Hashable, Sendable {
     public var shown: String?
     public var meaning: StateMeaning?
     public var request: String
+    public var canShowFiles: Bool
     public var given: GivenItem?
     public var keep: UInt32
     public var grows: Growth?
     public var rows: [ChatRow]
     public var keepEnd: UInt32
 
-    public init(session: String?, errands: [ErrandItem], shown: String?, meaning: StateMeaning?, request: String, given: GivenItem?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32) {
+    public init(session: String?, errands: [ErrandItem], shown: String?, meaning: StateMeaning?, request: String, canShowFiles: Bool, given: GivenItem?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32) {
         self.session = session
         self.errands = errands
         self.shown = shown
         self.meaning = meaning
         self.request = request
+        self.canShowFiles = canShowFiles
         self.given = given
         self.keep = keep
         self.grows = grows
@@ -5793,6 +5797,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case attach(session: String, paths: [String])
     case attachImage(session: String, data: String)
     case removeAttachment(session: String, path: String)
+    case showAttachment(session: String, path: String)
+    case showFile(session: String, place: String)
     case answerQuestions(session: String, errand: String?, inquiry: String, answers: [QuestionAnswer]?)
     case setAgent(session: String, agent: String)
     case setModel(session: String, model: String?)
@@ -6047,6 +6053,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .attachImage(session: try container.decode(String.self, forKey: .session), data: try container.decode(String.self, forKey: .data))
         case "removeAttachment":
             self = .removeAttachment(session: try container.decode(String.self, forKey: .session), path: try container.decode(String.self, forKey: .path))
+        case "showAttachment":
+            self = .showAttachment(session: try container.decode(String.self, forKey: .session), path: try container.decode(String.self, forKey: .path))
+        case "showFile":
+            self = .showFile(session: try container.decode(String.self, forKey: .session), place: try container.decode(String.self, forKey: .place))
         case "answerQuestions":
             self = .answerQuestions(session: try container.decode(String.self, forKey: .session), errand: try container.decodeIfPresent(String.self, forKey: .errand), inquiry: try container.decode(String.self, forKey: .inquiry), answers: try container.decodeIfPresent([QuestionAnswer].self, forKey: .answers))
         case "setAgent":
@@ -6548,6 +6558,14 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("removeAttachment", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(path, forKey: .path)
+        case let .showAttachment(session, path):
+            try container.encode("showAttachment", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(path, forKey: .path)
+        case let .showFile(session, place):
+            try container.encode("showFile", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(place, forKey: .place)
         case let .answerQuestions(session, errand, inquiry, answers):
             try container.encode("answerQuestions", forKey: .type)
             try container.encode(session, forKey: .session)

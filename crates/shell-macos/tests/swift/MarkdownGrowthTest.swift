@@ -65,7 +65,8 @@ enum MarkdownGrowthTest {
 
     private static func check(_ text: String) {
         let open = { (url: URL) in url.scheme == "http" }
-        if growth.read(text, canOpen: open, visible: visible) != markdownBlocks(text, canOpen: open, visible: visible) { different.append(text) }
+        let file = { (text: String, isLink: Bool) in URL(string: "\(isLink ? "link" : "code"):\(text.utf8.count)") }
+        if growth.read(text, canOpen: open, file: file, visible: visible) != markdownBlocks(text, canOpen: open, file: file, visible: visible) { different.append(text) }
     }
 
     private static func grow(_ text: String, by step: Int) {

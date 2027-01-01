@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Prints what the blocks of each Markdown text read as, or with `links` as the first argument the
-// links in it that begin with "https:". The texts and the answer are JSON, as is a list of the
+// links in it that begin with "https:" or are to files that end with ".rs". The texts and the answer are JSON, as is a list of the
 // characters that do not show.
 
 import Foundation
@@ -27,7 +27,10 @@ enum MarkdownBlocksTest {
     }
 
     private static func links(in source: String) -> [String] {
-        markdownBlocks(source) { $0.scheme == "https" }.flatMap { block in
+        let file = { (text: String, isLink: Bool) in
+            text.hasSuffix(".rs") ? URL(string: (isLink ? "link:" : "code:") + text) : nil
+        }
+        return markdownBlocks(source, canOpen: { $0.scheme == "https" }, file: file).flatMap { block in
             var texts = [block.text]
             if case let .table(rows) = block.kind { texts += rows.flatMap(\.self) }
             return texts.flatMap { $0.runs.compactMap(\.link?.absoluteString) }

@@ -75,6 +75,9 @@ impl State {
                 self.without_queued(session, id)
             }
             Action::QuoteTalk { session, talk } => self.without_quote(session, talk),
+            Action::ShowAttachment { .. } | Action::ShowFile { .. } => {
+                self.file_to_show(action)?.err()
+            }
             Action::DeleteSession { session } => self
                 .without_session(session)
                 .or_else(|| busy_unless(self.can_delete(session))),
@@ -139,6 +142,8 @@ fn is_only_for_this_mac(action: &Action) -> bool {
             | Action::ChooseProjectFolder { .. }
             | Action::ChooseFiles { .. }
             | Action::Attach { .. }
+            | Action::ShowAttachment { .. }
+            | Action::ShowFile { .. }
             | Action::RevealProject { .. }
             | Action::RevealSession { .. }
             | Action::RevealBot { .. }

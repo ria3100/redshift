@@ -481,6 +481,7 @@ pub(crate) fn chat(
         comments: session.map_or(0, |session| count(session.comments.len())),
         quotes: session.map_or_else(Vec::new, quote_items),
         attachments: Vec::new(),
+        can_show_files: !screen.id.is_far(),
         completion: visit.and_then(|visit| visit.completion.clone()),
         branches: None,
         pick: None,

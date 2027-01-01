@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use redshift_core::draft::Drafts;
 use redshift_core::log;
+use redshift_core::timeline::Attachment;
 use redshift_protocol::link::Outlet;
 use redshift_protocol::message::{Bytes, ToScreen};
 
@@ -52,6 +53,12 @@ impl State {
     /// The image that a screen means by `path`, if it goes or went with a message of the session: a
     /// screen gets no other file.
     fn image(&self, session: &str, path: &str) -> Option<PathBuf> {
+        let file = self.attachment(session, path)?;
+        file.is_image.then(|| file.path.clone())
+    }
+
+    /// The file at `path` that goes or went with a message of the session.
+    pub(super) fn attachment(&self, session: &str, path: &str) -> Option<&Attachment> {
         let live = self.lives.get(session)?;
         let queued = self.workspace.session(session)?.queue.items();
         let queued = queued.iter().flat_map(|message| &message.attachments);
@@ -60,8 +67,7 @@ impl State {
         sent(live.exchange.timeline.items().iter())
             .chain(queued)
             .chain(drafted)
-            .find(|file| file.is_image && file.path.as_os_str() == path)
-            .map(|file| file.path.clone())
+            .find(|file| file.path.as_os_str() == path)
     }
 }
 
@@ -71,7 +77,7 @@ mod tests {
     use std::time::Duration;
 
     use redshift_core::queue::Queued;
-    use redshift_core::timeline::{Attachment, Item};
+    use redshift_core::timeline::Item;
     use redshift_os::local::UnixStream;
     use redshift_protocol::link::{Heard, Link};
     use redshift_protocol::message::{FromScreen, Speaks};

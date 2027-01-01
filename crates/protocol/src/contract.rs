@@ -1160,6 +1160,8 @@ redshift_shape::contract! {
         quotes: Vec<QuoteItem>,
         /// Files that go with the next message.
         attachments: Vec<AttachmentItem>,
+        /// The screen is on the machine that has the files.
+        can_show_files: bool,
         completion: Option<CompletionList>,
         /// While the user chooses the branch that the worktree begins at.
         branches: Option<BranchList>,
@@ -1382,6 +1384,8 @@ redshift_shape::contract! {
         meaning: Option<StateMeaning>,
         /// In the agent's words.
         request: String,
+        /// As in [`ChatSnapshot`].
+        can_show_files: bool,
         /// `None` until it is known.
         given: Option<GivenItem>,
         /// The first rows that are as before.
@@ -2210,6 +2214,10 @@ redshift_shape::contract! {
         /// An image from the pasteboard, in Base64.
         AttachImage { session: String, data: String },
         RemoveAttachment { session: String, path: String },
+        /// Shows what is in a file that goes or went with a message.
+        ShowAttachment { session: String, path: String },
+        /// The same of a file in the session's folder. `place` is as the agent wrote it.
+        ShowFile { session: String, place: String },
         /// Without `answers`, closes the questions.
         AnswerQuestions { session: String, errand: Option<String>, inquiry: String, answers: Option<Vec<QuestionAnswer>> },
         /// Of a session where nothing was said yet.

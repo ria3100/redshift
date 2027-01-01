@@ -18,11 +18,13 @@ struct Markdown: View, Equatable {
     var row: RowModel?
     /// The text that the user looks for.
     var find: FindMark?
+    @Environment(\.linksFiles) private var linksFiles
 
     nonisolated static func == (a: Markdown, b: Markdown) -> Bool { a.source == b.source && a.row === b.row && a.find == b.find }
 
     var body: some View {
-        let blocks = row?.blocks(of: source) ?? markdownBlocks(source, canOpen: canOpen, visible: visible)
+        let file = { (text: String, isLink: Bool) in linksFiles ? FileLink.found(in: text, isLink: isLink) : nil }
+        let blocks = row?.blocks(of: source, file: file) ?? markdownBlocks(source, canOpen: canOpen, file: file, visible: visible)
         let marks = marks(in: blocks)
         VStack(alignment: .leading, spacing: Spacing.medium) {
             ForEach(blocks.indices, id: \.self) { index in

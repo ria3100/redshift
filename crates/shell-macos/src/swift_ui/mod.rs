@@ -29,6 +29,7 @@ use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
 use redshift_protocol::contract::{Action, GuardState, MachinesSnapshot, ReportSnapshot, Writing};
 use redshift_protocol::message::Part;
+use redshift_screen::address;
 use redshift_screen::log;
 
 /// Identifies one Swift view, so its actions reach its handler.
@@ -208,6 +209,14 @@ mod ffi {
             json: *const u8,
             len: usize,
         ) -> *mut c_void;
+        pub(super) fn redshift_ui_preview_view() -> *mut c_void;
+        pub(super) fn redshift_ui_preview(host: *mut c_void, path: *const u8, len: usize);
+        pub(super) fn redshift_ui_preview_text(
+            host: *mut c_void,
+            text: *const u8,
+            len: usize,
+            is_cut: bool,
+        );
         pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize) -> bool;
         pub(super) fn redshift_ui_show_connection(is_open: bool, is_missing: bool, silence: u8);
         pub(super) fn redshift_ui_show_icons(json: *const u8, len: usize) -> bool;
@@ -299,6 +308,24 @@ pub(crate) fn show_machines(machines: &MachinesSnapshot) {
         Ok(json) => unsafe { ffi::redshift_ui_show_machines(json.as_ptr(), json.len()) },
         Err(error) => log::could_not_for("show the other machines", error),
     }
+}
+
+/// Makes the content of the window that shows a file.
+pub(crate) fn make_preview() -> Option<Retained<NSView>> {
+    // SAFETY: Returns a +1 retained NSView, or null, and is called on the main thread.
+    unsafe { Retained::from_raw(ffi::redshift_ui_preview_view().cast()) }
+}
+
+/// Shows the file at `path` in a view of [`make_preview`].
+pub(crate) fn preview(view: &NSView, path: &str) {
+    // SAFETY: `view` is of `make_preview`, and `path` outlives the call.
+    unsafe { ffi::redshift_ui_preview(pointer(view), path.as_ptr(), path.len()) };
+}
+
+/// Shows `text` there, which is only the start of a file if it `is_cut`.
+pub(crate) fn preview_text(view: &NSView, text: &str, is_cut: bool) {
+    // SAFETY: `view` is of `make_preview`, and `text` outlives the call.
+    unsafe { ffi::redshift_ui_preview_text(pointer(view), text.as_ptr(), text.len(), is_cut) };
 }
 
 /// Whether macOS lets no notifications of the app through, for the settings to tell.
@@ -510,7 +537,32 @@ pub unsafe extern "C" fn redshift_ui_can_open(address: *const u8, len: usize) ->
     guarded("redshift_ui_can_open", false, || {
         // SAFETY: The caller passes `len` readable bytes.
         let bytes = unsafe { passed(address, len) };
-        std::str::from_utf8(bytes).is_ok_and(redshift_screen::address::can_open)
+        std::str::from_utf8(bytes).is_ok_and(address::can_open)
+    })
+}
+
+/// The place of the file that a link to `text` leads to, or that `text` means as code. Null if it means
+/// none. Free the result with `redshift_ui_free_string`.
+///
+/// # Safety
+///
+/// `text` points to `len` readable bytes, if there are any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_ui_file_in(
+    text: *const u8,
+    len: usize,
+    is_link: bool,
+) -> *mut c_char {
+    guarded("redshift_ui_file_in", std::ptr::null_mut(), || {
+        // SAFETY: The caller passes `len` readable bytes.
+        let text = std::str::from_utf8(unsafe { passed(text, len) }).unwrap_or_default();
+        let place = if is_link {
+            address::file_of_link(text)
+        } else {
+            address::file_in_code(text).map(str::to_owned)
+        };
+        let place = place.and_then(|place| CString::new(place).ok());
+        place.map_or(std::ptr::null_mut(), CString::into_raw)
     })
 }
 
@@ -618,7 +670,7 @@ pub unsafe extern "C" fn redshift_ui_visible(text: *const u8, len: usize) -> *mu
     })
 }
 
-/// Frees a string from `redshift_ui_text` or `redshift_ui_visible`.
+/// Frees a string from `redshift_ui_text`, `redshift_ui_visible` or `redshift_ui_file_in`.
 ///
 /// # Safety
 ///

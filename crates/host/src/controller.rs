@@ -50,6 +50,7 @@ mod terminal;
 mod testing;
 pub mod to_screen;
 mod usage;
+mod viewing;
 pub(crate) mod watch;
 
 use std::cell::{Cell, RefCell};
@@ -1084,6 +1085,16 @@ impl State {
                 Some(folder) => ToScreen::Copy { text: folder },
                 None => return,
             },
+            action @ (Action::ShowAttachment { .. } | Action::ShowFile { .. }) => {
+                match self.file_to_show(&action) {
+                    Some(Ok(file)) => ToScreen::ShowFile {
+                        path: file.path.to_string_lossy().into_owned(),
+                        title: file.title,
+                        as_text: file.as_text,
+                    },
+                    _ => return,
+                }
+            }
             Action::OpenPull { session } => {
                 let live = self.lives.get(&session);
                 match live.and_then(|live| live.publish.pull.as_ref()) {
@@ -1159,15 +1170,7 @@ impl State {
             | Action::KeepSession { .. }
             | Action::Snooze { .. }
             | Action::EndSnooze { .. }) => self.put_away(at, action),
-            Action::SetPlace { session, in_folder } => {
-                if let Some(session) = self.workspace.session_mut(&session)
-                    && !session.has_begun()
-                    && session.place.is_open()
-                {
-                    session.place = place(in_folder);
-                }
-                self.read_publish(&session);
-            }
+            Action::SetPlace { session, in_folder } => self.set_place(&session, in_folder),
             Action::ToggleCheckLog { session, page } => self.toggle_check_log(session, page),
             Action::ChoosePull {
                 session,
@@ -1229,6 +1232,8 @@ impl State {
             | Action::RevealProject { .. }
             | Action::RevealSession { .. }
             | Action::CopyFolder { .. }
+            | Action::ShowAttachment { .. }
+            | Action::ShowFile { .. }
             | Action::OpenPull { .. }
             | Action::OpenCheck { .. }
             | Action::OpenPullComment { .. }
@@ -1238,6 +1243,17 @@ impl State {
             Action::Unknown => {}
             other => self.perform_operation(at, other),
         }
+    }
+
+    /// Only before the session has begun.
+    fn set_place(&mut self, session: &str, in_folder: bool) {
+        if let Some(entry) = self.workspace.session_mut(session)
+            && !entry.has_begun()
+            && entry.place.is_open()
+        {
+            entry.place = place(in_folder);
+        }
+        self.read_publish(session);
     }
 
     /// Adds a comment, or gives the one with its ID another text.

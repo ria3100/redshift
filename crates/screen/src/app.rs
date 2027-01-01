@@ -210,7 +210,7 @@ impl App {
     pub fn new(language: impl Into<String>, is_far: bool) -> Self {
         let language = language.into();
         Self {
-            own: Screen::new(language.clone()),
+            own: Screen::new(language.clone(), is_far),
             machines: Machines::new(language.clone()),
             shown_machines: None,
             leaving: Leaving::new(is_far),
@@ -818,6 +818,23 @@ mod tests {
         };
         assert_eq!(trial.hear(trial.number, picture), [shows]);
         assert_eq!(trial.on(sees()), [shows], "it is kept");
+    }
+
+    #[test]
+    fn a_file_of_another_machine_is_not_looked_for_on_this_one() {
+        for (is_far, shows) in [(false, true), (true, false)] {
+            let mut trial = Trial::new();
+            trial.app = App::new("en", is_far);
+            trial.own.runs = true;
+            trial.come_in();
+            let file = ToScreen::ShowFile {
+                path: "/a".into(),
+                title: "a".into(),
+                as_text: false,
+            };
+            let does = trial.hear(trial.number, file);
+            assert_eq!(does == ["pass"], shows, "{does:?}");
+        }
     }
 
     #[test]

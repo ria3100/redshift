@@ -267,7 +267,7 @@ struct ErrandsScreen: View {
     }
 
     private func talk(on errand: ErrandItem, in session: String) -> some View {
-        GrowingScroll(restart: errand.id, list: model.list, session: session, errand: errand.id, rust: rust) { actions in
+        GrowingScroll(restart: errand.id, list: model.list, session: session, errand: errand.id, rust: rust, showsFiles: model.snapshot.canShowFiles) { actions in
             VStack(alignment: .leading, spacing: Spacing.large) {
                 VStack(alignment: .leading, spacing: Spacing.standard) {
                     Text(L10n.errandRequest)

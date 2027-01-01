@@ -18,6 +18,11 @@ void redshift_ui_copy(const uint8_t *text, size_t len);
 /// Whether an address in UTF-8 that others wrote may be opened. Swift may ask at any time.
 bool redshift_ui_can_open(const uint8_t *address, size_t len);
 
+/// The place of the file that a link to `text` in UTF-8 leads to, or that `text` means as code, as
+/// UTF-8 with a zero at its end. Null if it means none. Free it with `redshift_ui_free_string`. Swift
+/// may ask at any time.
+char *redshift_ui_file_in(const uint8_t *text, size_t len, bool is_link);
+
 /// Opens it on a later turn of the main run loop, if it may be opened.
 void redshift_ui_open(const uint8_t *address, size_t len);
 

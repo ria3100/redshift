@@ -23,6 +23,8 @@ impl NotDone {
             Self::Refused(Refusal::Busy) => tr!("host-refused-busy"),
             Self::Refused(Refusal::Elsewhere) => tr!("host-refused-elsewhere"),
             Self::Refused(Refusal::NotShown) => tr!("host-refused-not-shown"),
+            Self::Refused(Refusal::NoFile) => tr!("host-refused-no-file"),
+            Self::Refused(Refusal::Outside) => tr!("host-refused-outside"),
             Self::TooLarge => tr!("host-refused-too-large"),
         })
     }
@@ -42,6 +44,8 @@ mod tests {
             NotDone::Refused(Refusal::Busy),
             NotDone::Refused(Refusal::Elsewhere),
             NotDone::Refused(Refusal::NotShown),
+            NotDone::Refused(Refusal::NoFile),
+            NotDone::Refused(Refusal::Outside),
             NotDone::TooLarge,
         ];
         let words: HashSet<_> = all.into_iter().filter_map(NotDone::words).collect();

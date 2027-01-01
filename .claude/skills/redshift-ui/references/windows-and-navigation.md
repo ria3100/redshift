@@ -218,9 +218,13 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   work, as Markdown (`Timeline::answer`; the host sends it, as the screen may not have all rows). Every copy button is a
   `CopyButton`, a check for a moment once it is pressed, and VoiceOver says "Copied". `front::copy` alone writes to the
   clipboard.
-- **Links** in Markdown are only pages (`http`, `https`) and mails. An address of another kind, a path, or one that looks
+- **Links** in Markdown are only pages (`http`, `https`) and mails. An address of another kind, or one that looks
   like another (a user name before the host, hidden characters) stays as the text it is, with no sign of a link. A tooltip
   over a link says where it leads (`LinkedText`).
+- **Files in a reply**: what an agent links to without a scheme, and code that looks like a file (`src/main.rs:12`, not
+  `cargo test` or a name alone), are links too, but not in what others wrote on GitHub. A press shows the file in a
+  window of its own (`Preview.swift`), whose title is where the file really is. Esc, Space and ⌘W close it. Pictures, PDFs, films and sound look as in Quick
+  Look, everything else is text. Nothing there opens or runs the file, so it is not the panel of Quick Look. If it cannot be shown, the line over the composer says why.
 - **Question card**: in the timeline, last. Each question with its choices (round marks for one, square for several) and
   a field for another answer, then Skip and Answer, which waits until every question has an answer. What is filled in
   stays while the user looks at other sessions. The composer's placeholder says that a message answers too, if it would.
@@ -383,6 +387,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   No key acts and nothing is offered while an input method is composing.
 - **Attachments**: the paperclip, "Attach Files…" in the Session menu, paste, or a drop anywhere on the chat, which gets
   an accent border meanwhile. They stand over the text as chips with a thumbnail or a document symbol, 10 at most.
+  A press on a chip shows the file, before and after it was sent; the button that removes it is beside that, not in it. In
+  the conversation the arrow keys go to the chips of a message before the message. On a screen of another machine, neither chips nor files in a reply can be pressed.
 - **Stop**: once it is pressed, the working row and the sidebar's dot say "Stopping", and the button and ⌘. are off. If the
   agent does not answer within 10 s, a line over the composer says what a forced stop cuts off and has "Force Stop"; the
   button, the menu item and ⌘. mean that too then. Nothing asks again.

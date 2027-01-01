@@ -16,19 +16,19 @@ struct MarkdownGrowth {
     private var needsWhole = false
 
     /// `text` is what it was the last time and more, or another one.
-    mutating func read(_ text: String, canOpen: (URL) -> Bool = { _ in false }, visible: (String) -> String? = { _ in nil }) -> [MarkdownBlock] {
+    mutating func read(_ text: String, canOpen: (URL) -> Bool = { _ in false }, file: (String, Bool) -> URL? = { _, _ in nil }, visible: (String) -> String? = { _ in nil }) -> [MarkdownBlock] {
         if !begins(text, with: last) { self = MarkdownGrowth() }
         last = text
         let rest = Array(text.utf8.dropFirst(done))
         if !needsWhole, let cut = lastCut(in: rest) {
             if cut > 0 {
-                blocks += markdownBlocks(String(decoding: rest[..<cut], as: UTF8.self), canOpen: canOpen, visible: visible)
+                blocks += markdownBlocks(String(decoding: rest[..<cut], as: UTF8.self), canOpen: canOpen, file: file, visible: visible)
                 done += cut
             }
-            return blocks + markdownBlocks(String(decoding: rest[cut...], as: UTF8.self), canOpen: canOpen, visible: visible)
+            return blocks + markdownBlocks(String(decoding: rest[cut...], as: UTF8.self), canOpen: canOpen, file: file, visible: visible)
         }
         (needsWhole, blocks) = (true, [])
-        return markdownBlocks(text, canOpen: canOpen, visible: visible)
+        return markdownBlocks(text, canOpen: canOpen, file: file, visible: visible)
     }
 }
 

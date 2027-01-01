@@ -15,13 +15,20 @@ private let nameWidth: CGFloat = 160
 struct AttachmentList: View {
     let files: [AttachmentItem]
     let session: String
+    /// Those that the keys of the conversation go through, if they do.
+    var row: RowModel?
+    /// Without it, they cannot be looked at from here.
+    let show: ((AttachmentItem) -> Void)?
     /// Without it, the files stay.
     var remove: ((AttachmentItem) -> Void)?
 
     var body: some View {
         FlowRow(spacing: Spacing.standard) {
             ForEach(files, id: \.path) { file in
-                AttachmentChip(file: file, session: session, remove: remove.map { remove in { remove(file) } })
+                AttachmentChip(
+                    file: file, session: session, stop: row?.stop(.file(file.path)),
+                    show: show.map { show in { show(file) } }, remove: remove.map { remove in { remove(file) } }
+                )
             }
         }
     }
@@ -30,10 +37,34 @@ struct AttachmentList: View {
 private struct AttachmentChip: View {
     let file: AttachmentItem
     let session: String
+    let stop: ListStop?
+    let show: (() -> Void)?
     let remove: (() -> Void)?
     @State private var thumbnail: CGImage?
 
     var body: some View {
+        HStack(spacing: Spacing.standard) {
+            if let show {
+                let button = Button(action: show) { content }
+                    .buttonStyle(.bare(radius: Radius.row, ring: .inside))
+                    .accessibilityLabel(L10n.attachShow(name: file.name))
+                if let stop { button.listStop(stop) } else { button }
+            } else {
+                content
+            }
+            if let remove {
+                IconButton(L10n.attachRemove(name: file.name), symbol: "xmark", action: remove)
+            }
+        }
+        .padding(.trailing, remove == nil ? 0 : Spacing.small)
+        .overlay { RoundedRectangle.rounded(Radius.row).stroke(Fill.border, lineWidth: 1) }
+        .help(file.isImage ? file.name : file.path)
+        .task(id: file.path) {
+            if file.isImage { thumbnail = await Pictures.shared.picture(of: file.path, in: session) }
+        }
+    }
+
+    private var content: some View {
         HStack(spacing: Spacing.standard) {
             Group {
                 if let thumbnail {
@@ -52,16 +83,9 @@ private struct AttachmentChip: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: nameWidth, alignment: .leading)
                 .fixedSize()
-            if let remove {
-                IconButton(L10n.attachRemove(name: file.name), symbol: "xmark", action: remove)
-            }
         }
-        .padding(.trailing, remove == nil ? Spacing.standard : 0)
-        .overlay { RoundedRectangle.rounded(Radius.row).stroke(Fill.border, lineWidth: 1) }
-        .help(file.isImage ? file.name : file.path)
-        .task(id: file.path) {
-            if file.isImage { thumbnail = await Pictures.shared.picture(of: file.path, in: session) }
-        }
+        .padding(.trailing, Spacing.standard)
+        .contentShape(Rectangle())
     }
 }
 

@@ -521,6 +521,10 @@
           "session": "text",
           "talk": "text"
         },
+        "showAttachment": {
+          "path": "text",
+          "session": "text"
+        },
         "showBotFile": {
           "file": "u32",
           "sheet": "text"
@@ -535,6 +539,10 @@
         },
         "showErrand": {
           "errand": "text",
+          "session": "text"
+        },
+        "showFile": {
+          "place": "text",
           "session": "text"
         },
         "showGiven": {
@@ -980,6 +988,7 @@
         "attachments": "[AttachmentItem]",
         "branches": "BranchList?",
         "canSendQueued": "bool",
+        "canShowFiles": "bool",
         "commands": "CommandSheet?",
         "comments": "u32",
         "completion": "CompletionList?",
@@ -1219,6 +1228,7 @@
     },
     "ErrandsSnapshot": {
       "fields": {
+        "canShowFiles": "bool",
         "errands": "[ErrandItem]",
         "given": "GivenItem?",
         "grows": "Growth?",
@@ -2299,7 +2309,9 @@
         "busy": {},
         "elsewhere": {},
         "gone": {},
+        "noFile": {},
         "notShown": {},
+        "outside": {},
         "unknown": {}
       },
       "else": "busy"
@@ -3067,6 +3079,11 @@
         "show": {
           "number": "u64",
           "snapshots": "[Snapshot]"
+        },
+        "showFile": {
+          "asText": "bool",
+          "path": "text",
+          "title": "text"
         },
         "showPanel": {
           "panel": "SidePanel"

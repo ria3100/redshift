@@ -5,6 +5,8 @@
 attach-choose = ファイルを添付…
 attach-choose-button = 添付
 attach-pasted = ペーストした画像
+attach-show = { $name }を表示
+attach-cut = ファイルの初めの部分だけを表示しています
 attach-remove = { $name }を外す
 attach-failed-title = 添付できないファイル
 attach-many-title = ファイルが多すぎます
