@@ -493,6 +493,7 @@
   "FromScreen": [
     {"speaks":{"protocol":7,"accepts":7,"shape":"a","abilities":[]},"version":"a","language":"a","key":"a","type":"hello"},
     {"ticket":"a","type":"return"},
+    {"kept":"a","type":"reopen"},
     {"number":7,"action":{"type":"addProject"},"sent":{"id":"a","after":[]},"type":"act"},
     {"session":"a","writing":{"text":"a","mentions":[],"type":"message"},"revision":{"id":"a","after":[]},"type":"write"},
     {"number":7,"action":{"type":"addProject"},"sent":{"id":"a","after":[]},"type":"giveBack"},
@@ -1433,6 +1434,7 @@
     {"key":"a","type":"greet"},
     {"speaks":{"protocol":7,"accepts":7,"shape":"a","abilities":[]},"version":"a","working":7,"machine":"a","host":"a","now":7,"type":"welcome"},
     {"ticket":"a","type":"ticket"},
+    {"kept":"a","type":"sheets"},
     {"app":7,"type":"taken"},
     {"type":"comeForward"},
     {"type":"pong"},

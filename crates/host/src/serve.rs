@@ -70,6 +70,8 @@ struct Guest {
     ticket: Option<String>,
     /// What it said to have from a connection before.
     returns: Option<String>,
+    /// And which sheets it has open.
+    sheets: Option<String>,
     /// It said hello and has no screen.
     is_command: bool,
     /// It is told something that takes a while.
@@ -306,6 +308,7 @@ fn let_in(stream: &UnixStream, token: Token, role: Role) {
                 screen: None,
                 ticket: None,
                 returns: None,
+                sheets: None,
                 is_command: false,
                 waits: false,
             };
@@ -377,6 +380,9 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
         (_, Heard::Closed) => break_off(guest),
         (None, Heard::Message(FromScreen::Return { ticket })) => {
             with_guest(guest, |guest| guest.returns = Some(ticket));
+        }
+        (None, Heard::Message(FromScreen::Reopen { kept })) => {
+            with_guest(guest, |guest| guest.sheets = Some(kept));
         }
         (None, Heard::Message(message)) if is_command(guest) => obey(guest, &message),
         (Some(_), Heard::Part) | (None, _) => {}
@@ -583,7 +589,8 @@ fn welcome(guest: u64, theirs: &Speaks, language: &str) {
     });
     // One that had the window before may not have left yet.
     shells::leave(at);
-    controller::open_screen(at, language);
+    let sheets = with_guest(guest, |guest| guest.sheets.take()).flatten();
+    controller::open_screen(at, language, sheets.as_deref());
 }
 
 /// Has the app that has the window already come forward, and returns its process.
@@ -621,6 +628,7 @@ fn take(at: ScreenId, message: FromScreen) {
         // Heard before.
         FromScreen::Hello { .. }
         | FromScreen::Return { .. }
+        | FromScreen::Reopen { .. }
         | FromScreen::Ping
         // It came, which is all that counts.
         | FromScreen::Pong

@@ -1355,7 +1355,7 @@ mod tests {
     /// Another Mac's screen.
     fn far() -> ScreenId {
         let far = add_screen().unwrap();
-        open_screen(far, "ja");
+        open_screen(far, "ja", None);
         far
     }
 
@@ -1420,7 +1420,7 @@ mod tests {
                         *to == AT && matches!(what, ToScreen::Ask { .. })
                     };
                     assert!(!on(|state| state.for_screens.iter().any(is_for_window)));
-                    open_screen(AT, "en");
+                    open_screen(AT, "en", None);
                 }
                 asks_the_rest();
                 assert!(has_session("b"));
@@ -1447,7 +1447,7 @@ mod tests {
             !on(|state| state.for_screens.iter().any(asks)),
             "nobody is asked"
         );
-        open_screen(far, "ja");
+        open_screen(far, "ja", None);
         let again = sent(far).remove(0);
         assert_eq!(again.0, first.0);
         assert!(on(|state| state.screens.selected(far) == Some("b")));
@@ -1465,7 +1465,7 @@ mod tests {
         let (id, _) = sent(far).remove(0);
         part_screen(far);
         drop_session("a");
-        open_screen(far, "ja");
+        open_screen(far, "ja", None);
         assert_eq!(sent(far), Vec::new());
         answered(far, &id, Answer::Confirmed);
         assert!(!is_removing("a") && is_quiet());

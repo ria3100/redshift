@@ -902,7 +902,7 @@ mod tests {
                 }
             });
             for at in [AT, self.other] {
-                open_screen(at, "en");
+                open_screen(at, "en", None);
             }
         }
     }

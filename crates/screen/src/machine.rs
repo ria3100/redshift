@@ -16,6 +16,7 @@ use redshift_protocol::message::{FromScreen, Shown, ToScreen};
 use redshift_protocol::opening::Standing;
 
 use crate::alarms::{self, Alarms};
+use crate::connection::Returns;
 use crate::connection::{Said, Silence, State, ends_silence, introduction};
 
 /// After a connection that had lasted.
@@ -382,8 +383,7 @@ struct Line {
     unclear: u32,
     was_open: bool,
     why: Option<Why>,
-    /// For the screen that the host keeps for a while if the connection breaks off.
-    ticket: Option<String>,
+    returns: Returns,
 }
 
 struct Entry {
@@ -597,7 +597,7 @@ impl Machines {
                 unclear: 0,
                 was_open: false,
                 why: None,
-                ticket: None,
+                returns: Returns::default(),
             },
             joins: None,
         }
@@ -1109,10 +1109,11 @@ impl Machines {
         match what {
             Heard::Message(message) => match message.into() {
                 Said::Greeting { key } => {
-                    let says = introduction(line.ticket.as_deref(), &self.language, key);
+                    let says = introduction(&line.returns, &self.language, key);
                     does.extend(says.map(|message| Order::Send { number, message }));
                 }
-                Said::Ticket(ticket) => line.ticket = Some(ticket),
+                Said::Ticket(ticket) => line.returns.ticket = Some(ticket),
+                Said::Sheets(kept) => line.returns.sheets = kept,
                 Said::Welcome {
                     machine,
                     host,

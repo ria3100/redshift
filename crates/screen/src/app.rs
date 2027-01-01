@@ -864,6 +864,10 @@ impl App {
                 }
                 .into(),
                 leaving::Effect::Ask(about, dialog) => Effect::AskToLeave(about, dialog),
+                leaving::Effect::StartHost => {
+                    self.connect(connection::Event::Connects, now, does);
+                    continue;
+                }
                 leaving::Effect::Terminate => Effect::Terminate,
                 leaving::Effect::ReplyToMac => Effect::ReplyToMac,
                 leaving::Effect::InstallUpdate => Effect::InstallUpdate,

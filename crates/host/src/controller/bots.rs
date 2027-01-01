@@ -36,6 +36,7 @@ use redshift_protocol::contract::{
     BotItem, BotSaved, BotSheet, BotSheetPurpose, BotSymbol, MemoryPage, MemorySheet,
 };
 use redshift_protocol::message::{SelectedBot, ToScreen};
+use serde::{Deserialize, Serialize};
 
 #[derive(Default)]
 pub(crate) struct Bots {
@@ -196,16 +197,43 @@ pub(super) fn copy_of(folder: &str, read: &Read, look: &Look) -> Bot {
     }
 }
 
+/// The bot that has a memory.
+#[derive(Clone, Serialize, Deserialize)]
+struct Owner {
+    /// `None` if it is the user's own.
+    project: Option<String>,
+    folder: String,
+}
+
 /// What a bot remembers as it was read for the user.
 pub(crate) struct Remembered {
     id: String,
+    owner: Owner,
     bot: BotItem,
     memory: Memory,
     pages: Vec<Page>,
     problem: Option<String>,
 }
 
+/// A memory that is shown, for the next host.
+#[derive(Serialize, Deserialize)]
+pub(super) struct KeptMemory {
+    id: String,
+    owner: Owner,
+    bot: BotItem,
+    pages: Vec<MemoryPage>,
+}
+
 impl Remembered {
+    pub(super) fn kept(&self) -> KeptMemory {
+        KeptMemory {
+            id: self.id.clone(),
+            owner: self.owner.clone(),
+            bot: self.bot.clone(),
+            pages: self.item().pages,
+        }
+    }
+
     pub(crate) fn item(&self) -> MemorySheet {
         MemorySheet {
             id: self.id.clone(),
@@ -504,14 +532,15 @@ impl State {
             }
             Action::ShowMemory { project, bot } => {
                 self.reveal_sheets(at);
-                self.show_memory(at, project.as_deref(), &bot);
+                self.show_memory(at, project, bot);
             }
             Action::ShowSessionMemory { session, errand } => {
-                if let Some(memory) = self.memory_in(&session, errand.as_deref())
+                if let Some(owner) = self.owner_in(&session, errand.as_deref())
+                    && let Some(memory) = self.memory_of(&owner)
                     && let Some(bot) = self.bot_in(&session, errand.as_deref())
                 {
                     self.reveal_sheets(at);
-                    show(at, memory, bot);
+                    show(at, owner, memory, bot);
                 }
             }
             Action::SaveMemory { sheet, pages } => self.save_memory(at, sheet, pages),
@@ -749,18 +778,53 @@ impl State {
 
     /// The memory of the session's bot, or of the one on an errand.
     fn memory_in(&self, session: &str, errand: Option<&str>) -> Option<Memory> {
+        self.memory_of(&self.owner_in(session, errand)?)
+    }
+
+    fn owner_in(&self, session: &str, errand: Option<&str>) -> Option<Owner> {
         let entry = self.workspace.session(session)?;
-        let Some(errand) = errand else {
-            return memory_at(&self.bot_at(entry).ok()??);
+        let (is_own, folder) = match errand {
+            Some(errand) => match &self.errand(session, errand)?.helper.as_ref()?.bot {
+                BotRef::Own(folder) => (true, folder),
+                BotRef::Project(folder) => (false, folder),
+            },
+            None => match &entry.project_bot {
+                Some(bot) => (false, &bot.id),
+                None => (true, entry.bot.as_ref()?),
+            },
         };
+        Some(Owner {
+            project: (!is_own).then(|| entry.project.clone()),
+            folder: folder.clone(),
+        })
+    }
+
+    fn memory_of(&self, owner: &Owner) -> Option<Memory> {
         let root = profile::bots();
-        match &self.errand(session, errand)?.helper.as_ref()?.bot {
-            BotRef::Own(folder) => Memory::of_own(&root, folder),
-            BotRef::Project(folder) => {
-                let project = self.workspace.project(&entry.project)?;
-                Memory::of_project(&root, &project.path, folder)
+        match &owner.project {
+            Some(project) => {
+                let project = self.workspace.project(project)?;
+                Memory::of_project(&root, &project.path, &owner.folder)
             }
+            None => Memory::of_own(&root, &owner.folder),
         }
+    }
+
+    /// As it was shown by the last host.
+    pub(super) fn as_shown(&self, kept: KeptMemory) -> Option<Remembered> {
+        let memory = self.memory_of(&kept.owner)?;
+        let pages = kept.pages.into_iter().map(|page| Page {
+            file: page.file,
+            text: page.text,
+        });
+        Some(Remembered {
+            id: kept.id,
+            owner: kept.owner,
+            bot: kept.bot,
+            memory,
+            pages: pages.collect(),
+            problem: None,
+        })
     }
 
     /// The bot of the session, as long as its card in the sidebar can be edited.
@@ -871,31 +935,25 @@ impl State {
         });
     }
 
-    fn show_memory(&self, at: ScreenId, project: Option<&str>, folder: &str) {
-        let root = profile::bots();
-        let (found, memory, look) = match project {
+    fn show_memory(&self, at: ScreenId, project: Option<String>, folder: String) {
+        let (found, look) = match &project {
             Some(id) => {
                 let Some(project) = self.workspace.project(id) else {
                     return;
                 };
-                (
-                    self.bots.of(Some(project)).iter(),
-                    Memory::of_project(&root, &project.path, folder),
-                    look_of(project, folder),
-                )
+                let found = self.bots.of(Some(project)).iter();
+                (found, look_of(project, &folder))
             }
-            None => (
-                self.bots.own.iter(),
-                Memory::of_own(&root, folder),
-                own_look(&self.workspace, folder),
-            ),
+            None => (self.bots.own.iter(), own_look(&self.workspace, &folder)),
         };
         let mut found = found.filter(|found| found.folder == folder);
         let name = found
             .find_map(|found| Some(found.bot.as_ref().ok()?.name.as_str()))
-            .unwrap_or(folder);
-        if let Some(memory) = memory {
-            show(at, memory, snapshot::bot(folder, name, &look));
+            .unwrap_or(&folder);
+        let bot = snapshot::bot(&folder, name, &look);
+        let owner = Owner { project, folder };
+        if let Some(memory) = self.memory_of(&owner) {
+            show(at, owner, memory, bot);
         }
     }
 
@@ -949,7 +1007,7 @@ impl State {
 }
 
 /// Reads the memory and shows it.
-fn show(at: ScreenId, memory: Memory, bot: BotItem) {
+fn show(at: ScreenId, owner: Owner, memory: Memory, bot: BotItem) {
     spawn(move || {
         let pages = memory.pages();
         on_main(move || {
@@ -959,6 +1017,7 @@ fn show(at: ScreenId, memory: Memory, bot: BotItem) {
                         if let Some(screen) = state.screens.get_mut(at) {
                             screen.memory = Some(Remembered {
                                 id: new_id(),
+                                owner,
                                 bot,
                                 memory,
                                 pages,

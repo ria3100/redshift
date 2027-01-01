@@ -46,6 +46,7 @@ pub(crate) mod rewind;
 mod saving;
 pub(crate) mod schedule;
 pub mod screen;
+mod sheets;
 mod show;
 mod start;
 mod stop;

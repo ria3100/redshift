@@ -53,6 +53,7 @@ use redshift_protocol::contract::{
     SkippedTimes,
 };
 use redshift_protocol::message::ToScreen;
+use serde::{Deserialize, Serialize};
 
 /// Seconds between looks at the clock. It may be set, and the Mac may sleep.
 const TICK: f64 = 30.0;
@@ -149,6 +150,36 @@ pub(super) struct Sheet {
     refused: Option<ScheduleRefused>,
     /// It closes once the draft is saved.
     is_saving: bool,
+}
+
+/// A sheet for the next host.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Kept {
+    id: String,
+    schedule: Option<String>,
+    shown: Option<Plan>,
+}
+
+impl Sheet {
+    pub(super) fn kept(&self) -> Kept {
+        Kept {
+            id: self.id.clone(),
+            schedule: self.schedule.clone(),
+            shown: self.shown.clone(),
+        }
+    }
+}
+
+impl std::convert::From<Kept> for Sheet {
+    fn from(kept: Kept) -> Self {
+        Self {
+            id: kept.id,
+            schedule: kept.schedule,
+            shown: kept.shown,
+            refused: None,
+            is_saving: false,
+        }
+    }
 }
 
 /// The runs of a schedule while the user looks at them.
@@ -1831,7 +1862,7 @@ mod tests {
 
     /// The app is there, but not in front.
     fn connect(at: ScreenId) {
-        open_screen(at, "en");
+        open_screen(at, "en", None);
         seen(at, Sight::default());
     }
 

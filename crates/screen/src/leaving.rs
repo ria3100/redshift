@@ -158,6 +158,8 @@ pub enum Effect {
     },
     /// Answered with [`Event::Answered`].
     Ask(About, Dialog),
+    /// Starts a host again, as the user does not quit after all.
+    StartHost,
     /// Has macOS ask the app to quit, after what runs now.
     Terminate,
     /// It waits to hear that the app quits.
@@ -235,7 +237,7 @@ impl Leaving {
         if how.loses_text && self.text != Text::Goes && !waits {
             if self.is_far || !self.quitting.asks(parts, &work) {
                 effects.push(Effect::Send(FromScreen::Hold));
-                return (self.ask_about_text(how, false), effects);
+                return (self.ask_about_text(how, false, host), effects);
             }
             self.text = Text::Next;
         }
@@ -253,9 +255,27 @@ impl Leaving {
         (reply, effects)
     }
 
-    fn ask_about_text(&mut self, how: How, follows: bool) -> Reply {
+    fn ask_about_text(&mut self, how: How, follows: bool, host: Host) -> Reply {
         self.text = Text::Asked { how, follows };
-        Reply::Ask(Dialog::before_discarding())
+        Reply::Ask(if self.has_no_host(host) {
+            Dialog::before_discarding_without_host()
+        } else {
+            Dialog::before_discarding()
+        })
+    }
+
+    /// The app was about to quit, as its host is gone.
+    fn has_no_host(&self, host: Host) -> bool {
+        self.quitting.is_leaving() && !host.own.runs
+    }
+
+    /// Without a host nothing could be saved.
+    fn start_again(&mut self, does: &mut Vec<Effect>) {
+        for timer in [Timer::End, Timer::Gone, Timer::Killed] {
+            self.alarms.drop_wait(timer);
+        }
+        self.quitting.stay();
+        does.push(Effect::StartHost);
     }
 
     /// To [`Reply::Ask`]. The host may be another by now, and its `work` too.
@@ -263,7 +283,7 @@ impl Leaving {
         let mut effects = Vec::new();
         match self.text {
             Text::Next if answer == Answer::Now => {
-                return (self.ask_about_text(How::default(), true), effects);
+                return (self.ask_about_text(How::default(), true, host), effects);
             }
             Text::Asked {
                 how,
@@ -276,6 +296,9 @@ impl Leaving {
                 self.text = Text::Unasked;
                 self.quitting.set_agreed(None);
                 effects.extend([Effect::Send(FromScreen::GoOn), Effect::ForgetUpdate]);
+                if self.has_no_host(host) {
+                    self.start_again(&mut effects);
+                }
                 return (Reply::No, effects);
             }
             Text::Asked { .. } if answer == Answer::Now => self.text = Text::Goes,
@@ -804,6 +827,20 @@ mod tests {
             assert_eq!(trial.answer(Answer::Cancel).0, Reply::No);
             assert_eq!(trial.asked(how, &Work::default()).0, asks());
             assert_eq!(trial.answer(Answer::Now).0, Reply::Now);
+        }
+        // Once the host is gone, one is started for what they keep, and nothing ends that.
+        for event in [Event::Leaves, Event::Stopped] {
+            let mut trial = Trial::new();
+            trial.on(event);
+            trial.host.own.runs = false;
+            let asked = Reply::Ask(Dialog::before_discarding_without_host());
+            assert_eq!(trial.asked(how, &Work::default()).0, asked);
+            let stays = strings(&["GoOn", "ForgetUpdate", "StartHost"]);
+            assert_eq!(trial.answer(Answer::Cancel), (Reply::No, stays));
+            assert_eq!(trial.leaving.quits(), Quits::No);
+            trial.host.own.runs = true;
+            assert_eq!(trial.pass(200), NOTHING);
+            assert_eq!(trial.asked(how, &Work::default()).0, asks());
         }
         // For an update that the user agreed to. Without it the next time is not for that.
         let mut trial = Trial::new();

@@ -1448,6 +1448,9 @@
           "id": "text",
           "of": "u64"
         },
+        "reopen": {
+          "kept": "text"
+        },
         "return": {
           "ticket": "text"
         },
@@ -3400,6 +3403,9 @@
         },
         "reveal": {
           "path": "text"
+        },
+        "sheets": {
+          "kept": "text?"
         },
         "shell": {
           "shell": "text",

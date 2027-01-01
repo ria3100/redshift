@@ -665,6 +665,10 @@ redshift_shape::contract! {
             Return {
                 ticket: String,
             },
+            /// Goes before `Hello` too: the last [`ToScreen::Sheets`], for a host that does not know the screen.
+            Reopen {
+                kept: String,
+            },
             Act {
                 /// Goes up with every action on the connection, for [`ToScreen::Refused`].
                 number: u32,
@@ -816,6 +820,11 @@ redshift_shape::contract! {
             /// is a secret of the two.
             Ticket {
                 ticket: String,
+            },
+            /// The sheets that are open and can be edited, each as it was opened. Only a host reads this: with
+            /// it the next one goes on with them, and what the user typed there can be saved.
+            Sheets {
+                kept: Option<String>,
             },
             /// Another screen is open already, that of the process `app`. Nothing follows.
             Taken {

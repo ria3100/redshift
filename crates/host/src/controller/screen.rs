@@ -20,6 +20,7 @@ use super::operation::Sheet as CommandSheet;
 use super::put_away::Undoable;
 use super::question::Questions;
 use super::schedule::{History, OnlyBot, Sheet as ScheduleSheet};
+use super::sheets::Told;
 use super::show::Feed;
 use super::start::Pick;
 use crate::changes::Changes;
@@ -90,6 +91,7 @@ pub(crate) struct Screen {
     pub(super) schedule_sheet: Option<ScheduleSheet>,
     /// Never beside that sheet.
     pub(super) schedule_history: Option<History>,
+    pub(super) told_sheets: Told,
     /// The agent whose commands the settings show, as something went wrong with it.
     pub(super) guides: Option<AgentId>,
     /// The settings were opened.
@@ -191,6 +193,7 @@ impl Screen {
             command_sheet: None,
             schedule_sheet: None,
             schedule_history: None,
+            told_sheets: Told::default(),
             guides: None,
             shows_settings: false,
             begins: None,
@@ -455,6 +458,10 @@ mod tests {
 
         fn screen(&self, at: ScreenId) -> &Screen {
             self.state.screens.get(at).unwrap()
+        }
+
+        fn screen_mut(&mut self, at: ScreenId) -> &mut Screen {
+            self.state.screens.get_mut(at).unwrap()
         }
 
         /// Wherever they show.
@@ -1337,6 +1344,89 @@ mod tests {
         save(&mut app, other, "two");
         assert_eq!(app.commands(other), None);
         assert_eq!(app.state.workspace.projects[0].setup, "two");
+    }
+
+    /// What the next host is given of the sheets of `at`, which has none yet.
+    fn hand_over(app: &mut App, at: ScreenId) -> Option<String> {
+        app.state.tell_sheets(at);
+        let screen = app.screen_mut(at);
+        let Told::Of(kept) = std::mem::take(&mut screen.told_sheets) else {
+            panic!("the app was not told");
+        };
+        (screen.command_sheet, screen.schedule_sheet, screen.memory) = (None, None, None);
+        kept
+    }
+
+    #[test]
+    fn open_sheets_go_on_with_the_next_host() {
+        let mut app = App::new();
+        let at = app.other;
+        assert_eq!(hand_over(&mut app, at), None);
+        let project = app.state.workspace.projects[0].id.clone();
+        app.state.perform(at, Action::EditCommands { project });
+        app.state
+            .perform(at, Action::EditSchedule { schedule: None });
+        let before = app.commands(at).unwrap();
+        let schedule = app.state.schedule_sheet(app.screen(at)).unwrap();
+        let kept = hand_over(&mut app, at);
+        assert_eq!(app.commands(at), None);
+        app.state.reopen_sheets(at, kept.as_deref());
+        assert_eq!(app.commands(at).as_ref(), Some(&before));
+        let sheet = app.state.schedule_sheet(app.screen(at)).unwrap();
+        assert_eq!(sheet.id, schedule.id);
+
+        // Once it is there, this host knows better.
+        app.state.perform(
+            at,
+            Action::CloseCommands {
+                sheet: before.id.clone(),
+            },
+        );
+        app.state.reopen_sheets(at, kept.as_deref());
+        assert_eq!(app.commands(at), None);
+
+        // What was changed since is not saved over, but for the same.
+        let save = |app: &mut App, setup: &str| {
+            let action = Action::SaveCommands {
+                sheet: before.id.clone(),
+                setup: setup.into(),
+                cleanup: String::new(),
+                operations: Vec::new(),
+            };
+            app.state.perform(at, action);
+        };
+        for (setup, is_saved) in [("one", true), ("two", false)] {
+            app.screen_mut(at).told_sheets = Told::Never;
+            app.state.reopen_sheets(at, kept.as_deref());
+            app.state.workspace.projects[0].setup = "one".into();
+            save(&mut app, setup);
+            assert_eq!(app.commands(at).is_none(), is_saved, "{setup}");
+        }
+        app.screen_mut(at).told_sheets = Told::Never;
+        app.state.reopen_sheets(at, Some("?"));
+    }
+
+    #[test]
+    fn a_memory_goes_on_with_the_next_host() {
+        let mut app = App::new();
+        let at = app.other;
+        let sheet = r#"{"memory":{"id":"m","owner":{"project":null,"folder":"review"},
+            "bot":{"id":"review","name":"Review","symbol":{"type":"glasses"}},
+            "pages":[{"file":"MEMORY.md","text":"- a\n"}]},"commands":null,"schedule":null}"#;
+        app.screen_mut(at).told_sheets = Told::Never;
+        app.state.reopen_sheets(at, Some(sheet));
+        let shown = app.screen(at).memory.as_ref().unwrap().item();
+        assert_eq!((&*shown.id, &*shown.pages[0].text), ("m", "- a\n"));
+        let kept = hand_over(&mut app, at).unwrap();
+        let compact: serde_json::Value = serde_json::from_str(sheet).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&kept).unwrap(),
+            compact
+        );
+        // Nothing beside the memories can be meant.
+        app.state
+            .reopen_sheets(at, Some(&sheet.replace("\"review\"}", "\"../x\"}")));
+        assert!(app.screen(at).memory.is_none());
     }
 
     #[test]

@@ -857,6 +857,7 @@ pub(crate) fn carry_out(from: HostId, what: ToScreen<Shown>) {
         ToScreen::Greet { .. }
         | ToScreen::Welcome { .. }
         | ToScreen::Ticket { .. }
+        | ToScreen::Sheets { .. }
         | ToScreen::Menus { .. }
         | ToScreen::Taken { .. }
         | ToScreen::Pong

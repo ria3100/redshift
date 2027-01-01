@@ -86,6 +86,15 @@ impl Dialog {
 
     /// What the user typed in a sheet or a dialog of the app would be lost.
     pub fn before_discarding() -> Self {
+        Self::about_discarding(tr!("dialog-discard-quit"))
+    }
+
+    /// As well, and the host is gone. To keep it, that starts again.
+    pub fn before_discarding_without_host() -> Self {
+        Self::about_discarding(tr!("dialog-discard-stopped"))
+    }
+
+    fn about_discarding(message: String) -> Self {
         let keep = Choice::Cancel {
             label: tr!("dialog-discard-keep"),
         };
@@ -94,7 +103,7 @@ impl Dialog {
         };
         Self {
             title: tr!("dialog-discard-title"),
-            message: tr!("dialog-discard-quit"),
+            message,
             choices: vec![(keep, Answer::Cancel), (discard, Answer::Now)],
             otherwise: Answer::Cancel,
         }

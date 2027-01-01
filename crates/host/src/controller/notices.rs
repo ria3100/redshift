@@ -449,7 +449,7 @@ mod tests {
     }
 
     fn connect(at: ScreenId, in_view: bool) {
-        open_screen(at, "en");
+        open_screen(at, "en", None);
         set_front(at, true);
         let sight = Sight {
             is_active: in_view,
@@ -738,7 +738,7 @@ mod tests {
         let unseen = on(|state| state.workspace.session("c").unwrap().unseen);
         assert_eq!(unseen, Some(Outcome::Done), "it is still new");
         part_screen(AT);
-        open_screen(AT, "en");
+        open_screen(AT, "en", None);
         let standing = on(|state| take(state, AT))
             .into_iter()
             .find_map(|what| match what {
@@ -780,7 +780,7 @@ mod tests {
             let _app = App::new();
             happens("a", Alert::Done);
             happens("b", Alert::Done);
-            open_screen(AT, "en");
+            open_screen(AT, "en", None);
             assert_eq!(told(AT), [], "not known yet");
             connect(AT, in_view);
             let all = [of("a", Alert::Done), of("b", Alert::Done)];
@@ -964,7 +964,7 @@ mod tests {
             state.workspace.sessions.retain(|session| session.id != "b");
             state.refresh();
         });
-        open_screen(AT, "en");
+        open_screen(AT, "en", None);
         let mut standing = on(|state| take(state, AT))
             .into_iter()
             .find_map(|what| match what {

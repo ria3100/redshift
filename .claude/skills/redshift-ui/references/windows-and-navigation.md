@@ -26,7 +26,8 @@
   run, it asks whether to quit, and there is nothing to wait for.
 - A sheet or a dialog does not hold up quitting. If something in it was changed, a question comes over it, after that about
   the work: “Discard” is red, and Return keeps the text, the sheet and the app. Every sheet with fields has `holdsText`, and
-  asks by the same answer when it is cancelled (`asksToDiscard`).
+  asks by the same answer when it is cancelled (`asksToDiscard`). If Redshift was stopped from elsewhere, the question says
+  that it starts again if the text is kept. The sheet stays with its text if the host is started again.
 - While the app waits for that, a line at the top of the chat's panel says so (`Departure.swift`), whatever is selected. It
   says too if a session waits for the user, with a button that goes round those, if a program runs in the terminal that the
   question did not name, if changes cannot be saved, or if a dialog is open. The same line is

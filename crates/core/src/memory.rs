@@ -114,8 +114,14 @@ fn appended(text: &str, more: &str, between: &str) -> String {
 /// What to write when the user made `edited` from `base` and the file says `now`: what was
 /// remembered since is kept. `None` if the file was changed in another way.
 pub fn merged(base: &str, edited: &str, now: &str) -> Option<String> {
-    let added = now.strip_prefix(base)?.trim();
     let edited = edited.trim();
+    // It may be there already, if the app did not hear that it was saved.
+    let is_there = now.trim() == edited;
+    let added = if is_there {
+        ""
+    } else {
+        now.strip_prefix(base)?.trim()
+    };
     let parts = [edited, added].into_iter().filter(|part| !part.is_empty());
     let mut text = parts.collect::<Vec<_>>().join("\n");
     if !text.is_empty() {
@@ -219,6 +225,11 @@ mod tests {
         assert_eq!(merged(base, "", base).unwrap(), "");
         assert_eq!(merged("- a", "- x", "- a\n- c\n").unwrap(), "- x\n- c\n");
         assert_eq!(merged(base, "- x", "- b\n"), None);
+        assert_eq!(
+            merged(base, "- a\n- b\n", "- a\n- b\n").unwrap(),
+            "- a\n- b\n"
+        );
+        assert_eq!(merged(base, "- x", "- x\n").unwrap(), "- x\n");
     }
 
     #[test]

@@ -99,7 +99,7 @@ impl Seen {
 }
 
 /// The user of a screen that is there now reads `language`.
-pub fn open_screen(at: ScreenId, language: &str) {
+pub fn open_screen(at: ScreenId, language: &str, sheets: Option<&str>) {
     with(|state| {
         // The connection before this one may not be known to have ended.
         state.break_off_brings(at);
@@ -111,6 +111,7 @@ pub fn open_screen(at: ScreenId, language: &str) {
         screen.is_between = screen.selected.is_none();
         screen.go_on();
         screen.copies.forget_all();
+        state.reopen_sheets(at, sheets);
         state.send_standing(at);
         state.send_all(at);
     });
@@ -464,6 +465,7 @@ impl State {
     }
 
     fn refresh_screen(&mut self, at: ScreenId) {
+        self.tell_sheets(at);
         let is_new = |screen: &Screen| screen.feed.sent.is_none();
         if self.screens.get(at).is_some_and(is_new) {
             return self.send_whole(at);
@@ -1453,7 +1455,7 @@ mod tests {
             state.tell_user(None, || ("t".into(), "m".into()));
         });
         assert_eq!(on(|state| take(state, AT)), []);
-        open_screen(AT, "ja-JP");
+        open_screen(AT, "ja-JP", None);
         let all = on(|state| take(state, AT));
         assert_eq!(
             (titles(&all), snapshots(&all).count()),
@@ -1490,7 +1492,7 @@ mod tests {
         };
         say("one");
         part_screen(AT);
-        open_screen(AT, "en");
+        open_screen(AT, "en", None);
         let first = next();
         assert_eq!((chats(&first), snapshots(&first).count()), (vec![], 2));
         on(|state| state.screens.get_mut(AT).unwrap().is_front = true);

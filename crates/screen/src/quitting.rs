@@ -238,6 +238,11 @@ impl Quitting {
         self.stage = Stage::Leaves;
     }
 
+    /// The user does not quit after all, though the host is gone.
+    pub fn stay(&mut self) {
+        *self = Self::default();
+    }
+
     pub fn welcomed(&self) -> Greeting {
         match self.stage {
             Stage::Ends => Greeting::End,

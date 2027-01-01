@@ -1080,7 +1080,7 @@ mod tests {
     fn a_shell_that_was_opened_from_another_mac_is_guarded_as_one_of_this() {
         let _app = App::new();
         let far = add_screen().unwrap();
-        open_screen(far, "en");
+        open_screen(far, "en", None);
         let session = "a".into();
         perform(far, Action::SelectSession { session });
         let id = open_at(far);

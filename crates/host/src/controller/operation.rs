@@ -28,6 +28,7 @@ use redshift_protocol::contract::{
     RunItem, RunState,
 };
 use redshift_protocol::message::{Named, Question, ToScreen};
+use serde::{Deserialize, Serialize};
 
 /// The last run of an operation in a session.
 pub(crate) struct Entry {
@@ -75,7 +76,36 @@ pub(super) struct Sheet {
     problem: Option<String>,
 }
 
-#[derive(PartialEq)]
+/// A sheet for the next host.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Kept {
+    id: String,
+    project: String,
+    shown: Commands,
+}
+
+impl Sheet {
+    pub(super) fn kept(&self) -> Kept {
+        Kept {
+            id: self.id.clone(),
+            project: self.project.clone(),
+            shown: self.shown.clone(),
+        }
+    }
+}
+
+impl From<Kept> for Sheet {
+    fn from(kept: Kept) -> Self {
+        Self {
+            id: kept.id,
+            project: kept.project,
+            shown: kept.shown,
+            problem: None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Commands {
     setup: String,
     cleanup: String,
@@ -89,6 +119,25 @@ impl Commands {
             cleanup: project.cleanup.clone(),
             operations: project.operations.clone(),
         }
+    }
+
+    fn wanted(setup: &str, cleanup: &str, operations: Vec<OperationDraft>) -> Result<Self, String> {
+        let operations = operations.into_iter().map(operation).collect();
+        let operations = tidy(operations).map_err(|names| {
+            let names: Vec<_> = names.iter().map(|name| visible(name)).collect();
+            tr!("operation-edit-missing", names = names.join(", "))
+        })?;
+        Ok(Self {
+            setup: setup.trim().to_owned(),
+            cleanup: cleanup.trim().to_owned(),
+            operations,
+        })
+    }
+
+    fn save(self, project: &mut Project) {
+        project.setup = self.setup;
+        project.cleanup = self.cleanup;
+        project.operations = self.operations;
     }
 }
 
@@ -274,11 +323,15 @@ impl State {
                 let Some(project) = self.workspace.project_mut(&open.project) else {
                     return;
                 };
-                let saved = if Commands::of(project) == open.shown {
-                    save_commands(project, &setup, &cleanup, operations)
-                } else {
-                    Err(tr!("operation-edit-changed"))
-                };
+                let saved = Commands::wanted(&setup, &cleanup, operations).and_then(|wanted| {
+                    let now = Commands::of(project);
+                    // The host may have ended right after it saved them.
+                    if now != open.shown && now != wanted {
+                        return Err(tr!("operation-edit-changed"));
+                    }
+                    wanted.save(project);
+                    Ok(())
+                });
                 if let Err(problem) = saved
                     && let Some(screen) = self.screens.get_mut(at)
                 {
@@ -772,23 +825,6 @@ fn named<'a>(runs: impl DoubleEndedIterator<Item = &'a Entry>) -> Vec<Named> {
             name: visible(&entry.operation.name).into_owned(),
         })
         .collect()
-}
-
-/// Changes nothing if it fails, and says why.
-fn save_commands(
-    project: &mut Project,
-    setup: &str,
-    cleanup: &str,
-    operations: Vec<OperationDraft>,
-) -> Result<(), String> {
-    let operations = operations.into_iter().map(operation).collect();
-    project.operations = tidy(operations).map_err(|names| {
-        let names: Vec<_> = names.iter().map(|name| visible(name)).collect();
-        tr!("operation-edit-missing", names = names.join(", "))
-    })?;
-    setup.trim().clone_into(&mut project.setup);
-    cleanup.trim().clone_into(&mut project.cleanup);
-    Ok(())
 }
 
 impl Entry {

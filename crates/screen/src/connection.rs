@@ -313,6 +313,7 @@ pub(crate) enum Said {
         key: String,
     },
     Ticket(String),
+    Sheets(Option<String>),
     Welcome {
         version: String,
         machine: Option<String>,
@@ -332,6 +333,7 @@ impl From<ToScreen<Shown>> for Said {
         match message {
             ToScreen::Greet { key } => Self::Greeting { key },
             ToScreen::Ticket { ticket } => Self::Ticket(ticket),
+            ToScreen::Sheets { kept } => Self::Sheets(kept),
             ToScreen::Welcome {
                 speaks,
                 version,
@@ -367,8 +369,7 @@ pub struct Connection {
     failures: u32,
     /// A host that had let this app in is gone, and there was none since.
     is_lost: bool,
-    /// For the screen that the host keeps for a while if the connection breaks off.
-    ticket: Option<String>,
+    returns: Returns,
     /// Of the host that last let this app in.
     version: Option<Version>,
     /// By which the host is known.
@@ -388,7 +389,7 @@ impl Connection {
             ending: None,
             failures: 0,
             is_lost: false,
-            ticket: None,
+            returns: Returns::default(),
             version: None,
             host: None,
             state: State::default(),
@@ -519,6 +520,11 @@ impl Connection {
     /// As the user wants it.
     fn connect(&mut self, now: Instant, does: &mut Vec<Effect>) {
         self.is_lost = false;
+        // The app was about to quit, and the user stays.
+        if self.state.is_open && !self.is_open() {
+            self.show_closed(does);
+            does.push(Effect::LoseShells);
+        }
         self.begin(now, does);
     }
 
@@ -632,10 +638,11 @@ impl Connection {
     fn told(&mut self, said: Said, quits: Quits, does: &mut Vec<Effect>) {
         match said {
             Said::Greeting { key } => {
-                let says = introduction(self.ticket.as_deref(), &self.language, key);
+                let says = introduction(&self.returns, &self.language, key);
                 does.extend(says.map(Effect::Send));
             }
-            Said::Ticket(ticket) => self.ticket = Some(ticket),
+            Said::Ticket(ticket) => self.returns.ticket = Some(ticket),
+            Said::Sheets(kept) => self.returns.sheets = kept,
             Said::Welcome { version, host, .. } => {
                 self.version = Some(Version::of(&version));
                 self.host = host;
@@ -863,22 +870,31 @@ impl Connection {
     }
 }
 
-/// What a host is told once it has greeted. `ticket` is for the screen that it may have kept.
+/// What the last host told for the next connection.
+#[derive(Default)]
+pub(crate) struct Returns {
+    /// For the screen that the host keeps for a while if the connection breaks off.
+    pub(crate) ticket: Option<String>,
+    /// For a host that does not know the screen.
+    pub(crate) sheets: Option<String>,
+}
+
+/// What a host is told once it has greeted.
 pub(crate) fn introduction(
-    ticket: Option<&str>,
+    returns: &Returns,
     language: &str,
     key: String,
 ) -> impl Iterator<Item = FromScreen> {
-    let returns = ticket.map(|ticket| FromScreen::Return {
-        ticket: ticket.to_owned(),
-    });
+    let Returns { ticket, sheets } = returns;
+    let ticket = ticket.clone().map(|ticket| FromScreen::Return { ticket });
+    let sheets = sheets.clone().map(|kept| FromScreen::Reopen { kept });
     let hello = FromScreen::Hello {
         speaks: Speaks::own(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         language: language.to_owned(),
         key,
     };
-    returns.into_iter().chain([hello])
+    ticket.into_iter().chain(sheets).chain([hello])
 }
 
 /// Whether the main thread of the host said something, or nobody is left to wait for.
@@ -1383,6 +1399,21 @@ mod tests {
             said[1..],
             [r#"send Return { ticket: "t" }"#, "send Hello ja l"]
         );
+    }
+
+    #[test]
+    fn the_sheets_that_are_open_go_to_the_next_host() {
+        let mut trial = Trial::connected();
+        for (kept, returns) in [(Some("s"), true), (None, false)] {
+            let kept = kept.map(str::to_owned);
+            trial.say(ToScreen::Sheets { kept });
+            trial.hear(Heard::Closed);
+            trial.opened();
+            let said = trial.say(ToScreen::Greet { key: "l".into() });
+            let has = said.iter().any(|it| it.contains("Reopen"));
+            assert_eq!(has, returns, "{said:?}");
+            assert!(said.last().unwrap().contains("Hello"), "{said:?}");
+        }
     }
 
     #[test]

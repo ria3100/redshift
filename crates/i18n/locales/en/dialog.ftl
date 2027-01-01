@@ -8,6 +8,7 @@ dialog-discard-title = Discard what you entered?
 dialog-discard-keep = Keep Editing
 dialog-discard-button = Discard
 dialog-discard-quit = What you entered in an open sheet or dialog is not saved yet. Redshift quits if you discard it.
+dialog-discard-stopped = Redshift was stopped, and what you entered is not saved yet. If you keep editing, it starts again.
 dialog-add-project-button = Add Project
 dialog-add-project-message = Choose the folder agents will work in.
 dialog-remove-project-title = Remove “{ $name }” from Redshift?
