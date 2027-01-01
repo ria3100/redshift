@@ -16,12 +16,13 @@ use redshift_screen::connection::State;
 use crate::swift_ui::{Finding, SwiftView};
 
 /// The parts of the window.
-const WINDOW: [Part; 5] = [
+const WINDOW: [Part; 6] = [
     Part::Sidebar,
     Part::Chat,
     Part::Changes,
     Part::Terminal,
     Part::Errands,
+    Part::Pull,
 ];
 
 thread_local! {
@@ -113,13 +114,15 @@ pub(crate) fn make(perform: fn(Action)) -> Option<Views> {
     if !is_ready {
         return None;
     }
-    let [sidebar, chat, changes, terminal, errands] = WINDOW.map(|part| make_part(part, perform));
+    let [sidebar, chat, changes, terminal, errands, pull] =
+        WINDOW.map(|part| make_part(part, perform));
     Some(Views {
         sidebar: sidebar?,
         chat: chat?,
         beside: vec![
             (SidePanel::Changes, changes?),
             (SidePanel::Errand, errands?),
+            (SidePanel::Pull, pull?),
         ],
         terminal: terminal?,
     })

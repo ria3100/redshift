@@ -196,6 +196,7 @@ mod ffi {
             json: *const u8,
             len: usize,
         ) -> *mut c_void;
+        pub(super) fn redshift_ui_pull_view(view: u64, json: *const u8, len: usize) -> *mut c_void;
         pub(super) fn redshift_ui_settings_view(
             view: u64,
             json: *const u8,
@@ -370,9 +371,9 @@ impl SwiftView {
             Part::Changes => ffi::redshift_ui_changes_view,
             Part::Terminal => ffi::redshift_ui_terminal_view,
             Part::Errands => ffi::redshift_ui_errands_view,
+            Part::Pull => ffi::redshift_ui_pull_view,
             Part::Settings => ffi::redshift_ui_settings_view,
-            // No screen shows the pull request yet.
-            Part::Pull | Part::Unknown => return None,
+            Part::Unknown => return None,
         };
         let id = register_view(handler);
         // SAFETY: The constructor reads `len` bytes of `json` and returns a +1 retained NSView, or

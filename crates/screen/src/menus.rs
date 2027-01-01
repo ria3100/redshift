@@ -33,6 +33,7 @@ pub enum Command {
     ShowSessions,
     ShowSchedules,
     ToggleChanges,
+    TogglePull,
     ToggleTerminal,
     NextWaiting,
     PreviousSession,
@@ -353,6 +354,7 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         | Command::AddProject
         | Command::ToggleSidebar
         | Command::ToggleChanges
+        | Command::TogglePull
         | Command::ToggleTerminal => true,
         Command::NewSession | Command::NewSessionInFolder | Command::NewSchedule => {
             !menus.projects.is_empty()
@@ -515,6 +517,7 @@ impl Command {
                 | Self::ShowSessions
                 | Self::ShowSchedules
                 | Self::ToggleChanges
+                | Self::TogglePull
                 | Self::ToggleTerminal
                 | Self::NextWaiting
                 | Self::PreviousSession
@@ -656,6 +659,7 @@ impl Command {
             | Self::ShowSessions
             | Self::ShowSchedules
             | Self::ToggleChanges
+            | Self::TogglePull
             | Self::ToggleTerminal
             | Self::NextWaiting
             | Self::PreviousSession
@@ -718,7 +722,7 @@ mod tests {
 
     use super::*;
 
-    fn all() -> [Command; 63] {
+    fn all() -> [Command; 64] {
         [
             Command::OpenLicenses,
             Command::OpenSettings,
@@ -734,6 +738,7 @@ mod tests {
             Command::ShowSessions,
             Command::ShowSchedules,
             Command::ToggleChanges,
+            Command::TogglePull,
             Command::ToggleTerminal,
             Command::NextWaiting,
             Command::PreviousSession,
@@ -795,7 +800,7 @@ mod tests {
     ];
 
     /// Those that can be chosen whenever there is a connection.
-    const ALWAYS: [Command; 9] = [
+    const ALWAYS: [Command; 10] = [
         Command::OpenLicenses,
         Command::OpenSettings,
         Command::QuitAndStop,
@@ -804,6 +809,7 @@ mod tests {
         Command::ShowSessions,
         Command::ShowSchedules,
         Command::ToggleChanges,
+        Command::TogglePull,
         Command::ToggleTerminal,
     ];
 
@@ -1338,6 +1344,7 @@ mod tests {
             Command::FindPrevious,
             Command::ToggleSidebar,
             Command::ToggleChanges,
+            Command::TogglePull,
             Command::ToggleTerminal,
             Command::Allow,
             Command::Deny,

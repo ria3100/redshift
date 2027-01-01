@@ -370,7 +370,7 @@ struct ChatScreen: View {
             if let session = model.snapshot.session {
                 RunControls(session: session, size: isTight ? .tight : barWidth < compactBar ? .compact : .full) { rust.send($0) }
                 if let publish = session.publish {
-                    PublishControls(publish: publish, session: session.id, hasRoom: barWidth >= roomyBar) { rust.send($0) }
+                    PublishControls(publish: publish, showsPull: model.snapshot.panels.beside == .pull, session: session.id, hasRoom: barWidth >= roomyBar) { rust.send($0) }
                 }
                 WatchControls(session: session) { rust.send($0) }.id(session.id)
                 if barWidth >= compactBar {

@@ -1,0 +1,53 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+pull-title = PR
+pull-close = PR を閉じる
+pull-toggle = PR を表示／非表示
+pull-browser = ブラウザで開く
+pull-none = PR なし
+pull-none-help = このブランチの PR をここに表示します
+pull-loading = PR を読み込み中…
+pull-old = 前に読み込んだ内容を表示中
+pull-by = { $author } · { $base } ← { $head }
+pull-ghost = 削除されたアカウント
+pull-ready = マージ可能
+pull-checking = GitHub が確認中
+pull-unclear = マージできるかわかりません
+pull-rests = GitHub の利用上限が近いため休止中
+pull-rests-help = 15分以内にもう一度問い合わせます
+pull-blocked = GitHub の設定により、まだマージできません
+pull-behind = ベースブランチの取り込みが必要
+pull-failed = 失敗: { $names }
+pull-held = 取り消し、または人の対応待ち: { $names }
+pull-running = 実行中: { $names }
+pull-missing = 未開始: { $names }
+pull-changes-requested = 変更を依頼した人: { $names }
+pull-lacks-approval = 必要なレビューがまだ済んでいません
+pull-no-permission = マージする権限なし
+pull-queue = マージは GitHub のキューで行われます
+pull-auto = 自動マージを予約済み
+pull-reviewers = レビューした人
+pull-approved = レビュー OK
+pull-requested = 変更を依頼
+pull-description = 説明
+pull-no-description = 説明なし
+pull-checks = チェック
+pull-no-checks = チェックなし
+pull-all-passed = すべてのチェックが成功
+pull-required = 必須
+pull-check-open = { $name } をブラウザで開く
+pull-comments = コメント
+pull-no-comments = コメントなし
+pull-resolved = 解決済み
+pull-outdated = 古いコード
+pull-hidden = GitHub で非表示
+pull-edited = 編集済み
+pull-comment-open = { $author } のコメントをブラウザで開く
+pull-more = GitHub には続きがあります
+pull-had-hidden = GitHub で表示されない部分は除いてあります
+pull-passed = { $count } 件のチェックが成功
+pull-unread-failures = GitHub にはほかに { $count } 件の失敗があります
+pull-unresolved = 未解決のレビューコメント: { $count } 件
+pull-commits = { $count } 件のコミット

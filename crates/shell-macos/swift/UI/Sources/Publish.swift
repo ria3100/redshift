@@ -10,6 +10,7 @@ private let troubleWidth: CGFloat = 340
 /// The pull request, one button that goes as far as it can, and a menu with each step.
 struct PublishControls: View {
     let publish: PublishItem
+    let showsPull: Bool
     let session: String
     /// Without it, the button is only a symbol.
     let hasRoom: Bool
@@ -29,7 +30,7 @@ struct PublishControls: View {
                     ForEach(publish.steps, id: \.step) { item in
                         Button { take(item) } label: {
                             Text(title(item.step))
-                            if let obstacle = item.obstacle { Text(reason(obstacle)) }
+                            if let obstacle = item.obstacle { Text(obstacle.reason) }
                         }
                         .disabled(item.obstacle != nil)
                     }
@@ -49,7 +50,7 @@ struct PublishControls: View {
 
     private func main(_ next: StepItem) -> some View {
         let label = next.step == .push ? L10n.publishPushCount(count: Int(publish.unpushed)) : title(next.step)
-        let about = next.obstacle.map(reason) ?? help(next.step)
+        let about = next.obstacle.map(\.reason) ?? help(next.step)
         return Button { take(next) } label: {
             if hasRoom {
                 Text(label).materialInk()
@@ -99,8 +100,52 @@ struct PublishControls: View {
         }
     }
 
-    private func reason(_ obstacle: StepObstacle) -> String {
-        switch obstacle {
+    private func take(_ item: StepItem) { send(.takeStep(session: session, step: item.step)) }
+
+    private func chip(_ pull: PullItem) -> some View {
+        let state = state(pull)
+        return Button { send(.togglePull) } label: {
+            HStack(spacing: Spacing.small) {
+                Image(systemName: state.symbol)
+                    .symbolOnGlass(pull.meaning.color?.mark)
+                    .accessibilityHidden(true)
+                Text(verbatim: "#\(pull.number)").monospacedDigit().materialInk()
+            }
+        }
+        .buttonStyle(.normal)
+        .accessibilityAddTraits(showsPull ? .isSelected : [])
+        .help([pull.title, state.label].compactMap(\.self).joined(separator: "\n"))
+        .accessibilityLabel([L10n.pullToggle, "#\(pull.number)", state.label].compactMap(\.self).joined(separator: ", "))
+    }
+
+    private func state(_ pull: PullItem) -> (symbol: String, label: String?) {
+        switch pull.state {
+        case .merged: return ("arrow.triangle.merge", L10n.publishMerged)
+        case .closed: return ("xmark", L10n.publishClosed)
+        case .open, .draft: break
+        }
+        if pull.conflicts { return ("exclamationmark.triangle.fill", L10n.publishHasConflicts) }
+        if let look = pull.checks.look { return look }
+        return ("arrow.triangle.pull", pull.state == .draft ? L10n.publishDraft : nil)
+    }
+}
+
+extension ChecksState {
+    /// `nil` without checks.
+    var look: (symbol: String, label: String)? {
+        switch self {
+        case .failed: ("xmark.circle.fill", L10n.publishChecksFailed)
+        case .pending: ("clock", L10n.publishChecksPending)
+        case .held: ("pause.circle.fill", L10n.publishChecksHeld)
+        case .passed: ("checkmark.circle.fill", L10n.publishChecksPassed)
+        case .none: nil
+        }
+    }
+}
+
+extension StepObstacle {
+    var reason: String {
+        switch self {
         case .noChanges: L10n.publishNoChanges
         case .nowhere: L10n.publishNowhere
         case .nothingToPush: L10n.publishNothingToPush
@@ -112,39 +157,6 @@ struct PublishControls: View {
         case .working: L10n.publishWorking
         case .queued: L10n.publishQueued
         case .closed: L10n.publishUnheard
-        }
-    }
-
-    private func take(_ item: StepItem) { send(.takeStep(session: session, step: item.step)) }
-
-    private func chip(_ pull: PullItem) -> some View {
-        let state = state(pull)
-        return Button { send(.openPull(session: session)) } label: {
-            HStack(spacing: Spacing.small) {
-                Image(systemName: state.symbol)
-                    .symbolOnGlass(pull.meaning.color?.mark)
-                    .accessibilityHidden(true)
-                Text(verbatim: "#\(pull.number)").monospacedDigit().materialInk()
-            }
-        }
-        .buttonStyle(.normal)
-        .help([pull.title, state.label].compactMap(\.self).joined(separator: "\n"))
-        .accessibilityLabel([L10n.publishOpen, "#\(pull.number)", state.label].compactMap(\.self).joined(separator: ", "))
-    }
-
-    private func state(_ pull: PullItem) -> (symbol: String, label: String?) {
-        switch pull.state {
-        case .merged: return ("arrow.triangle.merge", L10n.publishMerged)
-        case .closed: return ("xmark", L10n.publishClosed)
-        case .open, .draft: break
-        }
-        if pull.conflicts { return ("exclamationmark.triangle.fill", L10n.publishHasConflicts) }
-        return switch pull.checks {
-        case .failed: ("xmark.circle.fill", L10n.publishChecksFailed)
-        case .pending: ("clock", L10n.publishChecksPending)
-        case .held: ("pause.circle.fill", L10n.publishChecksHeld)
-        case .passed: ("checkmark.circle.fill", L10n.publishChecksPassed)
-        case .none: ("arrow.triangle.pull", pull.state == .draft ? L10n.publishDraft : nil)
         }
     }
 }

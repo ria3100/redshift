@@ -307,7 +307,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   the menu says why below its name, as in the message field; one that was chosen before stays, with the reason in its row. Agents that cannot work as a bot are off only while a bot is chosen. If something was changed, Cancel and Esc ask once whether that is to go,
   and Return keeps it.
 - **Steps to GitHub** (`Publish.swift`) stand in the top bar before the changes button and keep their width; title and
-  path give way. First the pull request as a button with a mark and its number, which opens it in the browser: red
+  path give way. First the pull request as a button with a mark and its number, which opens and closes its panel: red
   triangle (conflicts), red cross (checks failed), gray clock (running), blue pause (cancelled or waiting for a person),
   green check mark (passed), merged, closed, in the colors of `StatusColor`. Its title
   and state are the tooltip. Then one button that goes as far as it can at once: Commit, Push & Create PR; Commit &
@@ -317,6 +317,13 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   Push and Create Pull Request, each alone, with the reason under one that cannot be taken; also what solves conflicts and
   checks, if there are any. With nothing to do there is neither. What the menu has is in the Session menu too, without keys,
   since it makes work public. The host sends the button, the menu and the reasons (`StepItem`).
+- **The pull request's panel** (`Pull.swift`) shares the column at the right with the changes and the errands. In the View
+  menu it has no key. Its bar has Open in Browser and a cross. Below, as in T3 Code: title, author and branches; whether it
+  can be merged, with a dot and a word, and under it what GitHub waits for; Resolve Conflicts if there are any; reviewers;
+  description; checks, the worst first, with those that passed folded into one line; commits, folded; then threads and
+  comments in one list, the latest first. What is resolved, outdated or hidden is one line that opens. It is only to read:
+  a check or a comment opens in the browser with the button at its end. When GitHub does not answer, what was read before
+  stays under a line that says so.
 - A push to the default branch, with or without a commit, is asked about every time, with the branch and the remote. Return
   is Cancel.
 - When GitHub cannot be asked, a button with an orange triangle and "GitHub" stands where the pull request would. It opens a

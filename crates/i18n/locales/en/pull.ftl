@@ -1,0 +1,69 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+pull-title = Pull Request
+pull-close = Close Pull Request
+pull-toggle = Show or hide the pull request
+pull-browser = Open in Browser
+pull-none = No pull request
+pull-none-help = The pull request of this branch shows here
+pull-loading = Reading the pull request…
+pull-old = This is what was read before
+pull-by = { $author } · { $base } ← { $head }
+pull-ghost = Deleted account
+pull-ready = Ready to merge
+pull-checking = GitHub is checking
+pull-unclear = Can’t tell whether it can be merged
+pull-rests = GitHub’s limit is near
+pull-rests-help = It is asked again within 15 minutes
+pull-blocked = GitHub’s rules don’t allow merging yet
+pull-behind = The branch is behind its base
+pull-failed = Failed: { $names }
+pull-held = Cancelled or waiting for someone: { $names }
+pull-running = Running: { $names }
+pull-missing = Not started yet: { $names }
+pull-changes-requested = Changes requested by { $names }
+pull-lacks-approval = Needs an approving review
+pull-no-permission = You don’t have permission to merge
+pull-queue = Merging goes through a queue on GitHub
+pull-auto = Auto-merge is on
+pull-reviewers = Reviewers
+pull-approved = Approved
+pull-requested = Changes requested
+pull-description = Description
+pull-no-description = No description
+pull-checks = Checks
+pull-no-checks = No checks reported
+pull-all-passed = All checks passed
+pull-required = Required
+pull-check-open = Open { $name } in the browser
+pull-comments = Comments
+pull-no-comments = No comments yet
+pull-resolved = Resolved
+pull-outdated = Outdated
+pull-hidden = Hidden on GitHub
+pull-edited = Edited
+pull-comment-open = Open the comment by { $author } in the browser
+pull-more = There is more on GitHub
+pull-had-hidden = Parts that GitHub doesn’t show were left out
+pull-passed =
+    { $count ->
+        [one] { $count } check passed
+       *[other] { $count } checks passed
+    }
+pull-unread-failures =
+    { $count ->
+        [one] { $count } more failed check on GitHub
+       *[other] { $count } more failed checks on GitHub
+    }
+pull-unresolved =
+    { $count ->
+        [one] { $count } unresolved review comment
+       *[other] { $count } unresolved review comments
+    }
+pull-commits =
+    { $count ->
+        [one] { $count } commit
+       *[other] { $count } commits
+    }

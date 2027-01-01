@@ -470,6 +470,11 @@ define_class!(
             choose(self.mtm(), item);
         }
 
+        #[unsafe(method(togglePull:))]
+        fn toggle_pull(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
         #[unsafe(method(toggleTerminal:))]
         fn toggle_terminal(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);
@@ -570,6 +575,7 @@ fn choose(mtm: MainThreadMarker, item: Option<&AnyObject>) {
         Command::ChooseEffort => views::choose_effort(),
         Command::ToggleSidebar => toggle_sidebar(),
         Command::ToggleChanges => toggle(SidePanel::Changes),
+        Command::TogglePull => toggle(SidePanel::Pull),
         Command::ToggleTerminal => set_terminal_shown(!is_terminal_shown()),
         command => run::chosen(&command).into_iter().for_each(perform),
     }
