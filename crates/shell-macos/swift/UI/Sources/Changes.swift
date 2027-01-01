@@ -19,6 +19,7 @@ struct CommentDraft: Equatable {
     var first: UInt32
     var last: UInt32
     var text = ""
+    var mentions: [BotMention] = []
     /// Tells one begun again on the same line apart. 0 if it was not begun here since the app runs.
     var attempt = 0
 
@@ -49,13 +50,13 @@ extension CommentDraft {
         let began = old.flatMap { (written.first...max(written.first, written.last)).contains($0.anchor) ? $0.anchor : nil }
         self.init(
             comment: written.id, path: written.path, side: written.side, anchor: began ?? written.first,
-            first: written.first, last: written.last, text: written.text, attempt: old?.attempt ?? 0
+            first: written.first, last: written.last, text: written.text, mentions: written.mentions, attempt: old?.attempt ?? 0
         )
     }
 
     /// One without a text is only where it is open.
     var written: WrittenComment? {
-        text.isEmpty ? nil : WrittenComment(id: comment, path: path, side: side, first: first, last: last, text: text, mentions: [])
+        text.isEmpty ? nil : WrittenComment(id: comment, path: path, side: side, first: first, last: last, text: text, mentions: mentions)
     }
 }
 
@@ -107,10 +108,12 @@ final class ChangesModel {
     private var drafts: [String: CommentDraft] = [:]
     private let rust: RustBridge
     fileprivate let editor = MessageEditor()
+    fileprivate let completions: Completions
 
     init(_ snapshot: ChangesSnapshot, rust: RustBridge) {
         self.rust = rust
         self.snapshot = snapshot
+        completions = Completions(.comment, of: editor)
         arrange()
     }
 
@@ -137,7 +140,7 @@ final class ChangesModel {
         let new = comment.map { CommentDraft($0, after: old) }
         drafts[session] = new
         if isShown {
-            if let new { editor.show(Draft(text: new.text), of: new.focus, goesOn: goesOn) }
+            if let new { editor.show(Draft(text: new.text, mentions: new.mentions), of: new.focus, goesOn: goesOn) }
             if old?.place != new?.place { arrange() }
         }
         return true
@@ -232,8 +235,11 @@ final class ChangesModel {
         } else {
             attempts += 1
             // What was typed moves along instead of being lost.
-            let text = draft.flatMap { $0.comment == nil ? $0.text : nil } ?? ""
-            draft = CommentDraft(path: path, side: side, anchor: number, first: number, last: number, text: text, attempt: attempts)
+            let written = draft.flatMap { $0.comment == nil ? $0 : nil }
+            draft = CommentDraft(
+                path: path, side: side, anchor: number, first: number, last: number,
+                text: written?.text ?? "", mentions: written?.mentions ?? [], attempt: attempts
+            )
         }
     }
 
@@ -243,7 +249,7 @@ final class ChangesModel {
         attempts += 1
         draft = CommentDraft(
             comment: comment.id, path: comment.path, side: comment.side,
-            anchor: comment.first, first: comment.first, last: comment.last, text: comment.text, attempt: attempts
+            anchor: comment.first, first: comment.first, last: comment.last, text: comment.text, mentions: comment.mentions, attempt: attempts
         )
     }
 
@@ -437,6 +443,7 @@ struct ChangesScreen: View {
             }
             .readingSizes(onlyCode: true)
         }
+        .completionsBeside(model.completions)
     }
 }
 
@@ -710,7 +717,7 @@ private struct CommentCard: View {
                     model.goBack(to: .line(path: comment.path, side: comment.side, number: comment.last))
                 }
             }
-            Text(comment.text)
+            Text(marked(comment.text, comment.mentions))
                 .textRole(.body)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -733,11 +740,14 @@ private struct CommentEditor: View {
                     .foregroundStyle(ColorRole.secondaryText)
                 MessageInput(
                     text: Binding(get: { model.draft?.text ?? "" }, set: { model.draft?.text = $0 }),
+                    mentions: Binding(get: { model.draft?.mentions ?? [] }, set: { model.draft?.mentions = $0 }),
                     label: L10n.changesCommentPlaceholder,
                     focus: draft.focus,
                     takesFocus: draft.attempt > 0,
                     editor: model.editor,
                     onSubmit: save,
+                    onTyping: { model.completions.typed = $0 },
+                    onKey: { model.completions.press($0) ?? false },
                     onComposing: { on in
                         guard let session = model.snapshot.session else { return }
                         rust.send(.compose(session: session, place: .comment, on: on))
@@ -747,7 +757,8 @@ private struct CommentEditor: View {
                     Spacer(minLength: 0)
                     Button(L10n.dialogCancel) { model.endDraft() }
                         .buttonStyle(.normal)
-                        .keyboardShortcut(.cancelAction)
+                        // Esc closes the list first.
+                        .keyboardShortcut(model.completions.items.isEmpty ? .cancelAction : nil)
                     Button(draft.comment == nil ? L10n.changesCommentAdd : L10n.botsEditorSave, action: save)
                         .buttonStyle(.primary)
                         .disabled(isBlank || !Connection.shared.isOpen)
@@ -755,6 +766,8 @@ private struct CommentEditor: View {
             }
             .padding(Spacing.medium)
             .surface(.field, in: RoundedRectangle.rounded(Radius.panel))
+            .completionsField()
+            .completes(model.completions, in: model.snapshot.session, rust: rust)
         }
     }
 
@@ -766,7 +779,7 @@ private struct CommentEditor: View {
         guard !isBlank, Connection.shared.isOpen, let draft = model.draft, let session = model.snapshot.session else { return }
         rust.send(.saveComment(
             session: session, id: draft.comment, path: draft.path, side: draft.side,
-            first: draft.first, last: draft.last, text: draft.text, mentions: []
+            first: draft.first, last: draft.last, text: draft.text, mentions: draft.mentions
         ))
         model.endDraft()
     }

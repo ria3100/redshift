@@ -163,7 +163,8 @@ From the top: two tabs, the list of the chosen one, and a bar at the bottom. The
 - **Bots in a message**: `@` lists the bots before the files, with their symbol and description, those of the project
   with "Project" before it. A chosen one is marked in the text, in the composer and in the bubble, with a light gray
   fill. Before a message goes to a project's bot for the first time, the agreement sheet says "Agree and
-  Send"; Cancel puts the message back.
+  Send"; Cancel puts the message back. A comment on a line works the same: its bots are marked in its field and its card,
+  and are agreed to with the message that it goes with. The comment stays when the user cancels.
 - **An errand** (`ErrandRow` in `Errands.swift`) is one row with the bot's symbol: "Request to “Critic” · Working for 2m",
   with a stop button after it while the host says that it can be stopped alone, then
   "Request to “Critic” · Done in 2m" or how it ended, and small the agent and
@@ -394,7 +395,8 @@ From the top: two tabs, the list of the chosen one, and a bar at the bottom. The
   automatically failed, the switch for that, what was not solved, and the comments that are only shown, each with a button that opens it in the browser. Both switches and
   both buttons are in the Session menu too, without keys. In the sidebar, "To push" means that fixes wait to be pushed, "Not fixed" that something was not
   solved, "Paused" that the watch is because the session started over, "PR ended" that the pull request is merged or closed.
-- **Completions**: a `FloatingList` over the composer while a file (`@`) or a command (`/` at the start) is typed. ↑ ↓
+- **Completions** (`Completions.swift`): a `FloatingList` over the composer while a file (`@`) or a command (`/` at the start) is typed. The
+  field of a comment has the same list and keys, without commands; it opens over or under the field, where there is more room. ↑ ↓
   move, Return and Tab take, Esc closes it until something else is typed; Return sends when the command is written out.
   While it is closed, Tab goes to the next part. Shift-Tab always goes to the one before, and Option-Tab types a tab.
   No key acts and nothing is offered while an input method is composing.

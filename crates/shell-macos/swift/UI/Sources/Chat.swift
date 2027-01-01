@@ -49,6 +49,7 @@ final class ChatModel {
     @ObservationIgnored private var answering: QuestionSpot?
     fileprivate let rust: RustBridge
     fileprivate let editor = MessageEditor(isChat: true)
+    fileprivate let completions: Completions
     fileprivate let effortPlace = MenuPlace()
     private let search: ChatSearch
     var finder: Finder { search.finder }
@@ -56,8 +57,10 @@ final class ChatModel {
     init(_ snapshot: ChatSnapshot, rust: RustBridge) {
         self.rust = rust
         search = ChatSearch { rust.send($0) }
+        completions = Completions(.message, of: editor)
         list = RowList(snapshot.rows, earlier: Int(snapshot.earlier))
         self.snapshot = snapshot.withoutRows
+        Offered.shared.show(snapshot.completion)
     }
 
     func apply(_ new: ChatSnapshot) {
@@ -75,6 +78,7 @@ final class ChatModel {
         if new.textID != snapshot.textID { editor.accept() }
         let isSame = new.session?.id == snapshot.session?.id
         snapshot = new
+        Offered.shared.show(new.completion)
         if let spot = answering, !new.inquiries.contains(where: { $0.spot == spot.of }) {
             answering = nil
             // What was written there goes to the message, and so does the user.
@@ -1487,10 +1491,6 @@ private struct Composer: View {
     let rust: RustBridge
     /// The field shows a text of an input method, which the draft is without.
     @State private var isComposing = false
-    @State private var typed: Completing?
-    /// What the user closed the list for.
-    @State private var closed: Completing?
-    @State private var highlighted = 0
 
     var body: some View {
         let snapshot = model.snapshot
@@ -1541,18 +1541,13 @@ private struct Composer: View {
             .padding(Spacing.medium)
             .surface(.field, in: RoundedRectangle.rounded(Radius.floating))
             .overlay(alignment: .topLeading) {
-                if !completions.isEmpty {
+                if !model.completions.items.isEmpty {
                     // Above the field: no height of its own, so it grows upward.
-                    completionList.frame(height: 0, alignment: .bottom).offset(y: -Spacing.standard)
+                    CompletionsView(completions: model.completions).frame(height: 0, alignment: .bottom).offset(y: -Spacing.standard)
                 }
             }
         }
-        .onChange(of: typed) {
-            highlighted = 0
-            if typed != closed { closed = nil }
-            rust.send(.complete(session: session.id, place: .message, of: typed))
-        }
-        .onChange(of: session.id) { typed = nil }
+        .completes(model.completions, in: session.id, rust: rust)
         .padding(.horizontal, Spacing.section)
         .padding(.bottom, Spacing.large)
         .frame(maxWidth: columnWidth)
@@ -1627,7 +1622,7 @@ private struct Composer: View {
 
     private var input: some View {
         MessageInput(text: $model.draft.text, mentions: $model.draft.mentions, label: placeholder, focus: model.snapshot.redo?.id ?? session.id, editor: model.editor, onSubmit: pressReturn, onSubmitLater: sendLater, onEditQueued: editLastQueued) {
-            typed = $0
+            model.completions.typed = $0
         } onKey: {
             press($0)
         } onFiles: {
@@ -1653,58 +1648,19 @@ private struct Composer: View {
             .padding(.vertical, Spacing.small)
     }
 
-    /// What fits what is typed. It may lag behind by a letter; what is shown is what a key takes.
-    private var completions: [CompletionItem] {
-        guard let typed, typed != closed, let list = model.snapshot.completion else { return [] }
-        switch (typed, list.of) {
-        case (.file, .file), (.command, .command): return list.items
-        default: return []
-        }
-    }
-
-    private var completionList: some View {
-        let items = completions.map(Completion.init)
-        return FloatingList(items, highlighted: highlighted) { completion, isHighlighted in
-            let item = completion.item
-            ListRow(
-                item.title, symbol: completion.symbol, detail: item.detail,
-                label: item.detail.isEmpty ? item.title : item.title + ", " + item.detail,
-                isSelected: isHighlighted, tooltip: item.detail.isEmpty ? item.title : item.detail
-            ) { take(item) }
-        }
-    }
-
-    private func take(_ item: CompletionItem) {
-        model.editor.complete(with: item.insert, bot: item.kind.bot)
-    }
-
     private func press(_ key: CompletionKey) -> Bool {
-        let items = completions
-        guard !items.isEmpty else {
-            return switch key {
-            case .cancel: leaveRedo()
-            case .up: recall(earlier: true)
-            case .down: recall(earlier: false)
-            case .accept, .submit, .close: false
-            }
+        if let isHandled = model.completions.press(key) { return isHandled }
+        return switch key {
+        case .cancel: leaveRedo()
+        case .up: recall(earlier: true)
+        case .down: recall(earlier: false)
+        case .accept, .submit, .close: false
         }
-        let current = min(highlighted, items.count - 1)
-        switch key {
-        case .up: highlight((current + items.count - 1) % items.count, of: items)
-        case .down: highlight((current + 1) % items.count, of: items)
-        case .close, .cancel: closed = typed
-        case .accept: take(items[current])
-        case .submit:
-            // It is written out already.
-            if items[current].kind.bot == nil, model.editor.typedText == items[current].insert.trimmingCharacters(in: .whitespaces) { return false }
-            take(items[current])
-        }
-        return true
     }
 
     /// What is written stays, before what comes.
     private func editLastQueued() -> Bool {
-        guard completions.isEmpty, model.snapshot.redo == nil, Connection.shared.isOpen, let last = model.snapshot.queue.last else { return false }
+        guard model.completions.items.isEmpty, model.snapshot.redo == nil, Connection.shared.isOpen, let last = model.snapshot.queue.last else { return false }
         rust.send(.editQueued(session: session.id, id: last.id))
         return true
     }
@@ -1721,11 +1677,6 @@ private struct Composer: View {
         guard let redo = model.snapshot.redo, redo.state != .runs else { return false }
         rust.send(.cancelRedo(session: session.id))
         return true
-    }
-
-    private func highlight(_ index: Int, of items: [CompletionItem]) {
-        highlighted = index
-        AccessibilityNotification.Announcement(items[index].title).post()
     }
 
     private var placeholder: String {
@@ -2059,27 +2010,6 @@ private struct Composer: View {
         }
         rust.send(.send(session: session.id, text: model.draft.text, mentions: model.draft.mentions, denies: denying ?? model.guarded?.denies ?? []))
         model.draft = Draft()
-    }
-}
-
-private struct Completion: Identifiable {
-    let item: CompletionItem
-
-    var id: String { item.kind.bot.map { "\($0.ofProject)/\($0.bot.id)" } ?? item.insert }
-
-    var symbol: String {
-        switch item.kind {
-        case .command: "command"
-        case .file: "doc"
-        case .folder: "folder"
-        case let .bot(bot): bot.bot.symbol.name
-        }
-    }
-}
-
-extension CompletionKind {
-    fileprivate var bot: PointedBot? {
-        if case let .bot(bot) = self { bot } else { nil }
     }
 }
 
