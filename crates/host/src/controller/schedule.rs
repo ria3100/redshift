@@ -46,9 +46,9 @@ use redshift_i18n as i18n;
 use redshift_protocol::contract::Action;
 use redshift_protocol::contract::{
     BotChoice, BotItem, BotSheetPurpose, ModelItem, RunResult, ScheduleAgent, ScheduleBot,
-    ScheduleDraft, ScheduleEfforts, ScheduleItem, ScheduleList, SchedulePart, ScheduleProject,
-    ScheduleRefused, ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace, SkipReason,
-    SkippedTimes,
+    ScheduleDraft, ScheduleEfforts, ScheduleHistory, ScheduleItem, ScheduleList, SchedulePart,
+    ScheduleProject, ScheduleRefused, ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace,
+    SkipReason, SkippedTimes,
 };
 use redshift_protocol::message::ToScreen;
 
@@ -145,6 +145,12 @@ pub(super) struct Sheet {
     refused: Option<ScheduleRefused>,
     /// It closes once the draft is saved.
     is_saving: bool,
+}
+
+/// The runs of a schedule while the user looks at them.
+pub(super) struct History {
+    id: String,
+    schedule: String,
 }
 
 #[derive(Default)]
@@ -275,9 +281,11 @@ impl State {
             Action::CloseSchedule { sheet } => {
                 if let Some(screen) = self.screens.get_mut(at) {
                     screen.schedule_sheet.take_if(|shown| shown.id == sheet);
+                    screen.schedule_history.take_if(|shown| shown.id == sheet);
                 }
                 self.drop_what_is_over();
             }
+            Action::ShowScheduleHistory { schedule } => self.show_history(at, schedule),
             Action::SaveSchedule { draft } => self.save_schedule(at, draft),
             Action::SetScheduleOn { schedule, on } => {
                 if let Some(entry) = self.scheduling.kept.get_mut(&schedule) {
@@ -841,9 +849,13 @@ impl State {
     /// Removes the schedules for a single moment that did what they were for, unless one is open on
     /// a screen. Their sessions stay.
     fn drop_what_is_over(&mut self) {
-        let shown = self.screens.iter().filter_map(|screen| {
-            let sheet = screen.schedule_sheet.as_ref()?;
-            sheet.schedule.clone()
+        let shown = self.screens.iter().flat_map(|screen| {
+            let sheet = screen.schedule_sheet.as_ref();
+            let history = screen.schedule_history.as_ref();
+            let edited = sheet.and_then(|sheet| sheet.schedule.clone());
+            edited
+                .into_iter()
+                .chain(history.map(|history| history.schedule.clone()))
         });
         let shown: HashSet<String> = shown.collect();
         let is_over = |schedule: &Schedule| schedule.is_over() && !shown.contains(&schedule.id);
@@ -901,6 +913,8 @@ impl State {
                 let edited = sheet.schedule.as_deref();
                 edited.is_some_and(|id| kept.get(id).is_none())
             });
+            let is_gone = |shown: &mut History| kept.get(&shown.schedule).is_none();
+            screen.schedule_history.take_if(is_gone);
         }
     }
 
@@ -1102,6 +1116,7 @@ impl State {
         if screen.schedule_sheet.is_some() || schedule.as_ref().is_some_and(is_gone) {
             return;
         }
+        screen.schedule_history = None;
         screen.schedule_sheet = Some(Sheet {
             id: new_id(),
             shown: (schedule.as_ref())
@@ -1112,6 +1127,17 @@ impl State {
         });
         if screen.place != SidebarPlace::Schedules {
             self.show_schedules(at, None);
+        }
+    }
+
+    fn show_history(&mut self, at: ScreenId, schedule: String) {
+        let is_there = self.scheduling.kept.get(&schedule).is_some();
+        let screen = self.screens.get_mut(at);
+        if let Some(screen) = screen.filter(|screen| is_there && screen.schedule_sheet.is_none()) {
+            screen.schedule_history = Some(History {
+                id: new_id(),
+                schedule,
+            });
         }
     }
 
@@ -1254,6 +1280,16 @@ impl State {
         })
     }
 
+    pub(super) fn schedule_history(&self, screen: &Screen) -> Option<ScheduleHistory> {
+        let shown = screen.schedule_history.as_ref()?;
+        let schedule = self.scheduling.kept.get(&shown.schedule)?;
+        Some(ScheduleHistory {
+            id: shown.id.clone(),
+            item: self.schedule_item(schedule),
+            runs: schedule.runs.iter().map(|run| self.run_of(run)).collect(),
+        })
+    }
+
     fn schedule_item(&self, schedule: &Schedule) -> ScheduleItem {
         let plan = &schedule.plan;
         let project = self.workspace.project(&plan.project);
@@ -1289,7 +1325,7 @@ impl State {
             can_tidy: obstacle == Some(&Obstacle::TooManyWorktrees),
             checks_worktrees: self.looking.is_told(&Group::Schedule(schedule.id.clone())),
             is_busy: self.is_busy(&schedule.id),
-            runs: schedule.runs.iter().map(|run| self.run_of(run)).collect(),
+            last: schedule.runs.first().map(|run| self.run_of(run)),
         }
     }
 
@@ -1866,6 +1902,41 @@ mod tests {
             let sheet = sheet.unwrap().id;
             state.perform_schedule(AT, Action::CloseSchedule { sheet });
         });
+        assert!(!is_there(&app));
+    }
+
+    #[test]
+    fn the_history_is_open_beside_no_editor_and_keeps_a_schedule_that_is_over() {
+        let app = App::new();
+        only_once(&app);
+        let perform = |action| on(|state| state.perform_schedule(AT, action));
+        let shown = || {
+            on(|state| {
+                let screen = state.screens.get(AT).unwrap();
+                let history = state.schedule_history(screen);
+                (history, state.schedule_sheet(screen).is_some())
+            })
+        };
+        let schedule = app.schedule.clone();
+        perform(Action::ShowScheduleHistory { schedule });
+        let sheet = shown().0.unwrap().id;
+        perform(Action::CloseSchedule { sheet });
+        assert!(shown().0.is_none());
+        let schedule = app.schedule.clone();
+        perform(Action::ShowScheduleHistory { schedule });
+        on(|state| state.end_run("a", Some(Outcome::Done), 1));
+        let (history, edits) = shown();
+        assert_eq!(history.unwrap().runs[0].result, RunResult::Done);
+        assert!(!edits);
+        let schedule = Some(app.schedule.clone());
+        perform(Action::EditSchedule { schedule });
+        assert!(shown().0.is_none() && shown().1 && is_there(&app));
+        let schedule = app.schedule.clone();
+        perform(Action::ShowScheduleHistory { schedule });
+        assert!(shown().0.is_none(), "what is typed is not covered");
+        let sheet = on(|state| state.schedule_sheet(state.screens.get(AT).unwrap()));
+        let sheet = sheet.unwrap().id;
+        perform(Action::CloseSchedule { sheet });
         assert!(!is_there(&app));
     }
 

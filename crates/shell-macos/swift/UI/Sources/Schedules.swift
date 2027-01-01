@@ -6,6 +6,7 @@ import DesignSystem
 import SwiftUI
 
 extension ScheduleSheet: Identifiable {}
+extension ScheduleHistory: Identifiable {}
 extension ScheduleItem: Identifiable {}
 
 /// The schedules in the sidebar, on the window's glass.
@@ -102,19 +103,19 @@ private struct ScheduleRow: View {
                             }
                         }
                         .lineLimit(1)
-                        outlook
+                        ScheduleOutlook(item: item)
                     }
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryTextOnGlass)
                     .materialInk()
-                    if item.isBusy, let run = item.runs.first { RunNote(run: run) }
+                    if item.isBusy, let run = item.last { RunNote(run: run) }
                     if let problem = item.problem { Problem(problem, onGlass: true) }
                 }
                 .padding(.horizontal, rowLeading)
                 .padding(.vertical, Spacing.standard - Spacing.tight)
             }
             .buttonStyle(.row())
-            .disabled(!canEdit)
+            .disabled(!item.canEdit)
             .help(tooltip(project))
             .accessibilityElement(children: .combine)
             .accessibilityValue(item.checksWorktrees ? L10n.removalChecks : "")
@@ -135,8 +136,9 @@ private struct ScheduleRow: View {
             }
         }
         .contextMenu {
-            Button(L10n.schedulesEdit, action: edit).disabled(!canEdit)
-            Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }.disabled(item.isBusy || !canEdit)
+            Button(L10n.schedulesEdit, action: edit).disabled(!item.canEdit)
+            Button(L10n.schedulesHistory) { send(.showScheduleHistory(schedule: item.id)) }
+            Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }.disabled(item.isBusy || !item.canEdit)
             Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }.disabled(item.sessions == 0 || item.checksWorktrees)
             Divider()
             Button(L10n.schedulesDelete, role: .destructive) { send(.deleteSchedule(schedule: item.id)) }
@@ -152,16 +154,24 @@ private struct ScheduleRow: View {
             .padding(.bottom, Spacing.small)
     }
 
-    /// Saving would replace a trigger that this version does not know.
-    private var canEdit: Bool { item.trigger != .unknown }
-
     private var isOn: Binding<Bool> {
         Binding { item.on } set: { send(.setScheduleOn(schedule: item.id, on: $0)) }
     }
 
-    /// What comes next, unless something goes on; a problem says more.
-    @ViewBuilder
-    private var outlook: some View {
+    private func tooltip(_ project: String) -> String {
+        var lines = [L10n.schedulesEditNamed(name: item.name, project: project)]
+        if let run = item.last {
+            lines.append(L10n.schedulesLast(result: run.stateText.full, time: shortTime(run.at, in: .middleOfSentence)))
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// What comes next, unless something goes on; a problem says more.
+struct ScheduleOutlook: View {
+    let item: ScheduleItem
+
+    var body: some View {
         if !item.on, item.isPast {
             Text(L10n.schedulesOnceOff)
         } else if !item.isBusy, item.on, item.problem == nil {
@@ -178,14 +188,6 @@ private struct ScheduleRow: View {
             }
         }
     }
-
-    private func tooltip(_ project: String) -> String {
-        var lines = [L10n.schedulesEditNamed(name: item.name, project: project)]
-        if let run = item.runs.first {
-            lines.append(L10n.schedulesLast(result: run.stateText.full, time: shortTime(run.at, in: .middleOfSentence)))
-        }
-        return lines.joined(separator: "\n")
-    }
 }
 
 /// What goes on in a row on the window's glass.
@@ -198,72 +200,6 @@ private struct RunNote: View {
             StateWord(meaning: run.meaning, text: run.stateText, onGlass: true)
         }
         .textRole(.caption, weight: .semibold)
-    }
-}
-
-struct RunRow: View {
-    let run: ScheduleRun
-    let open: (String) -> Void
-
-    var body: some View {
-        let time = shortTime(run.at)
-        if let session = run.session {
-            Button { open(session) } label: { content(time, opens: true) }
-                .buttonStyle(.row(selected: false))
-                .help(L10n.schedulesRunOpen(time: time))
-        } else {
-            content(time, opens: false)
-        }
-    }
-
-    private func content(_ time: String, opens: Bool) -> some View {
-        HStack(spacing: Spacing.standard) {
-            StateDot(meaning: run.meaning, text: run.stateText).frame(width: Sizing.icon)
-            VStack(alignment: .leading, spacing: Spacing.tight) {
-                StateWord(meaning: run.meaning, text: run.stateText)
-                    .textRole(.body)
-                    // The line below says it too.
-                    .accessibilityHidden(run.stateText.saysMore)
-                Text(verbatim: details(time).joined(separator: " · "))
-                    .textRole(.caption)
-                    .foregroundStyle(ColorRole.secondaryText)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if opens {
-                Image(systemName: "chevron.forward")
-                    .textRole(.caption)
-                    .foregroundStyle(ColorRole.tertiaryText)
-                    .accessibilityHidden(true)
-            }
-        }
-        .padding(.vertical, Spacing.standard)
-        .padding(.horizontal, Spacing.formInset)
-        .contentShape(.rect)
-    }
-
-    private func details(_ time: String) -> [String] {
-        var details = [time]
-        if let due = run.due { details.append(L10n.schedulesRunDue(time: timeOfDue(due))) }
-        if run.byHand { details.append(L10n.schedulesByHand) }
-        if run.stateText.saysMore { details.append(run.stateText.full) }
-        return details + run.skipped.map { L10n.schedulesSkipped(count: Int($0.times), why: $0.why.word) }
-    }
-
-    /// Without the day if the run began on that.
-    private func timeOfDue(_ due: Double) -> String {
-        let (dueDate, began) = (Date(timeIntervalSince1970: due), Date(timeIntervalSince1970: run.at))
-        guard Calendar.current.isDate(dueDate, inSameDayAs: began) else { return shortTime(due) }
-        return DateFormatter.localizedString(from: dueDate, dateStyle: .none, timeStyle: .short)
-    }
-}
-
-extension SkipReason {
-    fileprivate var word: String {
-        switch self {
-        case .running: L10n.stateWorking
-        case .waiting: L10n.stateWaiting
-        case .inUse: L10n.schedulesInUse
-        }
     }
 }
 
@@ -299,8 +235,13 @@ struct Problem: View {
     }
 }
 
+extension ScheduleItem {
+    /// Saving would replace a trigger that this version does not know.
+    var canEdit: Bool { trigger != .unknown }
+}
+
 extension ScheduleTrigger {
-    fileprivate var text: String {
+    var text: String {
         switch self {
         case let .every(minutes):
             L10n.schedulesWhenInterval(hours: Int(minutes / minutesPerHour), minutes: Int(minutes % minutesPerHour))

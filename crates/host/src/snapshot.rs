@@ -155,6 +155,7 @@ pub(crate) fn sidebar(
         schedule_trouble: false,
         schedules: None,
         schedule_sheet: None,
+        schedule_history: None,
         projects: workspace.projects.iter().map(project_item).collect(),
         attention: workspace
             .attention(|id| activity_of(lives, id))

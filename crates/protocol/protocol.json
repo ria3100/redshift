@@ -468,6 +468,9 @@
           "session": "text",
           "tool": "text"
         },
+        "showScheduleHistory": {
+          "schedule": "text"
+        },
         "showSchedules": {
           "bot": "text?",
           "project": "text?"
@@ -1859,6 +1862,13 @@
         "model": "text?"
       }
     },
+    "ScheduleHistory": {
+      "fields": {
+        "id": "text",
+        "item": "ScheduleItem",
+        "runs": "[ScheduleRun]"
+      }
+    },
     "ScheduleItem": {
       "fields": {
         "agent": "text",
@@ -1873,6 +1883,7 @@
         "isBusy": "bool",
         "isOwed": "bool",
         "isPast": "bool",
+        "last": "ScheduleRun?",
         "limitResetsAt": "f64?",
         "mode": "AgentMode",
         "model": "text?",
@@ -1882,7 +1893,6 @@
         "problem": "text?",
         "project": "text",
         "projectName": "text?",
-        "runs": "[ScheduleRun]",
         "sessions": "u32",
         "trigger": "ScheduleTrigger"
       }
@@ -2238,6 +2248,7 @@
         "place": "SidebarPlace",
         "project": "text?",
         "projects": "[ProjectItem]",
+        "scheduleHistory": "ScheduleHistory?",
         "scheduleSheet": "ScheduleSheet?",
         "scheduleTrouble": "bool",
         "schedules": "ScheduleList?",

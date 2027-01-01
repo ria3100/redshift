@@ -68,6 +68,9 @@ struct SidebarScreen: View {
         .sheet(item: schedule) { sheet in
             ScheduleEditor(sheet: sheet, latest: { model.snapshot.scheduleSheet ?? sheet }, agreement: agreement) { rust.send($0) }
         }
+        .sheet(item: history) { shown in
+            ScheduleHistoryView(latest: { model.snapshot.scheduleHistory ?? shown }) { rust.send($0) }
+        }
         .onChange(of: model.snapshot.botSheet?.id) {
             guard let sheet = model.snapshot.botSheet, sheet.purpose == .edit else { return }
             model.editor = BotDraft(sheet)
@@ -103,6 +106,13 @@ struct SidebarScreen: View {
         let sheet = model.snapshot.scheduleSheet
         return Binding { sheet } set: { new in
             if new == nil, let sheet { rust.send(.closeSchedule(sheet: sheet.id)) }
+        }
+    }
+
+    private var history: Binding<ScheduleHistory?> {
+        let shown = model.snapshot.scheduleHistory
+        return Binding { shown } set: { new in
+            if new == nil, let shown { rust.send(.closeSchedule(sheet: shown.id)) }
         }
     }
 

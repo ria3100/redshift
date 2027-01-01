@@ -78,6 +78,7 @@
     {"project":"a","bot":"a","type":"showSchedules"},
     {"schedule":"a","type":"editSchedule"},
     {"sheet":"a","type":"closeSchedule"},
+    {"schedule":"a","type":"showScheduleHistory"},
     {"draft":{"id":"a","schedule":null,"bot":null,"project":"a","instruction":"a","trigger":{"minutes":7,"type":"every"},"agent":"a","model":null,"effort":null,"mode":{"type":"ask"}},"type":"saveSchedule"},
     {"schedule":"a","on":true,"type":"setScheduleOn"},
     {"schedule":"a","type":"runSchedule"},
@@ -852,11 +853,14 @@
   "ScheduleEfforts": [
     {"model":"a","efforts":[{"id":"a","name":"a"}]}
   ],
+  "ScheduleHistory": [
+    {"id":"a","item":{"id":"a","name":"a","bot":null,"project":"a","projectName":null,"instruction":"a","trigger":{"minutes":7,"type":"every"},"agent":"a","agentName":"a","model":null,"effort":null,"mode":{"type":"ask"},"on":true,"isPast":true,"next":null,"isOwed":true,"problem":null,"limitResetsAt":null,"canReview":true,"sessions":7,"canTidy":true,"checksWorktrees":true,"isBusy":true,"last":null},"runs":[{"at":0.5,"due":null,"byHand":true,"session":null,"result":{"type":"running"},"meaning":{"type":"failed"},"skipped":[]}]}
+  ],
   "ScheduleItem": [
-    {"id":"a","name":"a","bot":{"isOfProject":true,"isAgreed":true,"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}}},"project":"a","projectName":"a","instruction":"a","trigger":{"minutes":7,"type":"every"},"agent":"a","agentName":"a","model":"a","effort":"a","mode":{"type":"ask"},"on":true,"isPast":true,"next":0.5,"isOwed":true,"problem":"a","limitResetsAt":0.5,"canReview":true,"sessions":7,"canTidy":true,"checksWorktrees":true,"isBusy":true,"runs":[{"at":0.5,"due":null,"byHand":true,"session":null,"result":{"type":"running"},"meaning":{"type":"failed"},"skipped":[]}]}
+    {"id":"a","name":"a","bot":{"isOfProject":true,"isAgreed":true,"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}}},"project":"a","projectName":"a","instruction":"a","trigger":{"minutes":7,"type":"every"},"agent":"a","agentName":"a","model":"a","effort":"a","mode":{"type":"ask"},"on":true,"isPast":true,"next":0.5,"isOwed":true,"problem":"a","limitResetsAt":0.5,"canReview":true,"sessions":7,"canTidy":true,"checksWorktrees":true,"isBusy":true,"last":{"at":0.5,"due":null,"byHand":true,"session":null,"result":{"type":"running"},"meaning":{"type":"failed"},"skipped":[]}}
   ],
   "ScheduleList": [
-    {"onlyBot":"a","items":[{"id":"a","name":"a","bot":null,"project":"a","projectName":null,"instruction":"a","trigger":{"minutes":7,"type":"every"},"agent":"a","agentName":"a","model":null,"effort":null,"mode":{"type":"ask"},"on":true,"isPast":true,"next":null,"isOwed":true,"problem":null,"limitResetsAt":null,"canReview":true,"sessions":7,"canTidy":true,"checksWorktrees":true,"isBusy":true,"runs":[]}],"isLost":true}
+    {"onlyBot":"a","items":[{"id":"a","name":"a","bot":null,"project":"a","projectName":null,"instruction":"a","trigger":{"minutes":7,"type":"every"},"agent":"a","agentName":"a","model":null,"effort":null,"mode":{"type":"ask"},"on":true,"isPast":true,"next":null,"isOwed":true,"problem":null,"limitResetsAt":null,"canReview":true,"sessions":7,"canTidy":true,"checksWorktrees":true,"isBusy":true,"last":null}],"isLost":true}
   ],
   "SchedulePart": [
     {"type":"instruction"},
@@ -875,7 +879,7 @@
     {"at":0.5,"due":0.5,"byHand":true,"session":"a","result":{"type":"running"},"meaning":{"type":"failed"},"skipped":[{"why":{"type":"running"},"times":7}]}
   ],
   "ScheduleSheet": [
-    {"id":"a","item":{"id":"a","name":"a","bot":null,"project":"a","projectName":null,"instruction":"a","trigger":{"minutes":7,"type":"every"},"agent":"a","agentName":"a","model":null,"effort":null,"mode":{"type":"ask"},"on":true,"isPast":true,"next":null,"isOwed":true,"problem":null,"limitResetsAt":null,"canReview":true,"sessions":7,"canTidy":true,"checksWorktrees":true,"isBusy":true,"runs":[]},"project":"a","bot":{"folder":"a","isOfProject":true},"projects":[{"id":"a","name":"a","problem":null,"bots":[],"refusesAuto":[]}],"agents":[{"id":"a","name":"a","problem":null,"models":[],"efforts":[],"modes":[],"model":null,"effort":null,"mode":{"type":"ask"}}],"defaultAgent":"a","leastApart":7,"mostApart":7,"refused":{"draft":"a","part":null,"problem":"a"}}
+    {"id":"a","item":{"id":"a","name":"a","bot":null,"project":"a","projectName":null,"instruction":"a","trigger":{"minutes":7,"type":"every"},"agent":"a","agentName":"a","model":null,"effort":null,"mode":{"type":"ask"},"on":true,"isPast":true,"next":null,"isOwed":true,"problem":null,"limitResetsAt":null,"canReview":true,"sessions":7,"canTidy":true,"checksWorktrees":true,"isBusy":true,"last":null},"project":"a","bot":{"folder":"a","isOfProject":true},"projects":[{"id":"a","name":"a","problem":null,"bots":[],"refusesAuto":[]}],"agents":[{"id":"a","name":"a","problem":null,"models":[],"efforts":[],"modes":[],"model":null,"effort":null,"mode":{"type":"ask"}}],"defaultAgent":"a","leastApart":7,"mostApart":7,"refused":{"draft":"a","part":null,"problem":"a"}}
   ],
   "ScheduleTrigger": [
     {"minutes":7,"type":"every"},
@@ -975,7 +979,7 @@
     {"type":"schedules"}
   ],
   "SidebarSnapshot": [
-    {"bots":[{"project":null,"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"description":"a","problem":null}],"botsFolder":"a","project":"a","botSheet":{"id":"a","purpose":{"type":"agree"},"project":null,"mark":"a","bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"body":"a","path":"a","files":[],"shown":7,"text":"a"},"botSaved":{"id":"a","draft":"a","problem":null},"place":{"type":"sessions"},"scheduleTrouble":true,"schedules":{"onlyBot":null,"items":[],"isLost":true},"scheduleSheet":{"id":"a","item":null,"project":null,"bot":null,"projects":[],"agents":[],"defaultAgent":"a","leastApart":7,"mostApart":7,"refused":null},"projects":[{"id":"a","name":"a","monogram":"a","path":"a","expanded":true,"sessions":[],"inactive":[],"inactiveExpanded":true,"archived":[],"archiveExpanded":true,"checksWorktrees":true,"canRemove":true,"isMissing":true}],"attention":["a"],"selected":"a"}
+    {"bots":[{"project":null,"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"description":"a","problem":null}],"botsFolder":"a","project":"a","botSheet":{"id":"a","purpose":{"type":"agree"},"project":null,"mark":"a","bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"body":"a","path":"a","files":[],"shown":7,"text":"a"},"botSaved":{"id":"a","draft":"a","problem":null},"place":{"type":"sessions"},"scheduleTrouble":true,"schedules":{"onlyBot":null,"items":[],"isLost":true},"scheduleSheet":{"id":"a","item":null,"project":null,"bot":null,"projects":[],"agents":[],"defaultAgent":"a","leastApart":7,"mostApart":7,"refused":null},"scheduleHistory":{"id":"a","item":{"id":"a","name":"a","bot":null,"project":"a","projectName":null,"instruction":"a","trigger":{"minutes":7,"type":"every"},"agent":"a","agentName":"a","model":null,"effort":null,"mode":{"type":"ask"},"on":true,"isPast":true,"next":null,"isOwed":true,"problem":null,"limitResetsAt":null,"canReview":true,"sessions":7,"canTidy":true,"checksWorktrees":true,"isBusy":true,"last":null},"runs":[]},"projects":[{"id":"a","name":"a","monogram":"a","path":"a","expanded":true,"sessions":[],"inactive":[],"inactiveExpanded":true,"archived":[],"archiveExpanded":true,"checksWorktrees":true,"canRemove":true,"isMissing":true}],"attention":["a"],"selected":"a"}
   ],
   "Sight": [
     {"isActive":true,"inView":true}
@@ -989,7 +993,7 @@
     {"why":{"type":"running"},"times":7}
   ],
   "Snapshot": [
-    {"body":{"bots":[],"botsFolder":"a","project":null,"botSheet":null,"botSaved":null,"place":{"type":"sessions"},"scheduleTrouble":true,"schedules":null,"scheduleSheet":null,"projects":[],"attention":[],"selected":null},"type":"sidebar"},
+    {"body":{"bots":[],"botsFolder":"a","project":null,"botSheet":null,"botSaved":null,"place":{"type":"sessions"},"scheduleTrouble":true,"schedules":null,"scheduleSheet":null,"scheduleHistory":null,"projects":[],"attention":[],"selected":null},"type":"sidebar"},
     {"body":{"hasProjects":true,"agents":[],"session":null,"keep":7,"grows":null,"rows":[],"keepEnd":7,"earlier":7,"find":null,"approvals":[],"inquiries":[],"workingSince":null,"othersWaiting":7,"comments":7,"attachments":[],"completion":null,"branches":null,"queue":[],"queueState":{"type":"goes"},"progress":{"type":"agent"},"panels":{"sidebar":true,"beside":null,"terminal":true},"memory":null,"commands":null,"redo":null,"unfinished":null,"asksToGoOn":true,"takesMessage":true,"canSendQueued":true,"stop":null,"departure":null,"hearsWhileAsking":true,"isRecalled":true,"unsaved":null},"type":"chat"},
     {"body":{"session":null,"scope":{"type":"uncommitted"},"base":null,"lastTurn":null,"state":{"type":"noSession"},"files":[],"comments":[]},"type":"changes"},
     {"body":{"sidebar":true,"session":null,"tabs":[],"shown":null,"shellObstacle":null,"first":7,"from":7,"lines":[],"project":null,"hasOperations":true,"optionIsMeta":true},"type":"terminal"},
@@ -1059,7 +1063,7 @@
     {"type":"pong"},
     {"revision":"a","type":"kept"},
     {"session":"a","writing":{"text":"a","mentions":[],"type":"message"},"revision":"a","heard":"a","goesOn":true,"type":"draft"},
-    {"number":7,"snapshots":[{"body":{"bots":[],"botsFolder":"a","project":null,"botSheet":null,"botSaved":null,"place":{"type":"sessions"},"scheduleTrouble":true,"schedules":null,"scheduleSheet":null,"projects":[],"attention":[],"selected":null},"type":"sidebar"}],"type":"show"},
+    {"number":7,"snapshots":[{"body":{"bots":[],"botsFolder":"a","project":null,"botSheet":null,"botSaved":null,"place":{"type":"sessions"},"scheduleTrouble":true,"schedules":null,"scheduleSheet":null,"scheduleHistory":null,"projects":[],"attention":[],"selected":null},"type":"sidebar"}],"type":"show"},
     {"id":"a","question":{"title":"a","message":"a","type":"notice"},"type":"ask"},
     {"url":"a","type":"openUrl"},
     {"type":"openLoginItems"},

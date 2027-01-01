@@ -86,6 +86,10 @@ struct ScheduleEditor: View {
     @Binding var agreement: BotSheet?
     let send: (Action) -> Void
     @State private var choices: Choices
+    /// As it was opened.
+    @State private var atFirst: Choices
+    /// The user is asked whether what they changed is to go.
+    @State private var asksToDiscard = false
     /// The draft that is being saved.
     @State private var saving: String?
     @State private var refused: ScheduleRefused?
@@ -94,7 +98,8 @@ struct ScheduleEditor: View {
         self.latest = latest
         _agreement = agreement
         self.send = send
-        _choices = State(initialValue: Choices(sheet))
+        _atFirst = State(initialValue: Choices(sheet))
+        _choices = _atFirst
     }
 
     private var sheet: ScheduleSheet { latest() }
@@ -114,7 +119,6 @@ struct ScheduleEditor: View {
                     work
                     time
                     means
-                    if let item { history(item) }
                 }
                 .padding(.horizontal, Spacing.section)
                 .padding(.vertical, Spacing.small)
@@ -132,6 +136,10 @@ struct ScheduleEditor: View {
             self.refused = refused
         }
         .onChange(of: choices) { refused = nil }
+        .alert(L10n.schedulesDiscardTitle, isPresented: $asksToDiscard) {
+            Button(L10n.schedulesDiscardKeep, role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button(L10n.schedulesDiscardButton, role: .destructive, action: leave)
+        }
         .sheet(item: $agreement) { shown in
             BotAgreement(sheet: shown, project: sheet.projects.first { $0.id == shown.project }?.name ?? "", send: send)
         }
@@ -141,6 +149,10 @@ struct ScheduleEditor: View {
     @ViewBuilder
     private func refusal(_ parts: SchedulePart...) -> some View {
         if let refused, let part = refused.part, parts.contains(part) { Problem(refused.problem) }
+    }
+
+    private func cancel() {
+        if choices == atFirst { leave() } else { asksToDiscard = true }
     }
 
     private func leave() { send(.closeSchedule(sheet: sheet.id)) }
@@ -305,52 +317,13 @@ struct ScheduleEditor: View {
     private var modes: [AgentMode] { agent?.modes ?? [choices.mode] }
     private var refusesAuto: Bool { project?.refusesAuto.contains(choices.agent) ?? false }
 
-    private func history(_ item: ScheduleItem) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.standard) {
-            HStack {
-                Text(L10n.schedulesRuns).textRole(.body, weight: .semibold).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button(L10n.schedulesRunNow, systemImage: "play.fill") { send(.runSchedule(schedule: item.id)) }
-                    .buttonStyle(.normal)
-                    .disabled(item.isBusy)
-            }
-            if item.runs.isEmpty {
-                Note(L10n.schedulesNoRuns)
-            } else {
-                Card {
-                    VStack(spacing: 0) {
-                        ForEach(Array(item.runs.enumerated()), id: \.offset) { index, run in
-                            if index > 0 { Divider() }
-                            RunRow(run: run) { session in
-                                leave()
-                                send(.selectSession(session: session))
-                            }
-                        }
-                    }
-                }
-            }
-            if item.sessions > 0 { sessions(item) }
-        }
-    }
-
-    private func sessions(_ item: ScheduleItem) -> some View {
-        HStack {
-            Note(L10n.schedulesSessions(count: Int(item.sessions)))
-            Spacer()
-            if item.checksWorktrees { ChecksWorktrees() }
-            Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }
-                .buttonStyle(.normal)
-                .disabled(item.checksWorktrees)
-        }
-    }
-
     private var buttons: some View {
         HStack(spacing: Spacing.standard) {
             if let item {
                 Button(L10n.schedulesDelete) { send(.deleteSchedule(schedule: item.id)) }.buttonStyle(.destructive)
             }
             Spacer()
-            Button(L10n.dialogCancel, action: leave)
+            Button(L10n.dialogCancel, action: cancel)
                 .buttonStyle(.normal)
                 .keyboardShortcut(.cancelAction)
             Button(L10n.botsEditorSave, action: save)

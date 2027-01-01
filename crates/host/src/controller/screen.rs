@@ -16,7 +16,7 @@ use super::find::Finding;
 use super::mention::Asking;
 use super::operation::Sheet as CommandSheet;
 use super::question::Questions;
-use super::schedule::{OnlyBot, Sheet as ScheduleSheet};
+use super::schedule::{History, OnlyBot, Sheet as ScheduleSheet};
 use super::show::Feed;
 use crate::changes::Changes;
 use crate::exchange::{Done, Opened};
@@ -75,6 +75,8 @@ pub(crate) struct Screen {
     pub(super) copies: Copies,
     pub(super) command_sheet: Option<CommandSheet>,
     pub(super) schedule_sheet: Option<ScheduleSheet>,
+    /// Never beside that sheet.
+    pub(super) schedule_history: Option<History>,
     /// The agent whose commands the settings show, as something went wrong with it.
     pub(super) guides: Option<AgentId>,
     /// The settings were opened.
@@ -162,6 +164,7 @@ impl Screen {
             copies: Copies::default(),
             command_sheet: None,
             schedule_sheet: None,
+            schedule_history: None,
             guides: None,
             shows_settings: false,
             begins: None,
@@ -178,7 +181,8 @@ impl Screen {
                 || self.memory.is_some()
                 || self.asking.is_some()
                 || self.command_sheet.is_some()
-                || self.schedule_sheet.is_some())
+                || self.schedule_sheet.is_some()
+                || self.schedule_history.is_some())
     }
 
     pub(super) fn shows(&self, session: &str) -> bool {

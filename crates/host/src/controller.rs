@@ -959,6 +959,7 @@ impl State {
             | Action::SaveSchedule { .. }
             | Action::SetScheduleOn { .. }
             | Action::ReviewChosenBot { .. }
+            | Action::ShowScheduleHistory { .. }
             | Action::RunSchedule { .. }) => self.perform_schedule(at, action),
             action @ (Action::BeginRedo { .. }
             | Action::SetRedoFiles { .. }
@@ -3131,6 +3132,7 @@ impl State {
         sidebar.schedule_trouble = self.has_schedule_trouble();
         sidebar.schedules = self.schedule_list(screen);
         sidebar.schedule_sheet = self.schedule_sheet(screen);
+        sidebar.schedule_history = self.schedule_history(screen);
         sidebar
     }
 

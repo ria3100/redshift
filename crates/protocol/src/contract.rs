@@ -161,6 +161,7 @@ redshift_shape::contract! {
         /// While they are shown.
         schedules: Option<ScheduleList>,
         schedule_sheet: Option<ScheduleSheet>,
+        schedule_history: Option<ScheduleHistory>,
         projects: Vec<ProjectItem>,
         /// The sessions the user has something to do about, by ID; they are in `projects` too.
         attention: Vec<String>,
@@ -557,6 +558,14 @@ redshift_shape::contract! {
         checks_worktrees: bool,
         /// Its last run goes on.
         is_busy: bool,
+        /// Its last run.
+        last: Option<ScheduleRun>,
+    }
+
+    /// What came of a schedule.
+    struct ScheduleHistory {
+        id: String,
+        item: ScheduleItem,
         /// Newest first.
         runs: Vec<ScheduleRun>,
     }
@@ -1687,7 +1696,10 @@ redshift_shape::contract! {
         ShowSchedules { project: Option<String>, bot: Option<String> },
         /// Opens the sheet of a schedule, or of a new one.
         EditSchedule { schedule: Option<String> },
+        /// Closes that sheet, or the one with the runs.
         CloseSchedule { sheet: String },
+        /// Opens the sheet with the runs of a schedule.
+        ShowScheduleHistory { schedule: String },
         SaveSchedule { draft: ScheduleDraft },
         SetScheduleOn { schedule: String, on: bool },
         /// Now, whether it is on or not.
