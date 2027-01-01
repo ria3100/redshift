@@ -36,6 +36,9 @@ struct ScheduleHistoryView: View {
                 .textRole(.caption)
                 .foregroundStyle(ColorRole.secondaryText)
             }
+            if let holder = item.waitsFor {
+                Button(L10n.schedulesWaitsOpen) { open(holder.session) }.buttonStyle(.normal)
+            }
             if let problem = item.problem { Problem(problem) }
             if history.runs.isEmpty {
                 Note(L10n.schedulesNoRuns)
@@ -55,10 +58,7 @@ struct ScheduleHistoryView: View {
                 VStack(spacing: 0) {
                     ForEach(Array(history.runs.enumerated()), id: \.offset) { index, run in
                         if index > 0 { Divider() }
-                        RunRow(run: run) { session in
-                            close()
-                            send(.selectSession(session: session))
-                        }
+                        RunRow(run: run, open: open)
                     }
                 }
             }
@@ -87,7 +87,7 @@ struct ScheduleHistoryView: View {
                 .disabled(!item.canEdit)
             Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }
                 .buttonStyle(.normal)
-                .disabled(item.isBusy || item.waitsForFolder || !item.canEdit)
+                .disabled(item.isBusy || item.waitsFor != nil || !item.canEdit)
             Spacer()
             Button(L10n.schedulesHistoryClose, action: close)
                 .buttonStyle(.primary)
@@ -95,6 +95,11 @@ struct ScheduleHistoryView: View {
         }
         .controlSize(.large)
         .onExitCommand(perform: close)
+    }
+
+    private func open(_ session: String) {
+        close()
+        send(.selectSession(session: session))
     }
 
     private func close() { send(.closeSchedule(sheet: history.id)) }

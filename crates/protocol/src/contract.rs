@@ -545,8 +545,8 @@ redshift_shape::contract! {
         next: Option<f64>,
         /// Its time has come, and it has not begun yet.
         is_owed: bool,
-        /// It is to begin, and something else goes on in the project's folder.
-        waits_for_folder: bool,
+        /// It is to begin once this one is done in the project's folder.
+        waits_for: Option<FolderHolder>,
         /// Why it cannot run.
         problem: Option<String>,
         /// Its time has come, but its agent is at the usage limit until then, in seconds since 1970.
@@ -563,6 +563,13 @@ redshift_shape::contract! {
         is_busy: bool,
         /// Its last run.
         last: Option<ScheduleRun>,
+    }
+
+    /// A session in whose folder nothing else may begin.
+    struct FolderHolder {
+        session: String,
+        title: String,
+        why: HolderState,
     }
 
     /// What came of a schedule.
@@ -1302,6 +1309,10 @@ redshift_shape::contract! {
         /// The user went on in its session.
         InUse,
     }
+
+    /// Why nothing else may begin in the folder of a session. `LeftRunning` if only commands go on
+    /// that its agent left in the background.
+    enum HolderState { Working, Waiting, LeftRunning }
 
     /// Where the sessions of a schedule work.
     enum SchedulePlace { Worktree, Folder }

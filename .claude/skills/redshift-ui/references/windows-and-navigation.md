@@ -291,7 +291,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   screen since it was opened, saving keeps it open with a warning above the buttons, as in the schedule editor. The same
   warning names the commands that have a name but no text; a row with neither is left out.
 - **Schedules** (`Schedules.swift`) are listed in the sidebar: for each its name (the first line of its instruction), times, project, its bot if it has one, a switch, and what goes on,
-  the next run or what is in the way, with a button that helps. The last run is in the tooltip.
+  the next run or what is in the way, with a button that helps. The last run is in the tooltip. A run that waits for the project's folder names the session that goes on
+  there, in two lines at most; the history has a button that opens it.
   A run has the same dot, colors and words as a session, in the row while it goes on and in the history, a sheet of its own from
   the row's menu, where the line below has what
   the word leaves out, the time it was for if it began late, and how many times passed because of it. Schedules in a bot's menu

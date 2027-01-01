@@ -350,6 +350,54 @@ pub(crate) mod testing {
     /// Passes on what comes of its calls, and does nothing else.
     struct Caller(Sender<Returned>);
 
+    /// Says that a command still runs that it left in the background, and does nothing else.
+    struct Leaver(Caller);
+
+    impl Connection for Leaver {
+        fn start(&mut self) -> Output {
+            self.0.start()
+        }
+
+        fn handle(&mut self, message: &str) -> Output {
+            self.0.handle(message)
+        }
+
+        fn prompt(&mut self, material: Option<&str>, text: &str, images: &[Image]) -> Output {
+            self.0.prompt(material, text, images)
+        }
+
+        fn set_mode(&mut self, mode: Mode) -> Option<Output> {
+            self.0.set_mode(mode)
+        }
+
+        fn interrupt(&mut self) -> Output {
+            self.0.interrupt()
+        }
+
+        fn answer(&mut self, id: &str, answer: &Answer) -> Output {
+            self.0.answer(id, answer)
+        }
+
+        fn answer_questions(&mut self, id: &str, answers: Option<&[Reply]>) -> Output {
+            self.0.answer_questions(id, answers)
+        }
+
+        fn returned(&mut self, id: &str, result: Result<&str, &str>) -> Output {
+            self.0.returned(id, result)
+        }
+
+        fn leaves_work(&self) -> bool {
+            true
+        }
+    }
+
+    /// An agent that is idle, with a command that it left running.
+    pub(crate) fn leaver(process: Process) -> Running {
+        let (mut running, _) = caller(process);
+        running.connection = Box::new(Leaver(Caller(channel().0)));
+        running
+    }
+
     impl Connection for Caller {
         fn start(&mut self) -> Output {
             Output::default()

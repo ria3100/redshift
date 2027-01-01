@@ -138,7 +138,7 @@ private struct ScheduleRow: View {
         .contextMenu {
             Button(L10n.schedulesEdit, action: edit).disabled(!item.canEdit)
             Button(L10n.schedulesHistory) { send(.showScheduleHistory(schedule: item.id)) }
-            Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }.disabled(item.isBusy || item.waitsForFolder || !item.canEdit)
+            Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }.disabled(item.isBusy || item.waitsFor != nil || !item.canEdit)
             Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }.disabled(item.sessions == 0 || item.checksWorktrees)
             Divider()
             Button(L10n.schedulesDelete, role: .destructive) { send(.deleteSchedule(schedule: item.id)) }
@@ -163,6 +163,7 @@ private struct ScheduleRow: View {
         if let run = item.last {
             lines.append(L10n.schedulesLast(result: run.stateText.full, time: shortTime(run.at, in: .middleOfSentence)))
         }
+        if let holder = item.waitsFor { lines.append(holder.text) }
         return lines.joined(separator: "\n")
     }
 }
@@ -172,17 +173,21 @@ struct ScheduleOutlook: View {
     let item: ScheduleItem
 
     var body: some View {
-        if !item.on, item.isPast, !item.waitsForFolder {
+        if !item.on, item.isPast, item.waitsFor == nil {
             Text(L10n.schedulesOnceOff)
-        } else if !item.isBusy, item.on || item.waitsForFolder, item.problem == nil {
+        } else if !item.isBusy, item.on || item.waitsFor != nil, item.problem == nil {
             if let reset = item.limitResetsAt {
                 Label(
                     L10n.limitReached(time: shortTime(reset, in: .middleOfSentence)),
                     systemImage: "gauge.with.dots.needle.100percent"
                 )
                 .fixedSize(horizontal: false, vertical: true)
-            } else if item.waitsForFolder {
-                Text(L10n.schedulesFolderBusy)
+            } else if let holder = item.waitsFor {
+                // What matters is said before the title or at the end, so only the title is cut.
+                Text(holder.text)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if item.isOwed {
                 Text(L10n.schedulesOwed)
             } else if let next = item.next {
@@ -240,6 +245,16 @@ struct Problem: View {
 extension ScheduleItem {
     /// Saving would replace a trigger that this version does not know.
     var canEdit: Bool { trigger != .unknown }
+}
+
+extension FolderHolder {
+    fileprivate var text: String {
+        switch why {
+        case .working: L10n.schedulesWaitsForWork(session: title)
+        case .waiting: L10n.schedulesWaitsForAnswer(session: title)
+        case .leftRunning: L10n.schedulesWaitsForCommands(session: title)
+        }
+    }
 }
 
 extension ScheduleTrigger {

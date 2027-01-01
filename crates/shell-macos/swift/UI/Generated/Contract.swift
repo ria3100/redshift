@@ -750,7 +750,7 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
     public var isPast: Bool
     public var next: Double?
     public var isOwed: Bool
-    public var waitsForFolder: Bool
+    public var waitsFor: FolderHolder?
     public var problem: String?
     public var limitResetsAt: Double?
     public var canReview: Bool
@@ -760,7 +760,7 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
     public var isBusy: Bool
     public var last: ScheduleRun?
 
-    public init(id: String, name: String, bot: ScheduleBot?, project: String, projectName: String?, instruction: String, place: SchedulePlace, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, isPast: Bool, next: Double?, isOwed: Bool, waitsForFolder: Bool, problem: String?, limitResetsAt: Double?, canReview: Bool, sessions: UInt32, canTidy: Bool, checksWorktrees: Bool, isBusy: Bool, last: ScheduleRun?) {
+    public init(id: String, name: String, bot: ScheduleBot?, project: String, projectName: String?, instruction: String, place: SchedulePlace, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, isPast: Bool, next: Double?, isOwed: Bool, waitsFor: FolderHolder?, problem: String?, limitResetsAt: Double?, canReview: Bool, sessions: UInt32, canTidy: Bool, checksWorktrees: Bool, isBusy: Bool, last: ScheduleRun?) {
         self.id = id
         self.name = name
         self.bot = bot
@@ -778,7 +778,7 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
         self.isPast = isPast
         self.next = next
         self.isOwed = isOwed
-        self.waitsForFolder = waitsForFolder
+        self.waitsFor = waitsFor
         self.problem = problem
         self.limitResetsAt = limitResetsAt
         self.canReview = canReview
@@ -787,6 +787,18 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
         self.checksWorktrees = checksWorktrees
         self.isBusy = isBusy
         self.last = last
+    }
+}
+
+nonisolated public struct FolderHolder: Codable, Hashable, Sendable {
+    public var session: String
+    public var title: String
+    public var why: HolderState
+
+    public init(session: String, title: String, why: HolderState) {
+        self.session = session
+        self.title = title
+        self.why = why
     }
 }
 
@@ -2617,6 +2629,42 @@ nonisolated public enum SkipReason: Codable, Hashable, Sendable {
             try container.encode("waiting", forKey: .type)
         case .inUse:
             try container.encode("inUse", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum HolderState: Codable, Hashable, Sendable {
+    case working
+    case waiting
+    case leftRunning
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "working":
+            self = .working
+        case "waiting":
+            self = .waiting
+        case "leftRunning":
+            self = .leftRunning
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .working:
+            try container.encode("working", forKey: .type)
+        case .waiting:
+            try container.encode("waiting", forKey: .type)
+        case .leftRunning:
+            try container.encode("leftRunning", forKey: .type)
         }
     }
 }

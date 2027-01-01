@@ -1146,6 +1146,13 @@
         "number": "u32"
       }
     },
+    "FolderHolder": {
+      "fields": {
+        "session": "text",
+        "title": "text",
+        "why": "HolderState"
+      }
+    },
     "FromScreen": {
       "oneOf": {
         "ack": {
@@ -1283,6 +1290,13 @@
         "outOfView": "ApprovalKey?",
         "session": "text?",
         "settled": "[text]"
+      }
+    },
+    "HolderState": {
+      "oneOf": {
+        "leftRunning": {},
+        "waiting": {},
+        "working": {}
       }
     },
     "HunkItem": {
@@ -1897,7 +1911,7 @@
         "projectName": "text?",
         "sessions": "u32",
         "trigger": "ScheduleTrigger",
-        "waitsForFolder": "bool"
+        "waitsFor": "FolderHolder?"
       }
     },
     "ScheduleList": {

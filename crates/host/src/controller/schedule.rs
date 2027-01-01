@@ -7,7 +7,7 @@
 //! focus.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use redshift_agent::Standing;
 use redshift_agent::meets;
@@ -46,10 +46,10 @@ use crate::work::{self, spawn};
 use redshift_i18n as i18n;
 use redshift_protocol::contract::Action;
 use redshift_protocol::contract::{
-    BotChoice, BotItem, BotSheetPurpose, ModelItem, RunResult, ScheduleAgent, ScheduleBot,
-    ScheduleDraft, ScheduleEfforts, ScheduleHistory, ScheduleItem, ScheduleList, SchedulePart,
-    SchedulePlace, ScheduleProject, ScheduleRefused, ScheduleRun, ScheduleSheet, ScheduleTrigger,
-    SidebarPlace, SkipReason, SkippedTimes,
+    BotChoice, BotItem, BotSheetPurpose, FolderHolder, HolderState, ModelItem, RunResult,
+    ScheduleAgent, ScheduleBot, ScheduleDraft, ScheduleEfforts, ScheduleHistory, ScheduleItem,
+    ScheduleList, SchedulePart, SchedulePlace, ScheduleProject, ScheduleRefused, ScheduleRun,
+    ScheduleSheet, ScheduleTrigger, SidebarPlace, SkipReason, SkippedTimes,
 };
 use redshift_protocol::message::ToScreen;
 
@@ -435,34 +435,44 @@ impl State {
             .then_some(Why::InUse)
     }
 
-    /// The schedule works in its project's folder, and something else goes on there.
     fn waits_for_folder(&self, id: &str) -> bool {
-        let Some(schedule) = self.scheduling.kept.get(id) else {
-            return false;
-        };
-        let project = self.workspace.project(&schedule.plan.project);
-        schedule.plan.place == RunPlace::Folder
-            && project.is_some_and(|project| self.is_worked_in(&project.path))
+        self.holder_for(id).is_some()
     }
 
-    /// Whether an agent, or what it left in the background, works in `folder` or waits for the user
-    /// there. Worktrees are apart.
-    fn is_worked_in(&self, folder: &Path) -> bool {
-        self.workspace.sessions.iter().any(|session| {
+    /// The first session that goes on in the project's folder if the schedule works there too.
+    fn holder_for(&self, id: &str) -> Option<FolderHolder> {
+        let plan = &self.scheduling.kept.get(id)?.plan;
+        let folder = &self.workspace.project(&plan.project)?.path;
+        if plan.place != RunPlace::Folder {
+            return None;
+        }
+        self.workspace.sessions.iter().find_map(|session| {
             let is_there = matches!(session.place, Place::Folder)
-                && (self.workspace.project(&session.project))
-                    .is_some_and(|project| meets(&project.path, folder));
-            is_there && (self.is_about_to_run(&session.id) || self.works(&session.id))
+                && meets(&self.workspace.project(&session.project)?.path, folder);
+            Some(FolderHolder {
+                why: is_there.then(|| self.holds_by(&session.id)).flatten()?,
+                session: session.id.clone(),
+                title: visible(session.name()).into_owned(),
+            })
         })
     }
 
-    fn works(&self, session: &str) -> bool {
-        self.lives.get(session).is_some_and(|live| {
-            let mut talks = live.errands.talks.values();
-            live.activity() != Activity::Idle
-                || live.exchange.leaves_work()
-                || talks.any(|talk| talk.exchange.leaves_work())
-        })
+    /// An agent, or what it left in the background, works there or waits for the user.
+    fn holds_by(&self, session: &str) -> Option<HolderState> {
+        if self.is_about_to_run(session) {
+            return Some(HolderState::Working);
+        }
+        let live = self.lives.get(session)?;
+        match live.activity() {
+            Activity::NeedsApproval => Some(HolderState::Waiting),
+            Activity::Working => Some(HolderState::Working),
+            Activity::Idle => {
+                let mut talks = live.errands.talks.values();
+                let leaves_work =
+                    live.exchange.leaves_work() || talks.any(|talk| talk.exchange.leaves_work());
+                leaves_work.then_some(HolderState::LeftRunning)
+            }
+        }
     }
 
     /// Its run is being saved before the agent hears of it.
@@ -1394,9 +1404,10 @@ impl State {
             is_past: schedule.has_passed(now()),
             next: schedule.next(now(), time_offset).map(seconds),
             is_owed: schedule.on && schedule.owed,
-            waits_for_folder: ((schedule.on && schedule.owed)
+            waits_for: ((schedule.on && schedule.owed)
                 || self.scheduling.by_hand.contains(&schedule.id))
-                && self.waits_for_folder(&schedule.id),
+            .then(|| self.holder_for(&schedule.id))
+            .flatten(),
             problem: if schedule.gave_up() {
                 Some(tr!("schedules-gave-up"))
             } else {
@@ -1636,6 +1647,8 @@ fn skipped_item(skipped: Skipped) -> SkippedTimes {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use std::process::Command;
 
     use redshift_agent::{Approval, Event};
@@ -1646,6 +1659,8 @@ mod tests {
     use super::super::testing::{take, with_sessions};
     use super::super::{STATE, add_screen, close_screen, open_screen, part_screen};
     use super::*;
+    use crate::agent::testing::leaver;
+    use crate::process::testing::idle;
     use redshift_protocol::contract::{AgentMode, Departure};
     use redshift_protocol::message::Sight;
     use redshift_protocol::message::Wish;
@@ -2113,10 +2128,11 @@ mod tests {
         on(|state| state.workspace.begun_by(&app.schedule).count())
     }
 
-    fn waits_for_folder(app: &App) -> bool {
+    fn waits_for(app: &App) -> Option<(String, HolderState)> {
         on(|state| {
             let entry = state.scheduling.kept.get(&app.schedule).unwrap();
-            state.schedule_item(entry).waits_for_folder
+            let holder = state.schedule_item(entry).waits_for;
+            holder.map(|holder| (holder.session, holder.why))
         })
     }
 
@@ -2133,7 +2149,13 @@ mod tests {
                 }
             });
             examined(Cause::Time);
-            assert!(waits_for_folder(&app) && began(&app) == 0);
+            let why = if waits {
+                HolderState::Waiting
+            } else {
+                HolderState::Working
+            };
+            assert_eq!(waits_for(&app), Some(("b".into(), why)));
+            assert_eq!(began(&app), 0);
             assert!(!on(|state| state.begin_what_is_owed(now())));
             assert!(app.edit(|entry| entry.owed), "it is not skipped");
         }
@@ -2147,7 +2169,7 @@ mod tests {
                 frees_queue: false,
             });
         });
-        assert!(!waits_for_folder(&app), "a usage limit is no work");
+        assert_eq!(waits_for(&app), None, "a usage limit is no work");
         examined(Cause::Time);
         assert_eq!(began(&app), 1);
         let place = on(|state| {
@@ -2155,6 +2177,19 @@ mod tests {
             sessions.next().unwrap().place.clone()
         });
         assert_eq!(place, Place::Folder);
+    }
+
+    #[test]
+    fn a_command_that_was_left_running_holds_the_folder_by_its_own_name() {
+        let (app, examined) = in_folder();
+        let set = |agent| on(|state| state.lives.get_mut("b").unwrap().exchange.agent = agent);
+        set(Some(leaver(idle())));
+        examined(Cause::Hand);
+        let holder = Some(("b".into(), HolderState::LeftRunning));
+        assert_eq!(waits_for(&app), holder);
+        assert_eq!(began(&app), 0);
+        set(None);
+        assert_eq!(waits_for(&app), None);
     }
 
     #[test]
@@ -2174,7 +2209,7 @@ mod tests {
         let work = |since| on(|state| state.lives.get_mut("b").unwrap().working_since = since);
         work(Some(1));
         examined(Cause::Hand);
-        assert!(waits_for_folder(&app) && began(&app) == 0);
+        assert!(waits_for(&app).is_some() && began(&app) == 0);
         work(None);
         on(|state| state.begin_what_is_owed(now()));
         assert!(on(|state| state.scheduling.begins.contains(&app.schedule)));
@@ -2186,7 +2221,7 @@ mod tests {
         work(Some(1));
         examined(Cause::Hand);
         restart();
-        assert!(!waits_for_folder(&app));
+        assert_eq!(waits_for(&app), None);
     }
 
     #[test]
