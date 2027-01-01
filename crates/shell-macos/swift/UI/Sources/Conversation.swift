@@ -50,10 +50,29 @@ final class RowModel {
     @ObservationIgnored fileprivate private(set) lazy var guess = guessedHeight(of: row)
     /// The code blocks of `text`, found when the keyboard comes by.
     @ObservationIgnored private var found: (text: String, codes: [String])?
+    /// Only while the agent writes `text`.
+    @ObservationIgnored private var growth: MarkdownGrowth?
 
     init(_ row: ChatRow) {
         id = row.id
         self.row = row
+    }
+
+    fileprivate func take(_ row: ChatRow) {
+        self.row = row
+        if !isGrowing { growth = nil }
+    }
+
+    private var isGrowing: Bool { if case .assistant(_, _, streaming: true) = row { true } else { false } }
+
+    /// The blocks of `text`, which is what the row says.
+    func blocks(of text: String) -> [MarkdownBlock] {
+        guard isGrowing else { return markdownBlocks(text, canOpen: canOpen, visible: visible) }
+        var growth = self.growth ?? MarkdownGrowth()
+        // Otherwise it is copied.
+        self.growth = nil
+        defer { self.growth = growth }
+        return growth.read(text, canOpen: canOpen, visible: visible)
     }
 
     /// For the part of the row that is `part`.
@@ -466,7 +485,7 @@ final class RowList {
         var shared = 0
         for (model, row) in zip(rows[keep ..< end], new) {
             guard model.id == row.id else { break }
-            if model.row != row { model.row = row }
+            if model.row != row { model.take(row) }
             shared += 1
         }
         let lacked = lacksSought

@@ -157,6 +157,35 @@ fn text_gets_the_size_that_the_user_chose() {
     assert!(output.status.success(), "{said}");
 }
 
+#[test]
+fn a_text_that_grows_reads_as_the_whole_does() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Result {
+        different: Vec<String>,
+        whole: usize,
+        parsed: usize,
+        defined_late: usize,
+    }
+    let program = build_all(
+        "markdown-growth",
+        &[
+            Path::new("Sources/MarkdownBlocks.swift"),
+            Path::new("Sources/MarkdownGrowth.swift"),
+        ],
+        "MarkdownGrowthTest.swift",
+    );
+    let output = Command::new(program).output().unwrap();
+    assert!(output.status.success());
+    let result: Result = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result.different, Vec::<String>::new());
+    assert!(result.parsed < result.whole * 3, "{}", result.parsed);
+    assert!(
+        result.defined_late > result.parsed + result.whole,
+        "a definition is for all of it"
+    );
+}
+
 /// The host finds a text by its own reading of the Markdown, and the screen marks it by that of
 /// Foundation.
 #[test]
