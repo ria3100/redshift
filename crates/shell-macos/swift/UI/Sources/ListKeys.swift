@@ -48,7 +48,7 @@ struct ListKeys: ViewModifier {
                 .accessibilityHint(hint)
             content
                 .scrollPosition($position)
-                .onScrollGeometryChange(for: CGRect.self, of: { CGRect(origin: $0.contentOffset, size: $0.containerSize) }) { _, area in
+                .onScrollGeometryChange(for: CGRect.self, of: \.shown) { _, area in
                     page.top = area.minY
                     page.height = area.height
                 }
@@ -92,5 +92,13 @@ struct ListKeys: ViewModifier {
         case .pageDown: .pageDown
         default: nil
         }
+    }
+}
+
+extension ScrollGeometry {
+    /// The part of the content that shows, without what its margins cover. `ScrollPosition` counts
+    /// from there too, `contentOffset` from above the margin.
+    var shown: CGRect {
+        CGRect(origin: CGPoint(x: contentOffset.x + contentInsets.leading, y: contentOffset.y + contentInsets.top), size: containerSize)
     }
 }

@@ -566,12 +566,19 @@ private struct Place: Equatable {
     let top: CGFloat
     let box: CGFloat
     let content: CGFloat
+    let covered: CGFloat
     var isAtEnd: Bool { top + box >= content - endSlack }
 
     init(_ geometry: ScrollGeometry) {
-        top = geometry.contentOffset.y
-        box = geometry.containerSize.height
+        top = geometry.shown.minY
+        box = geometry.shown.height
         content = geometry.contentSize.height
+        covered = geometry.contentInsets.top
+    }
+
+    /// Whether it is elsewhere in the same content, not only covered more or less.
+    func isScrolled(from before: Self) -> Bool {
+        top != before.top && content == before.content && covered == before.covered
     }
 }
 
@@ -621,8 +628,7 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                 .onScrollGeometryChange(for: Place.self, of: Place.init) { before, now in
                     if let goal = state.goal {
                         let arrived = abs(now.top - min(goal, now.content - now.box)) < 1
-                        let scrolled = now.top != before.top && now.content == before.content
-                        if arrived || scrolled && goal != .infinity { state.goal = nil }
+                        if arrived || now.isScrolled(from: before) && goal != .infinity { state.goal = nil }
                     }
                     state.place = now
                     let isAtStart = now.top < endSlack
@@ -634,13 +640,13 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                     if isAtEnd != wasAtEnd { state.isAtEnd = isAtEnd }
                     // Growing content moves the end away too; only scrolling lets go. That of a scroll bar
                     // or of VoiceOver has no phase, but moves up in content that stays as it is.
-                    let movedUp = now.content == before.content && now.box == before.box && now.top < before.top
+                    let movedUp = now.isScrolled(from: before) && now.box == before.box && now.top < before.top
                     if isAtEnd {
                         if !wasAtEnd { state.follows = true }
                     } else if state.userScrolls || movedUp {
                         state.follows = false
                     }
-                    if state.follows, now.content != before.content || now.box != before.box {
+                    if state.follows, now.content != before.content || now.box != before.box || now.covered != before.covered {
                         // What shows is known only after that.
                         return toEnd()
                     }
