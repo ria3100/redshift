@@ -29,7 +29,7 @@ thread_local! {
 
 /// What the items are for, by the action that each sends. Without those of a [`List`], which have
 /// theirs with them.
-fn commands() -> [(Sel, Command); 70] {
+fn commands() -> [(Sel, Command); 72] {
     [
         (sel!(openSettings:), Command::OpenSettings),
         (sel!(quitAndStop:), Command::QuitAndStop),
@@ -83,6 +83,8 @@ fn commands() -> [(Sel, Command); 70] {
         (sel!(pushAutomatically:), Command::PushAutomatically),
         (sel!(deleteSession:), Command::Delete),
         (sel!(renameSession:), Command::Rename),
+        (sel!(editBot:), Command::EditBot),
+        (sel!(showMemory:), Command::ShowMemory),
         (sel!(copyFolder:), Command::CopyFolder),
         (sel!(revealSession:), Command::Reveal),
         (sel!(markUnread:), Command::MarkUnread),
@@ -482,6 +484,9 @@ fn session_entries() -> Entry {
             Entry::List(tr!("mode-title"), List::Modes),
             Entry::List(tr!("delegation-title"), List::Delegation),
             Entry::List(tr!("place-title"), List::Places),
+            Entry::Line,
+            item(tr!("menu-edit-bot"), sel!(editBot:)),
+            item(tr!("menu-bot-memory"), sel!(showMemory:)),
             Entry::Line,
             item(tr!("publish-commit"), sel!(commitChanges:)),
             item(tr!("publish-push"), sel!(pushBranch:)),

@@ -2619,6 +2619,7 @@
       "fields": {
         "archiveStops": "bool",
         "asksToGoOn": "bool",
+        "bot": "SelectedBot?",
         "canArchive": "bool",
         "canContinue": "bool",
         "canDeclineResume": "bool",
@@ -2661,6 +2662,12 @@
         "session": "text",
         "setup": "Setup?",
         "steps": "[Step]"
+      }
+    },
+    "SelectedBot": {
+      "fields": {
+        "bot": "text",
+        "project": "text?"
       }
     },
     "SendNote": {

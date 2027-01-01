@@ -71,7 +71,8 @@ From the top: two tabs, the list of the chosen one, and a bar at the bottom. The
   (`LastCancelButton`). Selecting or beginning a session, also by ⌘J or ⌘N, goes back too, and so does every launch.
 
 - **Bots** are at the end of both tabs, a row each with symbol and name, the description in the tooltip. A click starts a session with that bot in the
-  current project; editing, its memory, its schedules, showing it in the Finder and deleting are in its menu. Bots have
+  current project; editing, its memory, its schedules, showing it in the Finder and deleting are in its menu. The Session menu has
+  the first two for the bot of the session (Edit Bot…, Bot Memory…); the editor shows a hidden sidebar, which it is on. Bots have
   no color of their own; the symbol tells them apart.
 - **Bots of the project** come first, with a small folder after the name; they hide one of the user's own with the same
   name. A bot whose folder cannot be used is gray with a warning triangle, and its tooltip says why.

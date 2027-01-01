@@ -582,6 +582,16 @@ define_class!(
             choose(self.mtm(), item);
         }
 
+        #[unsafe(method(editBot:))]
+        fn edit_bot(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
+        #[unsafe(method(showMemory:))]
+        fn show_memory(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
         #[unsafe(method(editCommands:))]
         fn edit_commands(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);

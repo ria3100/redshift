@@ -262,6 +262,8 @@ redshift_shape::contract! {
             merged: Option<u32>,
             /// What can be done about its branch now.
             steps: Vec<Step>,
+            /// Its bot, while that is there and can be read.
+            bot: Option<SelectedBot>,
             setup: Option<Setup>,
         }
 
@@ -293,6 +295,13 @@ redshift_shape::contract! {
             id: String,
             name: String,
             can_be_chosen: bool,
+        }
+
+        #[derive(Eq)]
+        struct SelectedBot {
+            /// `None` for one of the user's own.
+            project: Option<String>,
+            bot: String,
         }
 
         #[derive(Eq)]

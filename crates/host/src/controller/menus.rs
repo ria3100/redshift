@@ -136,6 +136,7 @@ impl State {
             steps: (self.steps(session).1.into_iter())
                 .filter_map(|item| item.obstacle.is_none().then_some(item.step))
                 .collect(),
+            bot: self.selected_bot(session),
             setup: Some(setup(session, is_repository, &self.agents, live)),
         }
     }

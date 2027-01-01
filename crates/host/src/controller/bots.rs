@@ -35,7 +35,7 @@ use redshift_protocol::contract::{self, Action};
 use redshift_protocol::contract::{
     BotItem, BotSaved, BotSheet, BotSheetPurpose, BotSymbol, MemoryPage, MemorySheet,
 };
-use redshift_protocol::message::ToScreen;
+use redshift_protocol::message::{SelectedBot, ToScreen};
 
 #[derive(Default)]
 pub(crate) struct Bots {
@@ -446,6 +446,8 @@ impl State {
             }
             Action::EditBot { project, bot } => {
                 if let Some(home) = self.home(project.as_deref()) {
+                    // The editor is on it.
+                    self.reveal_sidebar(at);
                     read(at, home, bot.clone(), move |state, read| {
                         state.show_bot(at, BotSheetPurpose::Edit, project, bot, read);
                     });
@@ -756,6 +758,23 @@ impl State {
         }
     }
 
+    /// The bot of the session, as long as its card in the sidebar can be edited.
+    pub(super) fn selected_bot(&self, session: &Session) -> Option<SelectedBot> {
+        let (project, found) = match &session.project_bot {
+            Some(bot) => {
+                let project = self.workspace.project(&session.project)?;
+                let mut found = self.bots.of(Some(project)).iter();
+                let found = found.find(|found| found.folder == bot.id)?;
+                (Some(project.id.clone()), found)
+            }
+            None => (None, self.bots.own(session.bot.as_deref()?)?),
+        };
+        found.bot.is_ok().then(|| SelectedBot {
+            project,
+            bot: found.folder.clone(),
+        })
+    }
+
     fn bot_in(&self, session: &str, errand: Option<&str>) -> Option<BotItem> {
         if let Some(errand) = errand {
             let helper = self.errand(session, errand)?.helper.as_ref()?;
@@ -957,6 +976,7 @@ fn show(at: ScreenId, memory: Memory, bot: BotItem) {
 mod tests {
     use std::fs;
 
+    use super::super::testing::with_sessions;
     use super::*;
 
     #[test]
@@ -1009,6 +1029,76 @@ mod tests {
         );
         let path = format!("{FOLDER}/a⟨U+000A⟩⟨U+202E⟩b");
         assert_eq!(sheet(Some("p")).item().path, path);
+    }
+
+    #[test]
+    fn the_menus_are_about_the_bot_as_its_card_is() {
+        let (mut state, data) = with_sessions();
+        let found = |folder: &str, bot| Found {
+            folder: folder.into(),
+            bot,
+        };
+        let head = || {
+            Ok(bots::Head {
+                name: "Checker".into(),
+                description: String::new(),
+            })
+        };
+        let bot = |state: &State| {
+            let menus = state.menus(state.screens.get(ScreenId::WINDOW).unwrap());
+            menus.selected.unwrap().bot
+        };
+        let is = |project: Option<&str>| {
+            Some(SelectedBot {
+                project: project.map(str::to_owned),
+                bot: "b".into(),
+            })
+        };
+        assert_eq!(bot(&state), None, "it has no bot");
+
+        state.workspace.session_mut("a").unwrap().bot = Some("b".into());
+        assert_eq!(bot(&state), None, "the bot is gone");
+        state.bots.own = vec![found("b", head())];
+        assert_eq!(bot(&state), is(None));
+        state.bots.own = vec![found("b", Err(Problem::Link))];
+        assert_eq!(bot(&state), None, "it cannot be read");
+
+        let project = state.workspace.projects[0].id.clone();
+        let session = state.workspace.session_mut("a").unwrap();
+        session.bot = None;
+        session.project_bot = Some(Bot {
+            id: "b".into(),
+            name: "Checker".into(),
+            instructions: String::new(),
+            symbol: look().symbol,
+            skills: Vec::new(),
+        });
+        state.bots.own = vec![found("b", head())];
+        assert_eq!(bot(&state), None, "only the user has such a one");
+        let of_project = vec![found("b", head())];
+        state.bots.found.insert(project.clone(), of_project);
+        assert_eq!(bot(&state), is(Some(&project)));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn the_editor_of_a_bot_shows_a_hidden_sidebar() {
+        let (mut state, data) = with_sessions();
+        for is_shown in [true, false] {
+            let screen = state.screens.get_mut(ScreenId::WINDOW).unwrap();
+            screen.sidebar_shown = is_shown;
+            state.perform_bot(
+                ScreenId::WINDOW,
+                Action::EditBot {
+                    project: None,
+                    bot: "nobody".into(),
+                },
+            );
+            let sent = state.for_screens.drain(..);
+            let shows = sent.filter(|(_, it)| *it == ToScreen::ShowSidebar).count();
+            assert_eq!(shows, usize::from(!is_shown));
+        }
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     struct Data(PathBuf);

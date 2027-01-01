@@ -12,7 +12,7 @@ use redshift_protocol::contract::{
     SessionPlace, SidebarPlace, SidebarTab, SnoozeUntil, Step,
 };
 use redshift_protocol::message::{
-    ErrandToStop, Menus, Named, ProjectOption, RedoKind, Selected, Setup,
+    ErrandToStop, Menus, Named, ProjectOption, RedoKind, Selected, SelectedBot, Setup,
 };
 
 use crate::guard::{Guard, Target};
@@ -75,6 +75,8 @@ pub enum Command {
     Archive,
     Snooze(SnoozeUntil),
     EndSnooze,
+    EditBot,
+    ShowMemory,
     CopyFolder,
     Reveal,
     Delete,
@@ -541,6 +543,7 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         }
         Command::Snooze(_) => selected.can_snooze,
         Command::EndSnooze => selected.is_snoozed,
+        Command::EditBot | Command::ShowMemory => selected.bot.is_some(),
         Command::CopyFolder => selected.has_folder,
         Command::Reveal => selected.can_reveal,
         Command::Delete => selected.can_delete,
@@ -692,6 +695,8 @@ impl Command {
                 | Self::RunOperation(_)
                 | Self::NewTerminal
                 | Self::EditCommands
+                | Self::EditBot
+                | Self::ShowMemory
                 | Self::Choose(Choice::StartBranch | Choice::StartGithub)
                 | Self::RemoveProject(_)
                 | Self::RunAgain(_)
@@ -795,6 +800,7 @@ impl Command {
                 until: until.clone(),
             },
             Self::EndSnooze => Action::EndSnooze { session },
+            Self::EditBot | Self::ShowMemory => return self.on_bot(selected),
             Self::CopyFolder => Action::CopyFolder { session },
             Self::Reveal => Action::RevealSession { session },
             Self::Delete => Action::DeleteSession { session },
@@ -840,6 +846,18 @@ impl Command {
             | Self::ChooseEffort => return Vec::new(),
         };
         vec![action]
+    }
+
+    /// As its card in the sidebar does.
+    fn on_bot(&self, selected: &Selected) -> Vec<Action> {
+        let action = |SelectedBot { project, bot }: SelectedBot| {
+            if *self == Self::EditBot {
+                Action::EditBot { project, bot }
+            } else {
+                Action::ShowMemory { project, bot }
+            }
+        };
+        selected.bot.clone().map(action).into_iter().collect()
     }
 
     /// What runs in the session.
@@ -894,7 +912,7 @@ mod tests {
     use crate::drafts::Drafts;
     use crate::questions::{Inquiry, Questions};
 
-    fn all() -> [Command; 71] {
+    fn all() -> [Command; 73] {
         [
             Command::OpenLicenses,
             Command::OpenHelp,
@@ -955,6 +973,8 @@ mod tests {
             Command::Snooze(SnoozeUntil::NextWeek),
             Command::Snooze(SnoozeUntil::Choose),
             Command::EndSnooze,
+            Command::EditBot,
+            Command::ShowMemory,
             Command::CopyFolder,
             Command::Reveal,
             Command::Delete,
@@ -977,6 +997,8 @@ mod tests {
         Command::RunOperation(String::new()),
         Command::NewTerminal,
     ];
+
+    const OF_BOT: &[Command] = &[Command::EditBot, Command::ShowMemory];
 
     /// Those that can be chosen whenever there is a connection.
     const ALWAYS: [Command; 14] = [
@@ -1175,7 +1197,7 @@ mod tests {
     #[test]
     fn each_thing_that_the_session_can_do_enables_its_commands() {
         type Case = (fn(&mut Selected), &'static [Command]);
-        let cases: [Case; 43] = [
+        let cases: [Case; 44] = [
             (|_| {}, &[]),
             (
                 |it| it.can_find = true,
@@ -1229,6 +1251,7 @@ mod tests {
             (|it| it.can_rename = true, &[Command::Rename]),
             (|it| it.can_mark_unread = true, &[Command::MarkUnread]),
             (|it| it.queue_awaits_reset = true, &[]),
+            (|it| it.bot = Some(bot()), OF_BOT),
             (|it| it.has_folder = true, &[Command::CopyFolder]),
             (|it| it.can_reveal = true, &[Command::Reveal]),
             (|it| it.is_snoozed = true, &[Command::EndSnooze]),
@@ -1282,6 +1305,13 @@ mod tests {
                 can_be_removed: true,
             })
             .into()
+    }
+
+    fn bot() -> SelectedBot {
+        SelectedBot {
+            project: Some("p".into()),
+            bot: "b".into(),
+        }
     }
 
     fn errand(is_worker: bool) -> ErrandToStop {
@@ -1564,11 +1594,26 @@ mod tests {
     }
 
     #[test]
+    fn the_bot_is_that_of_the_session() {
+        let mut trial = Trial::with(|it| it.bot = Some(bot()));
+        let does = |kind| json!({ "type": kind, "project": "p", "bot": "b" });
+        assert_eq!(acts(&Command::EditBot, &trial.menus), [does("editBot")]);
+        let shows = acts(&Command::ShowMemory, &trial.menus);
+        assert_eq!(shows, [does("showMemory")]);
+        trial.menus.selected.as_mut().unwrap().bot = None;
+        let none: [serde_json::Value; 0] = [];
+        for command in OF_BOT {
+            assert_eq!(acts(command, &trial.menus), none);
+        }
+    }
+
+    #[test]
     fn each_command_does_something_else() {
         let trial = Trial::with(|it| {
             it.operations = operations();
             it.runs = vec!["1".into()];
             it.errand = Some(errand(true));
+            it.bot = Some(bot());
             it.merged = Some(3);
             it.next_queued = Some("q".into());
         });
