@@ -286,6 +286,7 @@ mod tests {
             text: "Go on".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            quotes: None,
             asks: None,
         });
         assert_eq!(due(&queued, later), None);

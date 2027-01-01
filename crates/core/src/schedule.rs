@@ -1182,6 +1182,7 @@ mod tests {
             text: "And this?".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            quotes: None,
             point: None,
         };
         let errand = |state, is_owed| {

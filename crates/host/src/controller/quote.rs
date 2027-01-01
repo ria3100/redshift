@@ -6,7 +6,7 @@
 //! only with that message.
 
 use redshift_core::pull::PullRef;
-use redshift_core::quote::{Quote, QuoteKind, add, can_add};
+use redshift_core::quote::{Quote, QuoteKind, add, can_add, keep};
 use redshift_os::on_main;
 use redshift_protocol::message::Refusal;
 
@@ -17,6 +17,52 @@ use crate::quote::{self, Writers};
 use crate::watch::MOST_BYTES;
 
 impl State {
+    /// What the user is writing now is to start over with, and that has not begun.
+    fn starts_over_with(&self, session: &str) -> bool {
+        let redo = self.lives.get(session).and_then(|live| live.redo.as_ref());
+        let drafts = self.drafts.get(session);
+        redo.is_some_and(|redo| !redo.runs) && drafts.is_some_and(|drafts| drafts.again.is_some())
+    }
+
+    /// Those that go with what the user sees in the field.
+    pub(super) fn quotes_shown(&self, session: &str) -> Option<&Vec<Quote>> {
+        let again = (self.drafts.get(session)).and_then(|drafts| drafts.again.as_ref());
+        again.map_or_else(|| self.quotes(session), |again| Some(&again.quotes))
+    }
+
+    /// Those that the user can still change.
+    fn quotes(&self, session: &str) -> Option<&Vec<Quote>> {
+        if self.starts_over_with(session) {
+            return Some(&self.drafts.get(session)?.again.as_ref()?.quotes);
+        }
+        Some(&self.workspace.session(session)?.quotes)
+    }
+
+    fn change_quotes<R>(
+        &mut self,
+        session: &str,
+        change: impl FnOnce(&mut Vec<Quote>) -> R,
+    ) -> Option<R> {
+        if self.starts_over_with(session) {
+            return self.change_drafts(session, |drafts| {
+                Some(change(&mut drafts.again.as_mut()?.quotes))
+            });
+        }
+        Some(change(&mut self.workspace.session_mut(session)?.quotes))
+    }
+
+    /// Puts quotes of a message that was not sent to what the user is writing now.
+    pub(super) fn bring_quotes(&mut self, session: &str, others: Vec<Quote>) {
+        self.change_quotes(session, |quotes| keep(quotes, others));
+    }
+
+    /// The same, but to the next message.
+    pub(super) fn keep_quotes(&mut self, session: &str, others: Vec<Quote>) {
+        if let Some(entry) = self.workspace.session_mut(session) {
+            keep(&mut entry.quotes, others);
+        }
+    }
+
     /// The pull request of the session, if GitHub told what is in it.
     fn read_pull(&self, session: &str) -> Option<(PullRef, &Content)> {
         let pull = self.lives.get(session)?.publish.pull_ref()?;
@@ -28,10 +74,10 @@ impl State {
     pub(super) fn without_quote(&self, session: &str, talk: &str) -> Option<Refusal> {
         let read = self.read_pull(session);
         let quote = read.and_then(|(_, content)| quote::of(content, talk));
-        let (Some(quote), Some(entry)) = (quote, self.workspace.session(session)) else {
+        let (Some(quote), Some(quotes)) = (quote, self.quotes(session)) else {
             return Some(Refusal::Gone);
         };
-        (!can_add(&entry.quotes, &quote)).then_some(Refusal::Busy)
+        (!can_add(quotes, &quote)).then_some(Refusal::Busy)
     }
 
     /// Puts `talk` into the next message as it was read last, then asks who of its writers can
@@ -58,24 +104,34 @@ impl State {
         // GitHub tells permissions only to those who have this one.
         let is_told = content.summary.merging.rights.can_write == Some(true);
         let writers = quote::writers(content, &quote);
-        let quotes = &mut self.workspace.session_mut(session)?.quotes;
-        let is_added = add(quotes, quote);
+        let is_added = self.change_quotes(session, |quotes| add(quotes, quote))?;
         (is_added && is_told && !writers.is_empty()).then_some((pull, writers))
     }
 
     fn confirm_quote(&mut self, session: &str, talk: &str, confirmed: &[String]) {
-        let entry = self.workspace.session_mut(session);
-        let quotes = entry.into_iter().flat_map(|entry| &mut entry.quotes);
-        for quote in quotes.filter(|quote| quote.id == talk) {
-            for remark in &mut quote.remarks {
-                remark.is_confirmed = confirmed.contains(&remark.id);
+        let confirm = |quotes: &mut Vec<Quote>| {
+            for quote in quotes.iter_mut().filter(|quote| quote.id == talk) {
+                for remark in &mut quote.remarks {
+                    remark.is_confirmed = confirmed.contains(&remark.id);
+                }
             }
+        };
+        // The user may have begun to start over since they put it there.
+        if let Some(entry) = self.workspace.session_mut(session) {
+            confirm(&mut entry.quotes);
+        }
+        if self.starts_over_with(session) {
+            self.change_quotes(session, confirm);
         }
         self.save_workspace();
     }
 
     pub(super) fn remove_quote(&mut self, session: &str, talk: &str) {
-        if let Some(entry) = self.workspace.session_mut(session) {
+        if self.starts_over_with(session) {
+            self.change_quotes(session, |quotes| quotes.retain(|quote| quote.id != talk));
+        } else if (self.drafts.get(session)).is_none_or(|drafts| drafts.again.is_none())
+            && let Some(entry) = self.workspace.session_mut(session)
+        {
             let is_issue = |quote: &Quote| quote.id == talk && quote.kind == QuoteKind::Issue;
             if entry.quotes.iter().any(is_issue) {
                 entry.issue = None;

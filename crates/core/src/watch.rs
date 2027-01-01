@@ -1259,6 +1259,7 @@ mod tests {
             text: "Next".to_owned(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            quotes: None,
             asks: None,
         });
         session.queue.hold();

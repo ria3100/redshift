@@ -393,7 +393,7 @@ pub(crate) fn chat(
         working_since: live.and_then(Live::busy_since).map(seconds),
         others_waiting: count(others_waiting),
         comments: session.map_or(0, |session| count(session.comments.len())),
-        quotes: session.map_or_else(Vec::new, quote_items),
+        quotes: Vec::new(),
         attachments: Vec::new(),
         can_show_files: !screen.id.is_far(),
         completion: visit.and_then(|visit| visit.completion.clone()),
@@ -609,10 +609,6 @@ fn file_item(file: &FileDiff) -> FileItem {
 
 fn queued_items(session: &Session) -> Vec<QueuedItem> {
     session.queue.items().iter().map(queued).collect()
-}
-
-fn quote_items(session: &Session) -> Vec<QuoteItem> {
-    session.quotes.iter().map(quote_item).collect()
 }
 
 pub(crate) fn quote_item(quote: &Quote) -> QuoteItem {
@@ -1951,7 +1947,7 @@ mod tests {
             let item = comment_item(&comment);
             assert_eq!((&*item.path, &*item.name), (path, name));
             let told = redshift_core::workspace::message_with(Said::default(), &[comment], &[]);
-            assert!(told.text.starts_with(path), "the agent gets the path");
+            assert!(told.0.text.starts_with(path), "the agent gets the path");
         }
     }
 

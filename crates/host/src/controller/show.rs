@@ -958,6 +958,7 @@ mod tests {
                 text: id.into(),
                 mentions: Vec::new(),
                 attachments: Vec::new(),
+                quotes: None,
                 asks: None,
             });
         }

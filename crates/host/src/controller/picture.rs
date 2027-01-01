@@ -104,6 +104,7 @@ mod tests {
             text: "1".into(),
             mentions: Vec::new(),
             attachments: vec![file("/f/sent.png", true), file("/f/text.txt", false)],
+            quotes: None,
             point: None,
         });
         let entry = state.workspace.session_mut("a").unwrap();
@@ -112,6 +113,7 @@ mod tests {
             text: "2".into(),
             attachments: vec![file("/f/queued.png", true)],
             mentions: Vec::new(),
+            quotes: None,
             asks: None,
         });
         state.change_drafts("a", |drafts| {

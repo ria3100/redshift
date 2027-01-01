@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::errand::{self, Errand, Mention};
+use crate::quote::{Sent, read_sent};
 use crate::rewind::Point;
 use crate::spent::Tokens;
 
@@ -159,6 +160,13 @@ pub enum Item {
         mentions: Vec<Mention>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
+        /// Those that are at the end of the text.
+        #[serde(
+            default,
+            deserialize_with = "read_sent",
+            skip_serializing_if = "Option::is_none"
+        )]
+        quotes: Option<Box<Sent>>,
         /// Where starting over from it leads. `None` if that is not known, as for a message said
         /// while the agent worked.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -286,6 +294,7 @@ impl Item {
             text: text.into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            quotes: None,
             point: None,
         }
     }
@@ -646,6 +655,7 @@ impl Timeline {
                     mentions,
                     attachments,
                     point,
+                    ..
                 } => rows.push(Row::User {
                     id,
                     text,
@@ -1154,5 +1164,24 @@ mod tests {
             matches!(&restored.items()[1], Item::Tool(tool) if tool.status == ToolStatus::Failed),
             "a tool that was running did not finish"
         );
+    }
+
+    #[test]
+    fn a_message_is_read_whatever_is_on_record_of_its_quotes() {
+        let old = r#"{"type":"user","text":"Fix\n\nQuoted"}"#;
+        let item: Item = serde_json::from_str(old).unwrap();
+        assert_eq!(item, Item::user("Fix\n\nQuoted"));
+        assert_eq!(serde_json::to_string(&item).unwrap(), old);
+        for broken in [
+            "3",
+            "null",
+            "{}",
+            r#"{"from":-1,"quotes":[]}"#,
+            r#"[{"at":"x"}]"#,
+        ] {
+            let saved = format!(r#"{{"type":"user","text":"Fix","quotes":{broken}}}"#);
+            let item: Item = serde_json::from_str(&saved).unwrap();
+            assert_eq!(item, Item::user("Fix"), "{broken}");
+        }
     }
 }

@@ -76,6 +76,7 @@ use redshift_core::git;
 use redshift_core::limit::Limit;
 use redshift_core::log;
 use redshift_core::queue::{Asks, Goal, Queued, Saying};
+use redshift_core::quote::{Sent, split_message};
 use redshift_core::rewind::{Halfway, Moment, Origin, Rewind};
 use redshift_core::saving::Failing;
 use redshift_core::spent::Tally;
@@ -468,7 +469,7 @@ pub fn load(carry_out: CarryOut) {
     }
     let scheduling = Scheduling::load(&store, &workspace);
     let bots = Bots::new(read_all(&home));
-    let drafts = Drafting::load(&store, &workspace.sessions);
+    let drafts = Drafting::load(&store, &mut workspace);
     let mut state = State::new(store, workspace, agents, bots, scheduling);
     state.drafts = drafts;
     for screen in state.screens.iter_mut() {
@@ -1590,7 +1591,12 @@ impl State {
             && self.can_hear(session)
         {
             self.note_said(session);
-            self.say_as_user(session, Said::new(text, Vec::new()), Vec::new(), &[]);
+            self.say_as_user(
+                session,
+                Said::new(text, Vec::new()),
+                Default::default(),
+                &[],
+            );
         }
     }
 
@@ -1614,6 +1620,7 @@ impl State {
                 text,
                 mentions: Vec::new(),
                 attachments: Vec::new(),
+                quotes: None,
                 asks: Some(Asks { goal, branch }),
             });
             entry.said_at = Some(now());
@@ -1919,39 +1926,33 @@ impl State {
         let Some(entry) = self.workspace.session_mut(session) else {
             return true;
         };
-        let Said { text, mentions } = message_with(said, &entry.comments, &entry.quotes);
+        let (said, quotes) = message_with(said, &entry.comments, &entry.quotes);
         entry.quotes.clear();
         if !entry.comments.is_empty() {
             entry.comments.clear();
             self.screens.mark_changes(session);
         }
-        if text.is_empty() && attachments.is_empty() {
+        if said.text.is_empty() && attachments.is_empty() {
             return true;
         }
         entry.said_at = Some(now());
+        let queued = Queued {
+            id,
+            text: said.text,
+            mentions: said.mentions,
+            attachments,
+            quotes,
+            asks: None,
+        };
         match when {
-            When::Now(denies) if hears => {
-                self.say_as_user(session, Said { text, mentions }, attachments, &denies);
-            }
+            When::Now(denies) if hears => self.say_message(session, queued, &denies),
             When::Now(denies) => {
-                entry.queue.push_first(Queued {
-                    id,
-                    text,
-                    mentions,
-                    attachments,
-                    asks: None,
-                });
+                entry.queue.push_first(queued);
                 self.turn_down(session, &denies);
             }
             When::Done => {
                 entry.bring_back();
-                entry.queue.push(Queued {
-                    id,
-                    text,
-                    mentions,
-                    attachments,
-                    asks: None,
-                });
+                entry.queue.push(queued);
                 self.go_on(session);
             }
         }
@@ -1998,16 +1999,17 @@ impl State {
             Action::EditQueued { session, id } => {
                 self.open(&session);
                 if let Some(message) = self.take_queued(&session, &id) {
-                    let Queued {
-                        text,
-                        mentions,
-                        attachments,
-                        ..
-                    } = message;
+                    let (own, quotes) = split_message(&message.text, message.quotes.as_deref());
+                    let said = Said {
+                        text: own.to_owned(),
+                        mentions: message.mentions,
+                    };
+                    let quotes = quotes.into_iter().cloned().collect();
                     self.change_drafts(&session, |drafts| {
-                        drafts.add(&Said { text, mentions });
-                        drafts.attachments_mut().extend(attachments);
+                        drafts.add(&said);
+                        drafts.attachments_mut().extend(message.attachments);
                     });
+                    self.bring_quotes(&session, quotes);
                     self.goes_on_writing(at, &session);
                     self.save_drafts(&session);
                 }
@@ -2114,18 +2116,24 @@ impl State {
         if let Some(asks) = &message.asks {
             self.prepare_for(session, asks.goal);
         }
-        let Queued {
-            text,
-            mentions,
-            attachments,
-            ..
-        } = message;
-        self.say_as_user(session, Said { text, mentions }, attachments, denies);
+        self.say_message(session, message, denies);
         let entry = self.workspace.session(session);
         let said = entry.and_then(|entry| entry.saying.clone());
         if let Some(live) = self.lives.get_mut(session) {
             live.said_last = said;
         }
+    }
+
+    fn say_message(&mut self, session: &str, message: Queued, denies: &[String]) {
+        let Queued {
+            text,
+            mentions,
+            attachments,
+            quotes,
+            ..
+        } = message;
+        let said = Said { text, mentions };
+        self.say_as_user(session, said, (attachments, quotes), denies);
     }
 
     fn attach_files(&mut self, at: ScreenId, session: &str, paths: Vec<String>) {
@@ -2331,7 +2339,7 @@ impl State {
         &mut self,
         session: &str,
         said: Said,
-        attachments: Vec<Attachment>,
+        (attachments, quotes): (Vec<Attachment>, Option<Box<Sent>>),
         denies: &[String],
     ) {
         let Said { text, mentions } = said;
@@ -2363,6 +2371,7 @@ impl State {
             text,
             mentions,
             attachments,
+            quotes,
             point: None,
         });
         let request = self.renew_request(session);
@@ -3398,6 +3407,13 @@ impl State {
         }
         chat.commands = self.commands_shown(screen);
         chat.departure = self.departure_item(screen);
+        let quotes = screen
+            .selected
+            .as_deref()
+            .and_then(|it| self.quotes_shown(it));
+        chat.quotes = quotes.map_or_else(Vec::new, |all| {
+            all.iter().map(snapshot::quote_item).collect()
+        });
         let drafts = screen.selected.as_deref();
         if let Some(drafts) = drafts.and_then(|session| self.drafts.get(session)) {
             chat.attachments = drafts

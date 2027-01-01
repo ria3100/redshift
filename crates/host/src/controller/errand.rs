@@ -1726,6 +1726,7 @@ mod tests {
                 text: "@Review".into(),
                 mentions: vec![errand::Mention { at: 0, helper }],
                 attachments: Vec::new(),
+                quotes: None,
                 point: None,
             });
         }
@@ -1836,6 +1837,7 @@ mod tests {
             text: "@X".into(),
             mentions: vec![errand::Mention { at: 0, helper }],
             attachments: Vec::new(),
+            quotes: None,
             point: None,
         });
         state.workspace.session_mut("a").unwrap().delegation =

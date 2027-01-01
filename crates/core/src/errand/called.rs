@@ -285,6 +285,7 @@ mod tests {
             text,
             mentions,
             attachments: Vec::new(),
+            quotes: None,
             point: None,
         }
     }

@@ -13,10 +13,11 @@ use redshift_agent::Agent;
 use redshift_core::draft::{Again, Drafts};
 use redshift_core::errand::{self, Said};
 use redshift_core::id::new_id;
+use redshift_core::quote::split_message;
 use redshift_core::rewind::{Halfway, Moment, Origin, Point, Rewind, Stage, overlap};
 use redshift_core::spent::Tally;
 use redshift_core::timeline::{Attachment, Item, Notice};
-use redshift_core::workspace::{Activity, Place, Session};
+use redshift_core::workspace::{Activity, Place, Session, message_with};
 use redshift_os::lock::SharedLock;
 
 use super::{State, now, refresh_soon, report_error, with, worktree_of};
@@ -215,18 +216,21 @@ impl State {
             text,
             mentions,
             attachments,
+            quotes,
             ..
         }) = live.exchange.timeline.items().get(item)
         else {
             return;
         };
+        let (own, quotes) = split_message(text, quotes.as_deref());
         let said = Said {
-            text: text.clone(),
+            text: own.to_owned(),
             mentions: mentions.clone(),
         };
         let attachments = attachments.clone();
+        let quotes = quotes.into_iter().cloned().collect();
         let redo = Redo::new(Purpose::Again { item }, wanted, true);
-        let again = Again::new(redo.id.clone(), said, attachments);
+        let again = Again::new(redo.id.clone(), said, attachments, quotes);
         live.redo = Some(redo);
         self.change_drafts(session, |drafts| drafts.again = Some(again));
         self.look_back(session);
@@ -263,8 +267,13 @@ impl State {
     /// The same, but what the user changed goes after the message there was.
     pub(super) fn lose_redo(&mut self, session: &str) {
         if self.end_redo(session) {
-            let files = self.change_drafts(session, Drafts::lose_again);
-            self.discard_unsent(session, files);
+            let left = self.change_drafts(session, Drafts::lose_again);
+            self.discard_unsent(session, left.files);
+            if !left.quotes.is_empty() {
+                self.keep_quotes(session, left.quotes);
+                // Before the drafts, which go on without them.
+                self.save_workspace();
+            }
         }
     }
 
@@ -356,7 +365,9 @@ impl State {
         let attaches = live.attaching > 0;
         let drafts = self.drafts.get(session);
         let has_files = drafts.is_some_and(|drafts| !drafts.attachments().is_empty());
-        let says = !said.text.is_empty() || has_files || attaches;
+        let again = drafts.and_then(|drafts| drafts.again.as_ref());
+        let has_quotes = again.is_some_and(|again| !again.quotes.is_empty());
+        let says = !said.text.is_empty() || has_files || has_quotes || attaches;
         let Some(redo) = &mut live.redo else {
             return;
         };
@@ -529,7 +540,13 @@ impl State {
     }
 
     /// The files are there; now the conversation.
-    fn follow(&mut self, session: &str, mut record: Rewind, copy: Option<String>, said: Said) {
+    pub(super) fn follow(
+        &mut self,
+        session: &str,
+        mut record: Rewind,
+        copy: Option<String>,
+        said: Said,
+    ) {
         let (Some(live), Some(entry)) = (
             self.lives.get_mut(session),
             self.workspace.session_mut(session),
@@ -587,9 +604,11 @@ impl State {
             if let Some(live) = self.lives.get_mut(session) {
                 live.rewind = Some(record);
             }
-            let again = self.change_drafts(session, |drafts| drafts.end_again_with(&said));
+            let (files, quotes) =
+                self.change_drafts(session, |drafts| drafts.end_again_with(&said));
+            let (said, quotes) = message_with(said, &[], &quotes);
             self.note_said(session);
-            self.say_as_user(session, said, again, &[]);
+            self.say_as_user(session, said, (files, quotes), &[]);
             self.save_drafts(session);
         } else {
             report_error("forget an undo", self.store.remove_rewind(session));
@@ -887,6 +906,7 @@ mod tests {
             text: "Next".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            quotes: None,
             asks: None,
         });
         let can_send = |state: &State| {

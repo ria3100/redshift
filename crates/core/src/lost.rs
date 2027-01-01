@@ -301,6 +301,7 @@ mod tests {
                     path: "/private/a.png".into(),
                     is_image: true,
                 }],
+                quotes: None,
                 point: None,
             },
             tool("ls\n-l", ToolStatus::Done),
@@ -389,6 +390,7 @@ mod tests {
             text: "Next".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            quotes: None,
             asks: None,
         });
         session.queue.hold();
@@ -514,6 +516,7 @@ mod tests {
             text: "Next".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            quotes: None,
             asks: None,
         });
         session.queue.hold();

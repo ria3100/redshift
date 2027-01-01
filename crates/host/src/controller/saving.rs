@@ -309,6 +309,7 @@ mod tests {
                 text: "do it".into(),
                 mentions: Vec::new(),
                 attachments: Vec::new(),
+                quotes: None,
                 asks: None,
             });
         let live = state.lives.get_mut("a").unwrap();

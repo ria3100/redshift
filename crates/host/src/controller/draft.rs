@@ -13,11 +13,12 @@ use redshift_core::errand::{Errand, Said};
 use redshift_core::id::new_id;
 use redshift_core::log;
 use redshift_core::pull::PullRef;
+use redshift_core::quote::keep;
 use redshift_core::recall::Recalled;
 use redshift_core::said::Letter;
 use redshift_core::saving::Failing;
 use redshift_core::store::{Saved, Store};
-use redshift_core::workspace::{Comment, Session, Side};
+use redshift_core::workspace::{Comment, Side, Workspace};
 
 use super::mention::{Outgoing, Then, mention};
 use super::reply::place_of;
@@ -105,9 +106,10 @@ pub fn once_drafts_saved(then: impl FnOnce() + Send + 'static) {
 }
 
 impl Drafting {
-    pub(super) fn load(store: &Store, sessions: &[Session]) -> Self {
+    pub(super) fn load(store: &Store, workspace: &mut Workspace) -> Self {
         let mut all = Self::default();
-        for session in sessions {
+        let mut has_moved = false;
+        for session in &mut workspace.sessions {
             let read = report_error(
                 "read what was being written",
                 store.load_drafts(&session.id),
@@ -120,12 +122,19 @@ impl Drafting {
                     None
                 };
                 let items = items.unwrap_or_default();
+                let (drafts, quotes) = drafts.restored(&items, session.queue.items());
+                has_moved |= !quotes.is_empty();
+                keep(&mut session.quotes, quotes);
                 let entry = Entry {
-                    drafts: drafts.restored(&items, session.queue.items()),
+                    drafts,
                     ..Entry::default()
                 };
                 all.0.insert(session.id.clone(), entry);
             }
+        }
+        if has_moved {
+            // Before the drafts, which go on without them.
+            report_error("save the workspace", store.save_workspace(workspace));
         }
         all
     }
@@ -817,11 +826,10 @@ mod tests {
     use redshift_agent::{Event, Question as Asked};
     use redshift_core::agent::AgentId;
     use redshift_core::queue::Queued;
-    use redshift_core::quote::{Quote, QuoteKind, Quoted};
-    use redshift_core::rewind::{Origin, Point};
+    use redshift_core::quote::{Quote, QuoteKind, Quoted, split_message};
+    use redshift_core::rewind::{Origin, Point, Rewind, Stage};
     use redshift_core::timeline::{Attachment, Item, Timeline};
-
-    use redshift_core::workspace::Look;
+    use redshift_core::workspace::{Look, message_with};
 
     use super::super::mention::{Asking, Outgoing};
     use super::super::refusal::{act, take_back};
@@ -831,8 +839,9 @@ mod tests {
     use super::*;
     use crate::attach::Attached;
     use crate::bots::{FOLDER, Found, Head};
-    use crate::{profile, work};
-    use redshift_protocol::contract::PointedBot;
+    use crate::profile;
+    use crate::work::{self, Preparing};
+    use redshift_protocol::contract::{ChatRow, PointedBot};
     use redshift_protocol::message::RedoKind;
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -870,7 +879,7 @@ mod tests {
             let store = || Store::new(self.data.join("data"));
             on(|state| {
                 state.lives.clear();
-                state.drafts = Drafting::load(&store(), &state.workspace.sessions);
+                state.drafts = Drafting::load(&store(), &mut state.workspace);
                 for session in ["a", "b", "c"] {
                     state.open(session);
                 }
@@ -1227,6 +1236,7 @@ mod tests {
                         text: "one".into(),
                         mentions: Vec::new(),
                         attachments: Vec::new(),
+                        quotes: None,
                         point: None,
                     });
                     state.save_items("a");
@@ -1248,6 +1258,7 @@ mod tests {
                 text: "old".into(),
                 mentions: Vec::new(),
                 attachments: Vec::new(),
+                quotes: None,
                 point: None,
             });
             let (origin, moment) = (Origin::Start, None);
@@ -1372,6 +1383,7 @@ mod tests {
                 text: "two".into(),
                 mentions: Vec::new(),
                 attachments: vec![file.clone()],
+                quotes: None,
                 asks: None,
             });
             let (session, id) = ("a".into(), "q".into());
@@ -1403,6 +1415,7 @@ mod tests {
             text: id.into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            quotes: None,
             asks: None,
         };
         on(|state| {
@@ -1693,13 +1706,16 @@ mod tests {
         };
         let (id, sent, marks) = queued();
         assert_eq!(marks, [0]);
+        let quotes = waiting_quotes();
         on(|state| {
             let session = "a".into();
             state.perform(AT, Action::EditQueued { session, id });
         });
-        assert_eq!(text(), sent);
+        assert_eq!(quotes, Vec::<Quote>::new());
+        let (own, back) = (text(), waiting_quotes());
+        assert_eq!((&*own, back.len()), ("@Reviewer, look", 1));
         let last = drafts(|drafts| drafts.message.revision().to_owned());
-        on(|state| state.send_written(AT, queues(&sent), &revision("2", &[&last])));
+        on(|state| state.send_written(AT, queues(&own), &revision("2", &[&last])));
         assert!(work::go_on());
         let (_, again, marks) = queued();
         assert_eq!((again, marks), (sent.clone(), vec![0]));
@@ -1709,6 +1725,282 @@ mod tests {
         let only_quoted = rest.split_once('\n').unwrap().1;
         on(|state| assert_eq!(state.said("a", only_quoted, Vec::new()).mentions, []));
         let _ = std::fs::remove_dir_all(path);
+    }
+
+    fn quote(id: &str, text: &str) -> Quote {
+        let remark = Quoted {
+            id: format!("{id}1"),
+            author: "eve".into(),
+            url: None,
+            text: text.into(),
+            is_cut: false,
+            is_confirmed: true,
+        };
+        Quote {
+            id: id.into(),
+            place: None,
+            remarks: vec![remark],
+            is_cut: false,
+            left_out: false,
+            kind: QuoteKind::Talk,
+        }
+    }
+
+    fn waits_with(quotes: &[Quote]) {
+        on(|state| state.workspace.session_mut("a").unwrap().quotes = quotes.to_vec());
+    }
+
+    /// Those that go with the next message.
+    fn waiting_quotes() -> Vec<Quote> {
+        on(|state| state.workspace.session("a").unwrap().quotes.clone())
+    }
+
+    fn cards() -> Vec<String> {
+        on(|state| {
+            let chat = state.chat(state.screens.get(AT).unwrap());
+            chat.quotes.into_iter().map(|quote| quote.id).collect()
+        })
+    }
+
+    /// As after a host was killed, which also had the workspace only on disk.
+    fn start_all_again(app: &App) {
+        let store = Store::new(app.data.join("data"));
+        on(|state| state.workspace = store.load_workspace().unwrap().unwrap());
+        app.start_again();
+    }
+
+    fn edit_queued() {
+        on(|state| {
+            let queue = &state.workspace.session("a").unwrap().queue;
+            let (session, id) = ("a".into(), queue.items()[0].id.clone());
+            state.perform(AT, Action::EditQueued { session, id });
+            state.save_workspace();
+        });
+    }
+
+    #[test]
+    fn a_message_of_the_queue_keeps_its_quotes_and_gives_them_back() {
+        let app = App::new();
+        hold_messages();
+        let old = quote("t", "As it was");
+        waits_with(&[old.clone(), quote("u", "Two")]);
+        on(|state| state.send_written(AT, queues("Fix"), &revision("1", &[""])));
+        on(State::save_workspace);
+        let sent = said_by_user();
+        assert!(sent[0].starts_with("Fix\n\nQuoted from GitHub."));
+        assert!(sent[0].contains(&old.text()));
+        assert_eq!(cards(), Vec::<String>::new());
+
+        start_all_again(&app);
+        assert_eq!(said_by_user(), sent);
+        let new = quote("t", "As it is now");
+        waits_with(std::slice::from_ref(&new));
+        assert_eq!(said_by_user(), sent, "nothing is read again");
+        edit_queued();
+        for _ in 0..2 {
+            assert_eq!(text(), "Fix");
+            let quotes = waiting_quotes();
+            assert_eq!(
+                quotes,
+                [new.clone(), quote("u", "Two")],
+                "that of the field stays"
+            );
+            assert_eq!(cards(), ["t", "u"]);
+            assert_eq!(said_by_user(), Vec::<String>::new());
+            start_all_again(&app);
+        }
+
+        // Unchanged, it is the same message again.
+        hold_messages();
+        waits_with(&[old, quote("u", "Two")]);
+        let last = drafts(|drafts| drafts.message.revision().to_owned());
+        on(|state| state.send_written(AT, queues("Fix"), &revision("2", &[&last])));
+        assert_eq!(said_by_user(), sent);
+    }
+
+    #[test]
+    fn a_message_of_an_older_queue_comes_back_whole() {
+        let _app = App::new();
+        hold_messages();
+        waits_with(&[quote("t", "Why?")]);
+        on(|state| state.send_written(AT, queues("Fix"), &revision("1", &[""])));
+        on(|state| {
+            let queue = &mut state.workspace.session_mut("a").unwrap().queue;
+            let id = queue.items()[0].id.clone();
+            let mut saved = serde_json::to_value(queue.take(&id).unwrap()).unwrap();
+            assert!(saved.as_object_mut().unwrap().remove("quotes").is_some());
+            queue.push(serde_json::from_value(saved).unwrap());
+        });
+        let sent = said_by_user();
+        edit_queued();
+        assert_eq!((text(), cards()), (sent[0].clone(), Vec::new()));
+    }
+
+    /// The session has said "old" with the quote "t", and a message waits with one of its own.
+    fn begin_redo_with_quotes() -> (String, String) {
+        waits_with(&[quote("own", "Mine")]);
+        on(|state| state.write(AT, "a", message("own"), &revision("1", &[""])));
+        let (said, quotes) = message_with(
+            Said::new("old", Vec::new()),
+            &[],
+            &[quote("t", "One"), quote("u", "Two")],
+        );
+        let redo = on(|state| {
+            let timeline = &mut state.lives.get_mut("a").unwrap().exchange.timeline;
+            timeline.push(Item::User {
+                text: said.text.clone(),
+                mentions: Vec::new(),
+                attachments: Vec::new(),
+                quotes,
+                point: None,
+            });
+            let (origin, moment) = (Origin::Start, None);
+            timeline.set_point(0, Point { origin, moment });
+            let (session, row) = ("a".into(), 0);
+            state.perform(AT, Action::BeginRedo { session, row });
+            state.save_items("a");
+            state.save_workspace();
+            state.save_drafts("a");
+            state.lives["a"].redo.as_ref().unwrap().id.clone()
+        });
+        (redo, said.text)
+    }
+
+    #[test]
+    fn what_is_on_record_of_quotes_changes_nothing_that_an_agent_or_a_search_gets() {
+        let _app = App::new();
+        let (_, sent) = begin_redo_with_quotes();
+        on(|state| {
+            let with = state.lives["a"].exchange.timeline.items().to_vec();
+            let mut without = with.clone();
+            for item in &mut without {
+                if let Item::User { quotes, .. } = item {
+                    assert!(quotes.take().is_some());
+                }
+            }
+            for id in [AgentId::ClaudeCode, AgentId::Codex, AgentId::Antigravity] {
+                state.workspace.session_mut("a").unwrap().agent = id.clone();
+                for items in [&without, &with] {
+                    let live = state.lives.get_mut("a").unwrap();
+                    live.exchange.timeline.replace_from(0, items.clone());
+                    let messages = state.messages_in("a", 0..items.len());
+                    let told: Vec<_> = messages
+                        .into_iter()
+                        .map(|it| (it.text, it.material))
+                        .collect();
+                    assert_eq!(told, [(sent.clone(), None)], "{id:?}");
+                }
+            }
+            let past = |items: &[Item]| redshift_core::lost::past(items).unwrap().text;
+            assert_eq!(past(&with), past(&without), "in a new conversation");
+            let chat = state.chat(state.screens.get(AT).unwrap());
+            let shown = chat.rows.iter().find_map(|row| match row {
+                ChatRow::User { text, .. } => Some(text),
+                _ => None,
+            });
+            assert_eq!(shown, Some(&sent), "which is looked through");
+        });
+    }
+
+    fn remove_card(quote: &str) {
+        let (session, quote) = ("a".into(), quote.into());
+        on(|state| state.perform(AT, Action::RemoveQuote { session, quote }));
+    }
+
+    fn again_text() -> Option<String> {
+        drafts(|drafts| Some(drafts.again.as_ref()?.said.value().text.clone()))
+    }
+
+    #[test]
+    fn leaving_what_to_start_over_with_gives_back_the_message_and_its_quotes() {
+        for is_killed in [false, true] {
+            let app = App::new();
+            let (_, sent) = begin_redo_with_quotes();
+            assert_eq!(again_text().unwrap(), "old", "without the quotes");
+            assert_eq!(cards(), ["t", "u"]);
+            remove_card("t");
+            remove_card("own");
+            assert_eq!(cards(), ["u"]);
+            save();
+            if is_killed {
+                start_all_again(&app);
+            } else {
+                let session = "a".into();
+                on(|state| state.perform(AT, Action::CancelRedo { session }));
+            }
+            for _ in 0..2 {
+                assert_eq!((again_text(), text()), (None, "own".into()));
+                assert_eq!(waiting_quotes(), [quote("own", "Mine")]);
+                assert_eq!(cards(), ["own"]);
+                assert_eq!(said_by_user(), [&*sent]);
+                save();
+                start_all_again(&app);
+            }
+        }
+    }
+
+    #[test]
+    fn what_the_user_changed_to_start_over_with_is_not_lost() {
+        for is_killed in [false, true] {
+            let app = App::new();
+            let (redo, _) = begin_redo_with_quotes();
+            let last = drafts(|drafts| drafts.again.as_ref().unwrap().said.revision().to_owned());
+            let writing = Writing::Again {
+                redo,
+                text: "new".into(),
+                mentions: Vec::new(),
+            };
+            on(|state| state.write(AT, "a", writing, &revision("2", &[&last])));
+            remove_card("t");
+            save();
+            if is_killed {
+                start_all_again(&app);
+            } else {
+                on(|state| state.lose_redo("a"));
+            }
+            for _ in 0..2 {
+                assert_eq!(text(), "own\n\nnew");
+                assert_eq!(cards(), ["own", "u"]);
+                save();
+                start_all_again(&app);
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_starts_over_with_the_quotes_that_are_left() {
+        for own in ["new", ""] {
+            let _app = App::new();
+            begin_redo_with_quotes();
+            remove_card("t");
+            on(|state| {
+                let live = state.lives.get_mut("a").unwrap();
+                live.preparing = Some(Preparing::idle(1));
+                let record = Rewind {
+                    stage: Stage::Begun,
+                    at: 0,
+                    items: live.exchange.timeline.items().to_vec(),
+                    talk: state.workspace.session("a").unwrap().talk(),
+                    moment: None,
+                    files: false,
+                    kept: None,
+                };
+                state.follow("a", record, None, Said::new(own, Vec::new()));
+            });
+            let (expected, _) = message_with(Said::new(own, Vec::new()), &[], &[quote("u", "Two")]);
+            assert_eq!(said_by_user(), [expected.text]);
+            on(|state| {
+                let items = state.lives["a"].exchange.timeline.items();
+                let Some(Item::User { text, quotes, .. }) = items.last() else {
+                    panic!("{items:?}");
+                };
+                let (before, quotes) = split_message(text, quotes.as_deref());
+                assert_eq!((before, quotes), (own, vec![&quote("u", "Two")]));
+                let heard = &state.lives["a"].waiting.last().unwrap().text;
+                assert!(heard.contains(text), "the agent hears the same");
+            });
+            assert_eq!(cards(), ["own"], "they wait for the next message");
+        }
     }
 
     #[test]

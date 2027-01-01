@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::errand::Mention;
+use crate::quote::{Sent, read_sent};
 use crate::timeline::{Attachment, Item};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +17,13 @@ pub struct Queued {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<Mention>,
     pub attachments: Vec<Attachment>,
+    /// Those that are at the end of the text.
+    #[serde(
+        default,
+        deserialize_with = "read_sent",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub quotes: Option<Box<Sent>>,
     /// The button that it came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<Asks>,
@@ -177,6 +185,7 @@ mod tests {
                 text: format!("do {id}"),
                 mentions: Vec::new(),
                 attachments: Vec::new(),
+                quotes: None,
                 asks: None,
             });
         }
@@ -201,6 +210,7 @@ mod tests {
             text: "do it".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            quotes: None,
             asks: None,
         });
         assert_eq!(queue.take_next().unwrap().id, "now");

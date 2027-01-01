@@ -41,10 +41,16 @@ impl Recalled {
     }
 
     fn of(items: &[Item], at: usize) -> Option<Self> {
-        let Item::User { text, mentions, .. } = items.get(at)? else {
+        let Item::User {
+            text,
+            mentions,
+            quotes,
+            ..
+        } = items.get(at)?
+        else {
             return None;
         };
-        let said = Said::new(words_of(text), mentions.clone());
+        let said = Said::new(words_of(text, quotes.as_deref()), mentions.clone());
         (!said.text.is_empty()).then_some(Self { at, said })
     }
 
@@ -85,7 +91,7 @@ mod tests {
             mentions: Vec::new(),
         };
         let with_comment = |text| {
-            let said = message_with(
+            let (said, _) = message_with(
                 Said::new(text, Vec::new()),
                 std::slice::from_ref(&comment),
                 &[],
@@ -128,5 +134,23 @@ mod tests {
         assert_eq!(text(three.earlier(&since).as_ref()), Some("zero"));
         assert_eq!(text(three.later(&since).as_ref()), Some("four"));
         assert_eq!(three.earlier(&since[2..]), None);
+    }
+
+    /// Only what has no quotes on record is cut where they seem to begin.
+    #[test]
+    fn what_looks_like_a_quote_comes_back_if_the_user_wrote_it() {
+        let quotes = [crate::quote::tests::quote("t", "Why?")];
+        let (pasted, _) = message_with(Said::new("as in", Vec::new()), &[], &quotes);
+        let (said, sent) = message_with(pasted.clone(), &[], &quotes);
+        let item = |quotes| Item::User {
+            text: said.text.clone(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+            quotes,
+            point: None,
+        };
+        let last = |item| Recalled::last(&[item]).unwrap().said.text;
+        assert_eq!(last(item(sent)), pasted.text);
+        assert_eq!(last(item(None)), "as in");
     }
 }

@@ -784,6 +784,7 @@ mod tests {
             text: text.into(),
             mentions: marks.collect(),
             attachments: Vec::new(),
+            quotes: None,
             point: None,
         });
     }

@@ -210,6 +210,7 @@ mod tests {
             text: "Next".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            quotes: None,
             asks: None,
         }
     }

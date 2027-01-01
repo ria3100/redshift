@@ -14,6 +14,7 @@ use crate::errand::{Mention, Said};
 use crate::id::new_id;
 use crate::pull::ReplyTo;
 use crate::queue::Queued;
+use crate::quote::Quote;
 use crate::timeline::{Attachment, Item};
 use crate::workspace::Side;
 
@@ -347,17 +348,39 @@ pub struct Again {
     before: String,
     pub said: Field<Said>,
     pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<Quote>,
+    /// The IDs of those that the message had.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    quoted: Vec<String>,
 }
 
 impl Again {
-    pub fn new(redo: String, said: Said, attachments: Vec<Attachment>) -> Self {
+    pub fn new(redo: String, said: Said, attachments: Vec<Attachment>, quotes: Vec<Quote>) -> Self {
         Self {
             redo,
             before: said.text.clone(),
             said: Field::of(said),
             attachments,
+            quoted: quotes.iter().map(|quote| quote.id.clone()).collect(),
+            quotes,
         }
     }
+
+    /// The user wrote or quoted something that the message did not have.
+    fn is_changed(&self) -> bool {
+        let is_new = |quote: &Quote| !self.quoted.contains(&quote.id);
+        self.said.value().text != self.before || self.quotes.iter().any(is_new)
+    }
+}
+
+/// What went with a message that the session does not start over with.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Left {
+    /// Nothing has them any more.
+    pub files: Vec<Attachment>,
+    /// They go with the next message, as the text and the files of that one do.
+    pub quotes: Vec<Quote>,
 }
 
 /// Which questions something is an answer to.
@@ -470,10 +493,11 @@ fn words(questions: &[String], filled: &[Filled]) -> Said {
 impl Drafts {
     /// As a host finds them that was started: what a message, questions or files are for that the
     /// last one waited with are gone, and their text goes to the message.
-    /// `items` and `queue` tell whether what it was about to say was said.
+    /// `items` and `queue` tell whether what it was about to say was said. Also returns the quotes
+    /// that go with that message.
     #[must_use]
-    pub fn restored(mut self, items: &[Item], queue: &[Queued]) -> Self {
-        self.lose_again();
+    pub fn restored(mut self, items: &[Item], queue: &[Queued]) -> (Self, Vec<Quote>) {
+        let Left { quotes, .. } = self.lose_again();
         for waiting in std::mem::take(&mut self.waiting) {
             if !waiting.is_in(items, queue) {
                 self.add(&waiting.said);
@@ -484,7 +508,7 @@ impl Drafts {
             self.let_go(answers);
         }
         self.replies.retain(|reply| !reply.text.value().is_empty());
-        self
+        (self, quotes)
     }
 
     /// Whether there is nothing to save.
@@ -654,32 +678,37 @@ impl Drafts {
         Some(again)
     }
 
-    /// The session started over with `said`. Returns the files that went with that. What another
-    /// screen wrote since goes to the message.
-    pub fn end_again_with(&mut self, said: &Said) -> Vec<Attachment> {
+    /// The session started over with `said`. Returns the files and the quotes that went with that.
+    /// What another screen wrote since goes to the message.
+    pub fn end_again_with(&mut self, said: &Said) -> (Vec<Attachment>, Vec<Quote>) {
         let Some(again) = self.end_again() else {
-            return Vec::new();
+            return Default::default();
         };
         let last = again.said.value();
         if last.text.trim() != said.text.trim() {
             self.message.change(self.message.value().followed_by(last));
         }
-        again.attachments
+        (again.attachments, again.quotes)
     }
 
-    /// Nobody can start over with it any more. What the user changed goes to the message, else the
-    /// files that went with it are returned.
-    pub fn lose_again(&mut self) -> Vec<Attachment> {
+    /// Nobody can start over with it any more. What the user changed goes to the message.
+    pub fn lose_again(&mut self) -> Left {
         let Some(again) = self.again.take() else {
-            return Vec::new();
+            return Left::default();
         };
-        if again.said.value().text == again.before {
-            return again.attachments;
+        if !again.is_changed() {
+            return Left {
+                files: again.attachments,
+                quotes: Vec::new(),
+            };
         }
         self.attachments.extend(again.attachments);
         let said = again.said.value().clone();
         self.write_gone(Gone::Redo(again.redo), said);
-        Vec::new()
+        Left {
+            files: Vec::new(),
+            quotes: again.quotes,
+        }
     }
 
     fn close(&mut self, gone: Gone) {
@@ -1020,7 +1049,7 @@ mod tests {
     fn text_without_a_place_goes_to_the_message_after_a_restart() {
         let mut drafts = Drafts::default();
         drafts.message.change(said("message"));
-        let mut again = Again::new("r".into(), said("old"), Vec::new());
+        let mut again = Again::new("r".into(), said("old"), Vec::new(), Vec::new());
         again
             .said
             .write("1", &[again.said.revision().into()], said("new"));
@@ -1030,7 +1059,7 @@ mod tests {
         let questions = Some(names(&["Which?", "Why?"]));
         let filled = vec![Filled::default(), own(" because ")];
         drafts.write_answers(inquiry(), questions, ("2", &names(&[""])), filled);
-        let mut drafts = saved(&drafts).restored(&[], &[]);
+        let mut drafts = saved(&drafts).restored(&[], &[]).0;
         let all = "message\n\nnew\n\nwaits\n\nWhy?\nbecause";
         assert_eq!(drafts.message.value().text, all);
         assert!(drafts.again.is_none() && drafts.answers.is_empty());
@@ -1043,7 +1072,7 @@ mod tests {
         let all = "message\n\nnewer\n\nwaits\n\nWhy?\nbecause of it";
         assert_eq!(drafts.message.value().text, all);
         assert_eq!(
-            saved(&drafts).restored(&[], &[]).message.value().text,
+            saved(&drafts).restored(&[], &[]).0.message.value().text,
             all,
             "once"
         );
@@ -1069,6 +1098,7 @@ mod tests {
             text: text.into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            quotes: None,
             point: None,
         };
         let queued = |id: &str| Queued {
@@ -1076,9 +1106,10 @@ mod tests {
             text: "one".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            quotes: None,
             asks: None,
         };
-        let restored = |items: &[Item], queue: &[Queued]| saved(&drafts).restored(items, queue);
+        let restored = |items: &[Item], queue: &[Queued]| saved(&drafts).restored(items, queue).0;
         let not_said = restored(&[user("one")], &[queued("other")]);
         assert_eq!(not_said.message.value(), &said("one"), "that was before");
         assert_eq!(not_said.attachments, [file]);
@@ -1089,11 +1120,11 @@ mod tests {
     #[test]
     fn a_message_to_start_over_with_goes_only_if_it_was_changed() {
         let drafts = Drafts {
-            again: Some(Again::new("r".into(), said("old"), Vec::new())),
+            again: Some(Again::new("r".into(), said("old"), Vec::new(), Vec::new())),
             ..Drafts::default()
         };
         assert!(drafts.has_any());
-        let mut drafts = drafts.restored(&[], &[]);
+        let mut drafts = drafts.restored(&[], &[]).0;
         assert!(drafts.is_empty());
         drafts.write_again("r", "1", &[], said("changed"));
         assert_eq!(
@@ -1106,7 +1137,7 @@ mod tests {
     #[test]
     fn what_ended_is_not_written_in_any_more() {
         let mut drafts = Drafts {
-            again: Some(Again::new("r".into(), said("old"), Vec::new())),
+            again: Some(Again::new("r".into(), said("old"), Vec::new(), Vec::new())),
             ..Drafts::default()
         };
         drafts.add(&said("quoted"));
@@ -1137,7 +1168,7 @@ mod tests {
         assert!(drafts.has_any() && !drafts.has_message());
         let saved = serde_json::to_string(&drafts).unwrap();
         let mut drafts: Drafts = serde_json::from_str(&saved).unwrap();
-        drafts = drafts.restored(&[], &[]);
+        drafts = drafts.restored(&[], &[]).0;
         assert_eq!(text(&drafts, 0), "Yes, done");
 
         drafts.end_reply("q", &to(), "Yes, done");
@@ -1149,6 +1180,33 @@ mod tests {
         drafts.end_reply("p", &to(), "Also");
         assert_eq!(text(&drafts, 0), "");
         assert_eq!(text(&drafts, 1), "Thanks");
-        assert_eq!(drafts.restored(&[], &[]).replies.len(), 1);
+        assert_eq!(drafts.restored(&[], &[]).0.replies.len(), 1);
+    }
+
+    #[test]
+    fn what_to_start_over_with_is_read_without_quotes() {
+        let old = Again::new("r".into(), said("old"), Vec::new(), Vec::new());
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("quote"), "as it was saved before: {json}");
+        let read: Again = serde_json::from_str(&json).unwrap();
+        assert_eq!((read.quotes.len(), read.is_changed()), (0, false));
+    }
+
+    #[test]
+    fn quotes_are_kept_if_something_was_added_to_what_to_start_over_with() {
+        let quote = |id| crate::quote::tests::quote(id, "Why?");
+        let left = |quotes: Vec<Quote>| {
+            let mut again = Again::new("r".into(), said("old"), Vec::new(), vec![quote("t")]);
+            again.quotes = quotes;
+            let mut drafts = Drafts {
+                again: Some(again),
+                ..Drafts::default()
+            };
+            let quotes = drafts.lose_again().quotes;
+            (drafts.message.value().text.clone(), quotes.len())
+        };
+        assert_eq!(left(vec![quote("t")]), (String::new(), 0));
+        assert_eq!(left(Vec::new()), (String::new(), 0));
+        assert_eq!(left(vec![quote("t"), quote("u")]), ("old".to_owned(), 2));
     }
 }

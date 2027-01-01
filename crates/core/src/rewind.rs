@@ -495,6 +495,7 @@ mod tests {
             text: "next".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            quotes: None,
             asks: None,
         });
         session.archive(0);
