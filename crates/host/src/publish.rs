@@ -43,7 +43,7 @@ pub(crate) struct Pull {
     /// The branch it is made from, under its name on GitHub.
     head: String,
     /// The last commit of that branch on GitHub.
-    commit: String,
+    pub(crate) commit: String,
     pub(crate) conflicts: bool,
     /// The worst of its checks; `None` without checks.
     pub(crate) checks: Option<Outcome>,
@@ -173,6 +173,11 @@ impl Publish {
             }
         }
         ends && (std::mem::take(&mut self.progress) == Progress::ReadingOld || is_of_another)
+    }
+
+    /// It is not known yet whether there is a pull request, but it soon will be.
+    pub(crate) fn is_awaited(&self) -> bool {
+        self.answer == Answer::Unknown && self.is_reading()
     }
 
     pub(crate) fn is_reading(&self) -> bool {

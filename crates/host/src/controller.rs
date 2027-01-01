@@ -29,6 +29,7 @@ pub mod menus;
 mod moved;
 mod notices;
 pub(crate) mod operation;
+mod pull;
 pub mod question;
 mod refusal;
 mod removal;
@@ -112,6 +113,7 @@ use crate::leftovers;
 use crate::operation::Run;
 use crate::process::{Report, tail_of};
 use crate::publish::{self, Lookup, Publish, Reading};
+use crate::pull::Views;
 use crate::snapshot::{self, Branches};
 use crate::work::{self, Preparation, Prepared, Preparing};
 use redshift_protocol::contract::{
@@ -344,6 +346,7 @@ struct State {
     /// The end of the next snooze is being waited for.
     awaits_snooze: bool,
     watching: Watching,
+    pull_views: Views,
     github: Github,
     allowances: Allowances,
     /// Counts the waits for a limit or an allowance; the last one counts.
@@ -462,6 +465,7 @@ pub fn load(carry_out: CarryOut) {
     STATE.set(Some(state));
     watch_pull();
     watch::start();
+    pull::start();
     schedule::start();
     clearing::start();
 }
@@ -562,6 +566,13 @@ pub fn set_panel(at: ScreenId, panel: Option<SidePanel>) {
     with(|state| {
         if let Some(screen) = state.screens.get_mut(at) {
             screen.panel = panel;
+        }
+        let shown = state
+            .screens
+            .get(at)
+            .filter(|screen| pull::shows_pull(screen));
+        if let Some(session) = shown.and_then(|screen| screen.selected.clone()) {
+            state.hurry_pull(&session);
         }
         state.read_changes(at);
         state.refresh();
@@ -759,6 +770,7 @@ impl State {
             notices: Notices::default(),
             awaits_snooze: false,
             watching: Watching::default(),
+            pull_views: Views::default(),
             github: Github::default(),
             allowances: Allowances::default(),
             clock: 0,
@@ -999,6 +1011,9 @@ impl State {
             Action::ToggleChanges => ToScreen::TogglePanel {
                 panel: SidePanel::Changes,
             },
+            Action::TogglePull => ToScreen::TogglePanel {
+                panel: SidePanel::Pull,
+            },
             Action::ToggleTerminal => ToScreen::ToggleTerminal,
             Action::ShowChanges { scope } => {
                 if let Some(screen) = self.screens.get_mut(at) {
@@ -1052,6 +1067,9 @@ impl State {
                     None => return,
                 }
             }
+            Action::OpenCheck { .. } | Action::OpenPullComment { .. } => {
+                return self.open_pull_part(at, &action);
+            }
             Action::OpenRemark { session, remark } => {
                 return self.open_remark(at, &session, &remark);
             }
@@ -1104,6 +1122,7 @@ impl State {
                 self.check_github();
                 for selected in self.screens.all_selected() {
                     self.read_publish(&selected);
+                    self.hurry_pull(&selected);
                 }
             }
             action @ (Action::SetArchived { .. }
@@ -1151,6 +1170,9 @@ impl State {
             | Action::RevealSession { .. }
             | Action::CopyFolder { .. }
             | Action::OpenPull { .. }
+            | Action::OpenCheck { .. }
+            | Action::OpenPullComment { .. }
+            | Action::TogglePull
             | Action::OpenRemark { .. }) => self.show(at, action),
             // Refused before.
             Action::Unknown => {}
@@ -1444,6 +1466,7 @@ impl State {
         self.drafts.forget(session);
         self.operations.forget(session);
         self.shells.forget(session);
+        self.pull_views.forget(session);
         // First, so that a crash leaves no session without its data.
         self.save_workspace();
         report_error("remove a conversation", self.store.remove_session(session));
@@ -1685,6 +1708,7 @@ impl State {
         }
         if is_answer {
             self.remember_pull(session, again);
+            self.follow_pull(session);
         }
         if again {
             self.read_publish(session);

@@ -5,9 +5,11 @@
 //! What each screen was sent, and what it is sent next: only what changed, and only once it shows
 //! what it was sent before. So a slow screen gets the latest, and nothing piles up for it.
 
+use super::pull::shows_pull;
 use super::screen::{Earlier, Row, Screen, ScreenId};
 use super::terminal::SentOutput;
 use super::{State, refresh_soon, with};
+use crate::snapshot::pull::PullShown;
 use redshift_i18n as i18n;
 use redshift_protocol::contract::{
     Asker, ChatRow, ChatSnapshot, ErrandsSnapshot, Growth, SettingsSnapshot, SidePanel,
@@ -38,6 +40,7 @@ struct Sent {
     /// With all rows, as the next one.
     chat: ChatSnapshot,
     errands: ErrandsSnapshot,
+    pull: PullShown,
     /// `None` if the screen is to get all of it.
     output: Option<SentOutput>,
     menus: Menus,
@@ -419,6 +422,7 @@ impl State {
         self.follow_errands();
         self.keep_awake();
         self.lives.values().for_each(super::Live::watch_agents);
+        self.look_at_pulls();
         self.let_go_of_answers();
         for at in self.screens.ids() {
             if self.may_send(at) {
@@ -440,6 +444,7 @@ impl State {
             self.add(at, Snapshot::Terminal { body: output });
         }
         self.refresh_errands(at);
+        self.refresh_pull(at);
         self.refresh_chat(at);
         self.refresh_changes(at);
         self.send_added(at);
@@ -461,6 +466,7 @@ impl State {
                 sidebar: self.sidebar(screen),
                 chat: self.chat(screen),
                 errands: self.errands_shown(screen),
+                pull: self.pull_shown(screen),
                 output: None,
                 menus: self.menus(screen),
                 settings: screen.shows_settings.then(|| self.settings(screen)),
@@ -489,6 +495,9 @@ impl State {
             Snapshot::Terminal { body: output },
             Snapshot::Errands {
                 body: sent.errands.clone(),
+            },
+            Snapshot::Pull {
+                body: Box::new(sent.pull.snapshot()),
             },
         ];
         self.refresh_drafts(at);
@@ -599,6 +608,27 @@ impl State {
                     },
                 },
             );
+        }
+    }
+
+    fn refresh_pull(&mut self, at: ScreenId) {
+        let pull = self.made_for(at, |screen| (shows_pull(screen), self.pull_shown(screen)));
+        // While the panel is closed, it only is not to keep that of another session.
+        if let Some((is_open, pull)) = pull
+            && let Some(sent) = self.sent(at)
+            && pull != sent.pull
+            && (is_open || (&pull.session, pull.number) != (&sent.pull.session, sent.pull.number))
+        {
+            sent.pull = pull.clone();
+            let snapshot = self.made_for(at, |_| pull.snapshot());
+            if let Some(snapshot) = snapshot {
+                self.add(
+                    at,
+                    Snapshot::Pull {
+                        body: Box::new(snapshot),
+                    },
+                );
+            }
         }
     }
 
@@ -1304,19 +1334,19 @@ mod tests {
         lost(AT);
         let all = on(|state| take(state, AT));
         assert_eq!(titles(&all), ["one"]);
-        assert_eq!(snapshots(&all).count(), 5, "every part: {all:?}");
+        assert_eq!(snapshots(&all).count(), 6, "every part: {all:?}");
         assert!(matches!(all.last(), Some(ToScreen::Ask { .. })), "{all:?}");
         lost(AT);
         assert_eq!(on(|state| take(state, AT)), [], "it would go on so");
         on(|state| rename(state, "two"));
         let all = on(|state| take(state, AT));
-        assert_eq!((titles(&all), snapshots(&all).count()), (vec!["two"], 5));
+        assert_eq!((titles(&all), snapshots(&all).count()), (vec!["two"], 6));
         shown(AT, *numbers(&all).last().unwrap());
         on(|state| rename(state, "three"));
         lost(AT);
         let again = on(|state| take(state, AT));
         assert_eq!(titles(&again), ["three", "three"]);
-        assert_eq!(snapshots(&again).count(), 2 + 5);
+        assert_eq!(snapshots(&again).count(), 2 + 6);
         // The screen says so of the one before.
         shown(AT, numbers(&again)[0]);
         lost(AT);
@@ -1334,7 +1364,7 @@ mod tests {
         assert_eq!(on(|state| take(state, AT)), []);
         open_screen(AT, "ja-JP");
         let all = on(|state| take(state, AT));
-        assert_eq!((titles(&all), snapshots(&all).count()), (vec!["one"], 5));
+        assert_eq!((titles(&all), snapshots(&all).count()), (vec!["one"], 6));
         assert!(matches!(all.last(), Some(ToScreen::Ask { .. })), "{all:?}");
         assert_eq!(on(|state| state.screens.get(AT).unwrap().language), "ja");
     }
@@ -1370,6 +1400,7 @@ mod tests {
             Part::Changes,
             Part::Terminal,
             Part::Errands,
+            Part::Pull,
             Part::Settings,
         ];
         assert_eq!(parts, expected);

@@ -303,6 +303,103 @@ redshift_shape::contract! {
         said: Option<String>,
     }
 
+    /// What is in the pull request of the selected session.
+    struct PullSnapshot {
+        session: Option<String>,
+        /// Known before what is in it.
+        number: Option<u32>,
+        /// It is not known yet whether there is one, or what is in it.
+        loading: bool,
+        /// GitHub is not asked for a while, as its limit is near, and nothing was read before.
+        rests: bool,
+        page: Option<PullPage>,
+        /// Why the last look brought nothing. `page` is from before.
+        trouble: Option<GithubTrouble>,
+    }
+
+    /// Nearly all texts are by others.
+    struct PullPage {
+        number: u32,
+        title: String,
+        state: PullState,
+        /// Names are empty if the account is gone.
+        author: String,
+        /// With its owner if it is in a fork.
+        head: String,
+        base: String,
+        standing: MergeStanding,
+        meaning: StateMeaning,
+        /// What GitHub is known to wait for.
+        hurdles: Vec<MergeHurdle>,
+        notes: Vec<MergeNote>,
+        /// What the agent can do about conflicts.
+        resolve: Option<StepItem>,
+        opinions: Vec<PullOpinion>,
+        more_opinions: bool,
+        description: PullWords,
+        /// The worst first.
+        checks: Vec<PullCheck>,
+        more_checks: bool,
+        /// Failed ones among those that were not read.
+        unread_failures: u32,
+        /// The latest first, as are `talks`.
+        commits: Vec<PullCommit>,
+        more_commits: bool,
+        talks: Vec<PullTalk>,
+        more_talks: bool,
+    }
+
+    /// What each reviewer said last.
+    struct PullOpinion {
+        reviewer: String,
+        approved: bool,
+    }
+
+    /// Markdown.
+    struct PullWords {
+        text: String,
+        cut: bool,
+        /// Parts that GitHub does not show were left out.
+        had_hidden: bool,
+    }
+
+    struct PullCheck {
+        name: String,
+        state: ChecksState,
+        meaning: StateMeaning,
+        required: bool,
+        /// Its address, if it has a page.
+        page: Option<String>,
+    }
+
+    struct PullCommit {
+        id: String,
+        title: String,
+        author: String,
+        /// Seconds since 1970, as in the others.
+        written: Option<f64>,
+    }
+
+    /// A thread of a review, or a comment on the whole.
+    struct PullTalk {
+        id: String,
+        /// The file and the line.
+        place: Option<String>,
+        /// Nothing is left to do about it, or somebody hid it.
+        folded: Option<FoldReason>,
+        comments: Vec<PullComment>,
+        more: bool,
+    }
+
+    struct PullComment {
+        id: String,
+        author: String,
+        written: Option<f64>,
+        edited: bool,
+        words: PullWords,
+        has_page: bool,
+    }
+
     struct PullItem {
         number: u32,
         title: String,
@@ -1328,6 +1425,31 @@ redshift_shape::contract! {
 
     enum PullState { Draft, Open, Merged, Closed }
 
+    /// What GitHub says about merging.
+    enum MergeStanding { Merged, Closed, Draft, Ready, Blocked, Behind, Conflicts, Checking, Unclear }
+
+    enum MergeHurdle {
+        Failed { names: String },
+        /// Checks that were cancelled or wait for a person.
+        Held { names: String },
+        Running { names: String },
+        /// Nothing has begun them.
+        Missing { names: String },
+        ChangesRequested { names: String },
+        LacksApproval,
+        Unresolved { count: u32 },
+    }
+
+    enum MergeNote {
+        NoPermission,
+        /// The base branch takes changes from a queue only.
+        Queue,
+        /// GitHub merges it as soon as its rules allow.
+        MergesItself,
+    }
+
+    enum FoldReason { Resolved, Outdated, Hidden }
+
     /// `Held` is for checks that were cancelled or wait for a person.
     enum ChecksState { None, Pending, Passed, Held, Failed }
 
@@ -1455,7 +1577,7 @@ redshift_shape::contract! {
     }
 
     /// What can be open at the right of the chat, one at a time.
-    enum SidePanel { Changes, Errand }
+    enum SidePanel { Changes, Errand, Pull }
 
     enum ErrandState {
         Running,
@@ -1772,6 +1894,11 @@ redshift_shape::contract! {
         CheckGithub,
         /// In the browser.
         OpenPull { session: String },
+        /// The page of a check, in the browser.
+        OpenCheck { session: String, page: String },
+        /// In the browser.
+        OpenPullComment { session: String, comment: String },
+        TogglePull,
         /// Begins or ends watching the session's pull request.
         SetWatch { session: String, on: bool },
         ResumeWatch { session: String },

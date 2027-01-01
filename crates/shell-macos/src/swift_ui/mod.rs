@@ -371,7 +371,8 @@ impl SwiftView {
             Part::Terminal => ffi::redshift_ui_terminal_view,
             Part::Errands => ffi::redshift_ui_errands_view,
             Part::Settings => ffi::redshift_ui_settings_view,
-            Part::Unknown => return None,
+            // No screen shows the pull request yet.
+            Part::Pull | Part::Unknown => return None,
         };
         let id = register_view(handler);
         // SAFETY: The constructor reads `len` bytes of `json` and returns a +1 retained NSView, or

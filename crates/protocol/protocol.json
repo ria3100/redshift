@@ -180,9 +180,17 @@
           "run": "text",
           "session": "text"
         },
+        "openCheck": {
+          "page": "text",
+          "session": "text"
+        },
         "openLoginItems": {},
         "openNotificationSettings": {},
         "openPull": {
+          "session": "text"
+        },
+        "openPullComment": {
+          "comment": "text",
           "session": "text"
         },
         "openRemark": {
@@ -506,6 +514,7 @@
           "schedule": "text"
         },
         "toggleChanges": {},
+        "togglePull": {},
         "toggleSidebar": {},
         "toggleTerminal": {},
         "tryAtLimit": {
@@ -1138,6 +1147,13 @@
         "why": "HolderState"
       }
     },
+    "FoldReason": {
+      "oneOf": {
+        "hidden": {},
+        "outdated": {},
+        "resolved": {}
+      }
+    },
     "Found": {
       "fields": {
         "at": "FoundAt?",
@@ -1438,6 +1454,49 @@
         "work": "Work"
       }
     },
+    "MergeHurdle": {
+      "oneOf": {
+        "changesRequested": {
+          "names": "text"
+        },
+        "failed": {
+          "names": "text"
+        },
+        "held": {
+          "names": "text"
+        },
+        "lacksApproval": {},
+        "missing": {
+          "names": "text"
+        },
+        "running": {
+          "names": "text"
+        },
+        "unresolved": {
+          "count": "u32"
+        }
+      }
+    },
+    "MergeNote": {
+      "oneOf": {
+        "mergesItself": {},
+        "noPermission": {},
+        "queue": {}
+      }
+    },
+    "MergeStanding": {
+      "oneOf": {
+        "behind": {},
+        "blocked": {},
+        "checking": {},
+        "closed": {},
+        "conflicts": {},
+        "draft": {},
+        "merged": {},
+        "ready": {},
+        "unclear": {}
+      }
+    },
     "ModelItem": {
       "fields": {
         "id": "text",
@@ -1627,6 +1686,33 @@
         "unpushed": "u32"
       }
     },
+    "PullCheck": {
+      "fields": {
+        "meaning": "StateMeaning",
+        "name": "text",
+        "page": "text?",
+        "required": "bool",
+        "state": "ChecksState"
+      }
+    },
+    "PullComment": {
+      "fields": {
+        "author": "text",
+        "edited": "bool",
+        "hasPage": "bool",
+        "id": "text",
+        "words": "PullWords",
+        "written": "f64?"
+      }
+    },
+    "PullCommit": {
+      "fields": {
+        "author": "text",
+        "id": "text",
+        "title": "text",
+        "written": "f64?"
+      }
+    },
     "PullItem": {
       "fields": {
         "checks": "ChecksState",
@@ -1637,12 +1723,69 @@
         "title": "text"
       }
     },
+    "PullOpinion": {
+      "fields": {
+        "approved": "bool",
+        "reviewer": "text"
+      }
+    },
+    "PullPage": {
+      "fields": {
+        "author": "text",
+        "base": "text",
+        "checks": "[PullCheck]",
+        "commits": "[PullCommit]",
+        "description": "PullWords",
+        "head": "text",
+        "hurdles": "[MergeHurdle]",
+        "meaning": "StateMeaning",
+        "moreChecks": "bool",
+        "moreCommits": "bool",
+        "moreOpinions": "bool",
+        "moreTalks": "bool",
+        "notes": "[MergeNote]",
+        "number": "u32",
+        "opinions": "[PullOpinion]",
+        "resolve": "StepItem?",
+        "standing": "MergeStanding",
+        "state": "PullState",
+        "talks": "[PullTalk]",
+        "title": "text",
+        "unreadFailures": "u32"
+      }
+    },
+    "PullSnapshot": {
+      "fields": {
+        "loading": "bool",
+        "number": "u32?",
+        "page": "PullPage?",
+        "rests": "bool",
+        "session": "text?",
+        "trouble": "GithubTrouble?"
+      }
+    },
     "PullState": {
       "oneOf": {
         "closed": {},
         "draft": {},
         "merged": {},
         "open": {}
+      }
+    },
+    "PullTalk": {
+      "fields": {
+        "comments": "[PullComment]",
+        "folded": "FoldReason?",
+        "id": "text",
+        "more": "bool",
+        "place": "text?"
+      }
+    },
+    "PullWords": {
+      "fields": {
+        "cut": "bool",
+        "hadHidden": "bool",
+        "text": "text"
       }
     },
     "Question": {
@@ -2256,7 +2399,8 @@
     "SidePanel": {
       "oneOf": {
         "changes": {},
-        "errand": {}
+        "errand": {},
+        "pull": {}
       }
     },
     "SidebarPlace": {
@@ -2311,6 +2455,9 @@
         },
         "errands": {
           "body": "ErrandsSnapshot"
+        },
+        "pull": {
+          "body": "PullSnapshot"
         },
         "settings": {
           "body": "SettingsSnapshot"

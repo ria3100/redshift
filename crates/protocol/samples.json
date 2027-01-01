@@ -108,6 +108,9 @@
     {"session":"a","step":{"type":"commit"},"type":"takeStep"},
     {"type":"checkGithub"},
     {"session":"a","type":"openPull"},
+    {"session":"a","page":"a","type":"openCheck"},
+    {"session":"a","comment":"a","type":"openPullComment"},
+    {"type":"togglePull"},
     {"session":"a","on":true,"type":"setWatch"},
     {"session":"a","type":"resumeWatch"},
     {"session":"a","type":"retryWatch"},
@@ -413,6 +416,11 @@
   "FolderHolder": [
     {"session":"a","title":"a","why":{"type":"working"}}
   ],
+  "FoldReason": [
+    {"type":"resolved"},
+    {"type":"outdated"},
+    {"type":"hidden"}
+  ],
   "Found": [
     {"text":"a","total":7,"at":{"number":7,"below":7,"column":7},"goes":true}
   ],
@@ -662,6 +670,31 @@
   "Menus": [
     {"work":{"agents":7,"waiting":7,"runs":[],"stays":[],"shells":[],"hasOthers":true,"booked":7,"isUnsaved":true},"isShared":true,"projects":[{"id":"a","name":"a","path":"a","canBeRemoved":true}],"showsSchedules":true,"othersWait":true,"hasBeside":true,"selected":{"session":"a","project":"a","canFind":true,"isWorking":true,"isStopping":true,"canForceStop":true,"hasQueueOnHold":true,"nextQueued":null,"queueAwaitsReset":true,"canDeclineResume":true,"limitOffer":null,"canTry":true,"canContinue":true,"worker":null,"asksToGoOn":true,"isLost":true,"canUndo":true,"redo":null,"operations":[],"canRun":true,"runs":[],"runsAgain":[],"runsToQuote":[],"errands":[],"canDelete":true,"canMarkUnread":true,"isArchived":true,"canArchive":true,"archiveStops":true,"canRename":true,"hasFolder":true,"canReveal":true,"isSnoozed":true,"canSnooze":true,"isWatched":true,"canWatch":true,"offersWatch":true,"pushesItself":true,"canResumeWatch":true,"canRetryWatch":true,"hasPull":true,"merged":null,"steps":[],"setup":null}}
   ],
+  "MergeHurdle": [
+    {"names":"a","type":"failed"},
+    {"names":"a","type":"held"},
+    {"names":"a","type":"running"},
+    {"names":"a","type":"missing"},
+    {"names":"a","type":"changesRequested"},
+    {"type":"lacksApproval"},
+    {"count":7,"type":"unresolved"}
+  ],
+  "MergeNote": [
+    {"type":"noPermission"},
+    {"type":"queue"},
+    {"type":"mergesItself"}
+  ],
+  "MergeStanding": [
+    {"type":"merged"},
+    {"type":"closed"},
+    {"type":"draft"},
+    {"type":"ready"},
+    {"type":"blocked"},
+    {"type":"behind"},
+    {"type":"conflicts"},
+    {"type":"checking"},
+    {"type":"unclear"}
+  ],
   "ModelItem": [
     {"id":"a","name":"a"}
   ],
@@ -752,14 +785,38 @@
   "PublishItem": [
     {"uncommitted":7,"unpushed":7,"next":{"step":{"type":"commit"},"obstacle":null},"steps":[{"step":{"type":"commit"},"obstacle":null}],"pushing":true,"pull":{"number":7,"title":"a","state":{"type":"draft"},"checks":{"type":"none"},"conflicts":true,"meaning":{"type":"failed"}},"trouble":{"kind":{"type":"missing"},"steps":[],"page":"a","said":null}}
   ],
+  "PullCheck": [
+    {"name":"a","state":{"type":"none"},"meaning":{"type":"failed"},"required":true,"page":"a"}
+  ],
+  "PullComment": [
+    {"id":"a","author":"a","written":0.5,"edited":true,"words":{"text":"a","cut":true,"hadHidden":true},"hasPage":true}
+  ],
+  "PullCommit": [
+    {"id":"a","title":"a","author":"a","written":0.5}
+  ],
   "PullItem": [
     {"number":7,"title":"a","state":{"type":"draft"},"checks":{"type":"none"},"conflicts":true,"meaning":{"type":"failed"}}
+  ],
+  "PullOpinion": [
+    {"reviewer":"a","approved":true}
+  ],
+  "PullPage": [
+    {"number":7,"title":"a","state":{"type":"draft"},"author":"a","head":"a","base":"a","standing":{"type":"merged"},"meaning":{"type":"failed"},"hurdles":[{"names":"a","type":"failed"}],"notes":[{"type":"noPermission"}],"resolve":{"step":{"type":"commit"},"obstacle":null},"opinions":[{"reviewer":"a","approved":true}],"moreOpinions":true,"description":{"text":"a","cut":true,"hadHidden":true},"checks":[{"name":"a","state":{"type":"none"},"meaning":{"type":"failed"},"required":true,"page":null}],"moreChecks":true,"unreadFailures":7,"commits":[{"id":"a","title":"a","author":"a","written":null}],"moreCommits":true,"talks":[{"id":"a","place":null,"folded":null,"comments":[],"more":true}],"moreTalks":true}
+  ],
+  "PullSnapshot": [
+    {"session":"a","number":7,"loading":true,"rests":true,"page":{"number":7,"title":"a","state":{"type":"draft"},"author":"a","head":"a","base":"a","standing":{"type":"merged"},"meaning":{"type":"failed"},"hurdles":[],"notes":[],"resolve":null,"opinions":[],"moreOpinions":true,"description":{"text":"a","cut":true,"hadHidden":true},"checks":[],"moreChecks":true,"unreadFailures":7,"commits":[],"moreCommits":true,"talks":[],"moreTalks":true},"trouble":{"kind":{"type":"missing"},"steps":[],"page":"a","said":null}}
   ],
   "PullState": [
     {"type":"draft"},
     {"type":"open"},
     {"type":"merged"},
     {"type":"closed"}
+  ],
+  "PullTalk": [
+    {"id":"a","place":"a","folded":{"type":"resolved"},"comments":[{"id":"a","author":"a","written":null,"edited":true,"words":{"text":"a","cut":true,"hadHidden":true},"hasPage":true}],"more":true}
+  ],
+  "PullWords": [
+    {"text":"a","cut":true,"hadHidden":true}
   ],
   "Question": [
     {"title":"a","message":"a","type":"notice"},
@@ -985,7 +1042,8 @@
   ],
   "SidePanel": [
     {"type":"changes"},
-    {"type":"errand"}
+    {"type":"errand"},
+    {"type":"pull"}
   ],
   "SidebarPlace": [
     {"type":"sessions"},
@@ -1011,6 +1069,7 @@
     {"body":{"session":null,"scope":{"type":"uncommitted"},"base":null,"lastTurn":null,"state":{"type":"noSession"},"files":[],"comments":[]},"type":"changes"},
     {"body":{"sidebar":true,"session":null,"tabs":[],"shown":null,"shellObstacle":null,"first":7,"from":7,"lines":[],"project":null,"hasOperations":true,"optionIsMeta":true},"type":"terminal"},
     {"body":{"session":null,"errands":[],"shown":null,"meaning":null,"request":"a","given":null,"keep":7,"grows":null,"rows":[],"keepEnd":7},"type":"errands"},
+    {"body":{"session":null,"number":null,"loading":true,"rests":true,"page":null,"trouble":null},"type":"pull"},
     {"body":{"agents":[],"github":{"id":"a","name":"a","state":{"type":"unknown"},"needsSetup":true,"refusal":null,"version":null,"needed":null,"isChecked":true,"steps":[],"showsSteps":true,"page":"a"},"defaultAgent":"a","defaultMode":{"type":"ask"},"defaultModels":[],"autoPush":true,"autoResume":true,"clearsWorktrees":true,"keepsAwake":true,"optionIsMeta":true,"delegation":{"type":"off"},"workerModels":[],"sharing":null,"notifications":{"answers":true,"done":true,"failures":true,"sound":true,"canSound":true}},"type":"settings"}
   ],
   "SnoozeUntil": [

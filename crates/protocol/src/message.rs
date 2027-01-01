@@ -19,8 +19,8 @@ use serde_json::value::RawValue;
 
 use crate::contract::{
     Action, AgentMode, ChangesSnapshot, ChatSnapshot, DelegationChoice, Departure, EffortItem,
-    ErrandsSnapshot, LimitOffer, ModelItem, SessionPlace, SettingsSnapshot, Sharing, SidePanel,
-    SidebarSnapshot, Step, TerminalSnapshot, Writing,
+    ErrandsSnapshot, LimitOffer, ModelItem, PullSnapshot, SessionPlace, SettingsSnapshot, Sharing,
+    SidePanel, SidebarSnapshot, Step, TerminalSnapshot, Writing,
 };
 use crate::link::{Sent, Way};
 
@@ -410,6 +410,7 @@ redshift_shape::contract! {
             Changes { body: ChangesSnapshot },
             Terminal { body: TerminalSnapshot },
             Errands { body: ErrandsSnapshot },
+            Pull { body: Box<PullSnapshot> },
             Settings { body: SettingsSnapshot },
         }
 
@@ -1029,6 +1030,7 @@ pub enum Part {
     Changes,
     Terminal,
     Errands,
+    Pull,
     Settings,
     /// Of a later version, and shown by nobody here.
     #[serde(other)]

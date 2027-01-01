@@ -1,0 +1,209 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the panel with a pull request shows.
+
+use std::cmp::Reverse;
+use std::rc::Rc;
+
+use redshift_core::pull::{Hurdle, Standing};
+use redshift_core::watch::Ended;
+use redshift_protocol::contract::{
+    ChecksState, FoldReason, MergeHurdle, MergeNote, MergeStanding, PullCheck, PullComment,
+    PullCommit, PullOpinion, PullPage, PullSnapshot, PullState, PullTalk, PullWords, StateMeaning,
+    StepItem,
+};
+
+use super::{checks_state, pull_meaning, trouble_item};
+use crate::checks::Check;
+use crate::github::Trouble;
+use crate::pull::{Comment, Content, Opinion, Summary, Thread, Words, seconds_of};
+
+/// All that the panel depends on. It is cheap to compare, as what is the same is the same `Rc`.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct PullShown {
+    pub(crate) session: Option<String>,
+    pub(crate) number: Option<u32>,
+    pub(crate) loading: bool,
+    pub(crate) rests: bool,
+    pub(crate) content: Option<Rc<Content>>,
+    pub(crate) trouble: Option<Trouble>,
+    pub(crate) resolve: Option<StepItem>,
+}
+
+impl PullShown {
+    pub(crate) fn snapshot(&self) -> PullSnapshot {
+        PullSnapshot {
+            session: self.session.clone(),
+            number: self.number,
+            loading: self.loading,
+            rests: self.rests,
+            page: (self.content.as_deref()).map(|content| page(content, self.resolve.clone())),
+            trouble: self.trouble.as_ref().map(trouble_item),
+        }
+    }
+}
+
+fn page(content: &Content, resolve: Option<StepItem>) -> PullPage {
+    let summary = &content.summary;
+    let (standing, meaning, hurdles) = standing(summary.merging.standing());
+    let mut talks: Vec<(&str, PullTalk)> = (content.threads.items.iter().map(thread))
+        .chain(content.comments.items.iter().map(remark))
+        .collect();
+    talks.sort_by_key(|(last, _)| Reverse(*last));
+    PullPage {
+        number: summary.number,
+        title: summary.title.clone(),
+        state: match standing {
+            MergeStanding::Merged => PullState::Merged,
+            MergeStanding::Closed => PullState::Closed,
+            MergeStanding::Draft => PullState::Draft,
+            _ => PullState::Open,
+        },
+        author: summary.author.clone(),
+        head: summary.head.clone(),
+        base: summary.base.clone(),
+        resolve: resolve.filter(|_| matches!(standing, MergeStanding::Conflicts)),
+        notes: match standing {
+            MergeStanding::Merged | MergeStanding::Closed => Vec::new(),
+            _ => notes(summary),
+        },
+        standing,
+        meaning,
+        hurdles,
+        opinions: (summary.opinions.items.iter())
+            .map(|(reviewer, opinion)| PullOpinion {
+                reviewer: reviewer.clone(),
+                approved: *opinion == Opinion::Approved,
+            })
+            .collect(),
+        more_opinions: summary.opinions.is_cut,
+        description: words(&content.description),
+        checks: summary.checks.items.iter().map(check).collect(),
+        more_checks: summary.checks.is_cut,
+        unread_failures: u32::try_from(summary.unread_failures).unwrap_or(u32::MAX),
+        commits: (content.commits.items.iter())
+            .map(|commit| PullCommit {
+                id: commit.id.clone(),
+                title: commit.title.clone(),
+                author: commit.author.clone(),
+                written: seconds_of(&commit.written),
+            })
+            .collect(),
+        more_commits: content.commits.is_cut,
+        more_talks: content.threads.is_cut || content.comments.is_cut,
+        talks: talks.into_iter().map(|(_, talk)| talk).collect(),
+    }
+}
+
+fn standing(standing: Standing) -> (MergeStanding, StateMeaning, Vec<MergeHurdle>) {
+    let (standing, meaning) = match standing {
+        Standing::Blocked(hurdles) => {
+            let hurdles = hurdles.into_iter().map(hurdle).collect();
+            return (MergeStanding::Blocked, StateMeaning::Waits, hurdles);
+        }
+        Standing::Ended(Ended::Merged) => (MergeStanding::Merged, StateMeaning::Other),
+        Standing::Ended(Ended::Closed) => (MergeStanding::Closed, StateMeaning::Other),
+        Standing::Draft => (MergeStanding::Draft, StateMeaning::Other),
+        Standing::Ready => (MergeStanding::Ready, StateMeaning::Done),
+        Standing::Behind => (MergeStanding::Behind, StateMeaning::Waits),
+        Standing::Conflicts => (MergeStanding::Conflicts, StateMeaning::Failed),
+        Standing::Checking => (MergeStanding::Checking, StateMeaning::Other),
+        Standing::Unclear => (MergeStanding::Unclear, StateMeaning::Other),
+    };
+    (standing, meaning, Vec::new())
+}
+
+fn hurdle(hurdle: Hurdle) -> MergeHurdle {
+    let all = |names: Vec<String>| names.join(", ");
+    match hurdle {
+        Hurdle::Failed(names) => MergeHurdle::Failed { names: all(names) },
+        Hurdle::Held(names) => MergeHurdle::Held { names: all(names) },
+        Hurdle::Running(names) => MergeHurdle::Running { names: all(names) },
+        Hurdle::Missing(names) => MergeHurdle::Missing { names: all(names) },
+        Hurdle::ChangesRequested(names) => MergeHurdle::ChangesRequested { names: all(names) },
+        Hurdle::LacksApproval => MergeHurdle::LacksApproval,
+        Hurdle::Unresolved(count) => MergeHurdle::Unresolved { count },
+    }
+}
+
+fn notes(summary: &Summary) -> Vec<MergeNote> {
+    let notes = [
+        (
+            summary.merging.can_write == Some(false),
+            MergeNote::NoPermission,
+        ),
+        (summary.merging.has_queue, MergeNote::Queue),
+        (summary.merges_itself, MergeNote::MergesItself),
+    ];
+    let notes = notes.into_iter().filter(|(applies, _)| *applies);
+    notes.map(|(_, note)| note).collect()
+}
+
+fn check(check: &Check) -> PullCheck {
+    let state = checks_state(Some(check.outcome));
+    PullCheck {
+        name: check.name.clone(),
+        meaning: match state {
+            ChecksState::Pending => StateMeaning::Working,
+            _ => pull_meaning(&PullState::Open, &state, false),
+        },
+        state,
+        required: check.required,
+        page: Some(check.url.clone()).filter(|page| !page.is_empty()),
+    }
+}
+
+/// With the time of what was said there last.
+fn thread(thread: &Thread) -> (&str, PullTalk) {
+    let comments = &thread.comments.items;
+    let last = comments.iter().map(|comment| comment.written.as_str());
+    let talk = PullTalk {
+        id: thread.id.clone(),
+        place: Some(match thread.line {
+            Some(line) => format!("{}:{line}", thread.path),
+            None => thread.path.clone(),
+        }),
+        folded: if thread.is_resolved {
+            Some(FoldReason::Resolved)
+        } else if thread.is_outdated {
+            Some(FoldReason::Outdated)
+        } else {
+            (comments.iter().all(|comment| comment.is_folded)).then_some(FoldReason::Hidden)
+        },
+        comments: comments.iter().map(comment).collect(),
+        more: thread.comments.is_cut,
+    };
+    (last.max().unwrap_or_default(), talk)
+}
+
+fn remark(remark: &Comment) -> (&str, PullTalk) {
+    let talk = PullTalk {
+        id: remark.id.clone(),
+        place: None,
+        folded: remark.is_folded.then_some(FoldReason::Hidden),
+        comments: vec![comment(remark)],
+        more: false,
+    };
+    (&remark.written, talk)
+}
+
+fn comment(comment: &Comment) -> PullComment {
+    PullComment {
+        id: comment.id.clone(),
+        author: comment.author.clone(),
+        written: seconds_of(&comment.written),
+        edited: comment.is_edited,
+        words: words(&comment.words),
+        has_page: comment.url.is_some(),
+    }
+}
+
+fn words(words: &Words) -> PullWords {
+    PullWords {
+        text: words.text.clone(),
+        cut: words.is_cut,
+        had_hidden: words.had_hidden,
+    }
+}

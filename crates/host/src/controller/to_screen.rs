@@ -58,6 +58,12 @@ mod tests {
                     panel: SidePanel::Changes,
                 },
             ),
+            (
+                Action::TogglePull,
+                ToScreen::TogglePanel {
+                    panel: SidePanel::Pull,
+                },
+            ),
             (Action::ToggleTerminal, ToScreen::ToggleTerminal),
             (
                 Action::ShowChanges { scope },

@@ -4,6 +4,8 @@
 
 //! Builds what the screens show from the app's state.
 
+pub(crate) mod pull;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -1017,13 +1019,7 @@ fn pull_item(pull: &publish::Pull) -> PullItem {
         publish::PullState::Merged => PullState::Merged,
         publish::PullState::Closed => PullState::Closed,
     };
-    let checks = match pull.checks {
-        None => ChecksState::None,
-        Some(Outcome::Pending) => ChecksState::Pending,
-        Some(Outcome::Passed) => ChecksState::Passed,
-        Some(Outcome::Held) => ChecksState::Held,
-        Some(Outcome::Failed) => ChecksState::Failed,
-    };
+    let checks = checks_state(pull.checks);
     PullItem {
         number: pull.number,
         title: visible(&pull.title).into_owned(),
@@ -1031,6 +1027,16 @@ fn pull_item(pull: &publish::Pull) -> PullItem {
         state,
         checks,
         conflicts: pull.conflicts,
+    }
+}
+
+fn checks_state(outcome: Option<Outcome>) -> ChecksState {
+    match outcome {
+        None => ChecksState::None,
+        Some(Outcome::Pending) => ChecksState::Pending,
+        Some(Outcome::Passed) => ChecksState::Passed,
+        Some(Outcome::Held) => ChecksState::Held,
+        Some(Outcome::Failed) => ChecksState::Failed,
     }
 }
 

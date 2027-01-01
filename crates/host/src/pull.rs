@@ -701,6 +701,10 @@ impl Views {
         self.views.get(session).filter(|view| view.is_of(pull))
     }
 
+    pub(crate) fn content(&self, session: &str) -> Option<&Content> {
+        self.views.get(session)?.content.as_deref()
+    }
+
     pub(crate) fn rests(&self, host: &str, now: Instant) -> bool {
         self.rests.get(host).is_some_and(|end| now < *end)
     }
@@ -729,6 +733,10 @@ impl Views {
         if let Some(view) = self.views.get_mut(session) {
             view.hurry(now);
         }
+    }
+
+    pub(crate) fn forget(&mut self, session: &str) {
+        self.views.remove(session);
     }
 }
 
