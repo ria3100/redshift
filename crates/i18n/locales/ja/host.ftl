@@ -24,7 +24,7 @@ host-stranger-message = Redshift の代わりに別のものが応答してい�
 host-other-stuck-message = もう一方の Redshift を終了できませんでした。アクティビティモニタで「redshift」（PID { $pid }）を終了してから、もう一度お試しください。終了できないときは、Mac を再起動してください。
 host-other-title = 別の Redshift がまだ動いています
 host-other-message =
-    同じデータを使ってエージェントを動かしているため、こちらでは開始できません。更新の前のものが残っている可能性があります。
+    その Redshift が同じデータを使ってエージェントを動かしているため、こちらでは開始できません。バージョンの違う Redshift が残っている可能性があります。
 
     { $program }
 host-other-end = 終了させて続ける…

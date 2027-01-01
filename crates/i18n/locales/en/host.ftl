@@ -24,7 +24,7 @@ host-stranger-message = Something other than Redshift answers in its place. Quit
 host-other-stuck-message = The other Redshift could not be ended. End “redshift” (PID { $pid }) in Activity Monitor, then try again. If that does not work, restart your Mac.
 host-other-title = Another Redshift is still running
 host-other-message =
-    It has the same data and runs the agents, so this one cannot. It may be left from an update.
+    It has the same data and runs the agents, so this one cannot. It may be another version of Redshift.
 
     { $program }
 host-other-end = End It and Continue…
