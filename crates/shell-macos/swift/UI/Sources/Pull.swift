@@ -422,6 +422,7 @@ private struct PullPageView: View {
             let passed = page.checks.filter { $0.state == .passed }
             let others = page.checks.filter { $0.state != .passed }
             if page.checks.isEmpty, !page.moreChecks { note(L10n.pullNoChecks) }
+            if let rerunning = page.rerunning, !page.checks.contains(where: { $0.page == rerunning.page }) { progress(rerunning.state) }
             ForEach(others.indices, id: \.self) { check(others[$0]) }
             if page.unreadFailures > 0 { note(L10n.pullUnreadFailures(count: Int(page.unreadFailures))) }
             if !passed.isEmpty {
@@ -432,11 +433,19 @@ private struct PullPageView: View {
             }
             if page.moreChecks { note(L10n.pullMore) }
         }
+        .onChange(of: page.rerunning?.state) { _, state in
+            if let state { AccessibilityNotification.Announcement(state.title).post() }
+        }
+    }
+
+    private func progress(_ state: RerunState) -> some View {
+        progress(title: state.title, said: state.said, state.sign)
     }
 
     private func check(_ check: PullCheck) -> some View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
             line(check)
+            if let rerunning = page.rerunning, rerunning.page == check.page { progress(rerunning.state) }
             if let log = check.log { self.log(log, of: check) }
         }
     }
@@ -481,6 +490,13 @@ private struct PullPageView: View {
             Text(verbatim: check.name).textRole(.body).lineLimit(1).truncationMode(.middle).help(check.name)
             if check.required { Badge(L10n.pullRequired) }
             Spacer(minLength: 0)
+            if let rerun = check.rerun, let address = check.page {
+                let title = rerun.checks > 1 ? L10n.pullRerunAll(count: Int(rerun.checks)) : L10n.pullRerun(name: check.name)
+                IconButton(title, symbol: "arrow.clockwise", tooltip: rerun.obstacle?.title) {
+                    send(.rerunCheck(session: session, number: page.number, page: address))
+                }
+                .disabled(rerun.obstacle != nil || page.isBusy)
+            }
             if check.hasLog, let address = check.page {
                 IconButton(check.log == nil ? L10n.pullLogShow(name: check.name) : L10n.pullLogHide(name: check.name), symbol: "text.alignleft") {
                     send(.toggleCheckLog(session: session, page: address))
@@ -832,6 +848,44 @@ extension FoldReason {
         case .resolved: L10n.pullResolved
         case .outdated: L10n.pullOutdated
         case .hidden: L10n.pullHidden
+        }
+    }
+}
+
+extension RerunObstacle {
+    fileprivate var title: String {
+        switch self {
+        case .running: L10n.pullRerunRunning
+        case .tooOld: L10n.pullRerunTooOld
+        case .noPermission: L10n.pullPostNoPermission
+        }
+    }
+}
+
+extension RerunState {
+    fileprivate var sign: WorkSign {
+        switch self {
+        case .starting: .busy
+        case .started: .done
+        case .refused, .changed, .unclear, .failed: .warning
+        }
+    }
+
+    fileprivate var title: String {
+        switch self {
+        case .starting: L10n.pullRerunStarting
+        case .started: L10n.pullRerunStarted
+        case .refused, .failed: L10n.pullNotRerun
+        case .changed: L10n.pullWorkChanged
+        case .unclear: L10n.pullWorkUnclear
+        }
+    }
+
+    fileprivate var said: String? {
+        switch self {
+        case let .refused(why): why.title
+        case let .failed(trouble): trouble.said ?? trouble.title
+        default: nil
         }
     }
 }

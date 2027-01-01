@@ -180,6 +180,7 @@ impl State {
                 writing: (pull.as_ref()).map_or_else(Writing::default, |pull| Writing {
                     own: self.pull_views.write(&session.id, pull).cloned(),
                     is_busy: self.pull_views.is_busy(pull),
+                    reran: self.pull_views.reran().clone(),
                 }),
                 pull,
             })

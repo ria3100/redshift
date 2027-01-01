@@ -490,6 +490,8 @@ redshift_shape::contract! {
         work: Option<PullWork>,
         /// The same for what the user says there or resolves.
         posting: Option<PullPosting>,
+        /// The same for a check that the user has run again.
+        rerunning: Option<PullRerunning>,
         /// Nothing can be written now: GitHub is at something else for the user, or was not asked yet
         /// what there is after that.
         is_busy: bool,
@@ -544,8 +546,23 @@ redshift_shape::contract! {
         /// Its address, if it has a page.
         page: Option<String>,
         has_log: bool,
+        /// If it failed in GitHub Actions, which can run it again.
+        rerun: Option<CheckRerun>,
         /// If the user opened it.
         log: Option<PullLog>,
+    }
+
+    struct CheckRerun {
+        /// So many failed in the same run of a workflow, and run again together.
+        checks: u32,
+        /// Why it cannot be done now.
+        obstacle: Option<RerunObstacle>,
+    }
+
+    struct PullRerunning {
+        /// The address of the check, which may not be there any more.
+        page: String,
+        state: RerunState,
     }
 
     struct OtherPull {
@@ -1925,6 +1942,27 @@ redshift_shape::contract! {
     }
 
     #[derive(Copy, Eq)]
+    enum RerunObstacle {
+        /// Its workflow has not ended.
+        Running,
+        /// GitHub does it only for a while after the first run.
+        TooOld,
+        NoPermission,
+    }
+
+    enum RerunState {
+        Starting,
+        /// GitHub does it, and may not show it yet.
+        Started,
+        Refused { why: RerunObstacle },
+        /// Nothing was done, as the check has not failed any more.
+        Changed,
+        /// It is not known whether GitHub does it.
+        Unclear,
+        Failed { trouble: GithubTrouble },
+    }
+
+    #[derive(Copy, Eq)]
     enum PostObstacle {
         /// The pull request was merged or closed.
         Ended,
@@ -2492,6 +2530,8 @@ redshift_shape::contract! {
         OpenPullComment { session: String, comment: String },
         /// Shows the log of the check with that page in place of another one, or hides it.
         ToggleCheckLog { session: String, page: String },
+        /// Has GitHub run the failed check with that page again, and all that failed with it.
+        RerunCheck { session: String, number: u32, page: String },
         /// Shows another pull request of the same branch from now on.
         ChoosePull { session: String, repository: String, number: u32 },
         /// Asks the user first, every time.

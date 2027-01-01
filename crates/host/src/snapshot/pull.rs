@@ -5,15 +5,17 @@
 //! What the panel with a pull request shows.
 
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use redshift_core::pull::{Hurdle, Method, PullRef, ReplyTo, Standing};
 use redshift_core::watch::Ended;
 use redshift_protocol::contract::{
-    ChecksState, FoldReason, MergeHurdle, MergeMethod, MergeNote, MergeStanding, OtherPull,
-    PostObstacle, PostState, PostTo, PullCheck, PullComment, PullCommit, PullLog, PullMerging,
-    PullNews, PullOpinion, PullPage, PullPosting, PullSnapshot, PullState, PullTalk, PullThread,
-    PullWords, PullWork, StateMeaning, Step, StepItem,
+    CheckRerun, ChecksState, FoldReason, MergeHurdle, MergeMethod, MergeNote, MergeStanding,
+    OtherPull, PostObstacle, PostState, PostTo, PullCheck, PullComment, PullCommit, PullLog,
+    PullMerging, PullNews, PullOpinion, PullPage, PullPosting, PullRerunning, PullSnapshot,
+    PullState, PullTalk, PullThread, PullWords, PullWork, RerunObstacle, RerunState, StateMeaning,
+    Step, StepItem,
 };
 
 use super::{checks_state, pull_meaning, trouble_item};
@@ -22,6 +24,7 @@ use crate::github::Trouble;
 use crate::pull::log::{Log, job_of};
 use crate::pull::merge::{Deed, Stage, Write};
 use crate::pull::reply::{Obstacle, cannot_post, cannot_settle};
+use crate::pull::rerun::{self, Again};
 use crate::pull::{Comment, Content, News, Opinion, Summary, Thread, Words, seconds_of};
 
 /// All that the panel depends on. It is cheap to compare, as what is the same is the same `Rc`.
@@ -53,6 +56,8 @@ pub(crate) struct Writing {
     pub(crate) own: Option<Write>,
     /// Also if it is done from another session.
     pub(crate) is_busy: bool,
+    /// Addresses of checks that run again.
+    pub(crate) reran: HashSet<String>,
 }
 
 impl PullShown {
@@ -101,6 +106,7 @@ impl PullShown {
             can_end_draft: !self.is_old && summary.merging.can_end_draft(),
             work: self.writing.own.as_ref().and_then(work),
             posting: self.writing.own.as_ref().and_then(posting),
+            rerunning: self.writing.own.as_ref().and_then(rerunning),
             is_busy: self.writing.is_busy || self.is_old,
             cannot_comment: cannot_post(content, &ReplyTo::Pull).map(obstacle),
             notes: match standing {
@@ -134,7 +140,7 @@ impl PullShown {
             can_choose: !self.is_watched,
             description: words(&content.description),
             checks: (summary.checks.items.iter())
-                .map(|one| self.check(one))
+                .map(|one| self.check(content, one))
                 .collect(),
             more_checks: summary.checks.is_cut,
             unread_failures: u32::try_from(summary.unread_failures).unwrap_or(u32::MAX),
@@ -157,8 +163,10 @@ impl PullShown {
         all.find(|item| item.step == step).cloned()
     }
 
-    fn check(&self, check: &Check) -> PullCheck {
+    fn check(&self, content: &Content, check: &Check) -> PullCheck {
         let state = checks_state(Some(check.outcome));
+        let again = (self.pull.as_ref())
+            .and_then(|pull| Again::of(content, pull, &check.url, &self.writing.reran));
         let log = self.log.as_ref().filter(|(page, _)| *page == check.url);
         PullCheck {
             name: check.name.clone(),
@@ -170,6 +178,10 @@ impl PullShown {
             required: check.required,
             page: Some(check.url.clone()).filter(|page| !page.is_empty()),
             has_log: (self.pull.as_ref()).is_some_and(|pull| job_of(check, pull).is_some()),
+            rerun: again.map(|again| CheckRerun {
+                checks: u32::try_from(again.pages.len()).unwrap_or(u32::MAX),
+                obstacle: again.obstacle.map(rerun_obstacle),
+            }),
             log: log.map(|(_, log)| match log {
                 Log::Reading => PullLog::Reading,
                 Log::Read(excerpt) => PullLog::Read {
@@ -215,12 +227,11 @@ fn merging(summary: &Summary) -> Option<PullMerging> {
     })
 }
 
-/// `None` for what [`posting`] tells.
+/// `None` for what [`posting`] and [`rerunning`] tell.
 fn work(write: &Write) -> Option<PullWork> {
     Some(match (&write.stage, &write.deed) {
-        (_, Deed::Post(_) | Deed::Settle { .. }) | (Stage::Refused(_) | Stage::InReview, _) => {
-            return None;
-        }
+        (_, Deed::Post(_) | Deed::Settle { .. } | Deed::Rerun { .. })
+        | (Stage::Refused(_) | Stage::NotRun(_) | Stage::InReview, _) => return None,
         (Stage::Looking, _) => PullWork::Looking,
         (Stage::Writing, Deed::Merge) => PullWork::Merging,
         (Stage::Writing, Deed::EndDraft) => PullWork::EndingDraft,
@@ -246,7 +257,7 @@ pub(crate) fn post_to(to: &ReplyTo) -> PostTo {
 
 fn posting(write: &Write) -> Option<PullPosting> {
     let to = match &write.deed {
-        Deed::Merge | Deed::EndDraft => return None,
+        Deed::Merge | Deed::EndDraft | Deed::Rerun { .. } => return None,
         Deed::Post(letter) => post_to(&letter.to),
         Deed::Settle { thread, .. } => PostTo::Talk { id: thread.clone() },
     };
@@ -267,6 +278,36 @@ fn posting(write: &Write) -> Option<PullPosting> {
         _ => PostState::Posting,
     };
     Some(PullPosting { to, state })
+}
+
+fn rerunning(write: &Write) -> Option<PullRerunning> {
+    let Deed::Rerun { page } = &write.deed else {
+        return None;
+    };
+    let state = match &write.stage {
+        Stage::Looking | Stage::Writing => RerunState::Starting,
+        Stage::Done => RerunState::Started,
+        Stage::NotRun(why) => RerunState::Refused {
+            why: rerun_obstacle(*why),
+        },
+        Stage::Changed | Stage::Refused(_) | Stage::InReview => RerunState::Changed,
+        Stage::Unclear => RerunState::Unclear,
+        Stage::Failed(trouble) => RerunState::Failed {
+            trouble: trouble_item(trouble),
+        },
+    };
+    Some(PullRerunning {
+        page: page.clone(),
+        state,
+    })
+}
+
+fn rerun_obstacle(obstacle: rerun::Obstacle) -> RerunObstacle {
+    match obstacle {
+        rerun::Obstacle::Running => RerunObstacle::Running,
+        rerun::Obstacle::TooOld => RerunObstacle::TooOld,
+        rerun::Obstacle::NoPermission => RerunObstacle::NoPermission,
+    }
 }
 
 fn obstacle(obstacle: Obstacle) -> PostObstacle {

@@ -8,14 +8,14 @@
 //! that whatever takes them from here has the same.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use redshift_core::address::is_page;
 use redshift_core::pull::{Facts, Hurdle, Method, Methods, PullRef, Rights, Standing, Verdict};
 use redshift_core::text::{visible, without_comments, without_tags, without_unused_names};
-use redshift_core::watch::Ended;
+use redshift_core::watch::{Ended, Seen};
 use serde_json::Value;
 
 use crate::checks::{self, Check, Outcome, one_line};
@@ -25,6 +25,7 @@ use crate::watch::{invalid, is_cut, nodes, text};
 pub(crate) mod log;
 pub(crate) mod merge;
 pub(crate) mod reply;
+pub(crate) mod rerun;
 
 use self::log::{Excerpt, Log};
 use self::merge::{Deed, Stage, Write};
@@ -933,6 +934,9 @@ pub(crate) struct Views {
     rests: HashMap<String, Instant>,
     /// What the user has GitHub change, or what came of it, by session.
     writes: HashMap<String, Write>,
+    /// Addresses of failed checks that the user had run again since the app began. GitHub may list
+    /// them as the last ones for a while, and gives others to those that run.
+    reran: HashSet<String>,
 }
 
 impl Views {
@@ -975,7 +979,8 @@ impl Views {
         };
         let is_fresh = !view.is_old;
         let is_settled = |write: &mut Write| {
-            let is_told = write.stage == Stage::Done && is_fresh;
+            let is_rerun = matches!(write.deed, Deed::Rerun { .. });
+            let is_told = write.stage == Stage::Done && is_fresh && !is_rerun;
             !write.is_busy() && (is_told || write.is_settled(content))
         };
         let settled = self.writes.get_mut(session).is_some_and(is_settled);
@@ -1022,6 +1027,29 @@ impl Views {
                 && matches!(write.deed, Deed::Post(_))
                 && write.pull.is_same(pull)
         })
+    }
+
+    /// The user has checks of this pull request run again, and GitHub has not answered.
+    pub(crate) fn is_rerunning(&self, pull: &PullRef) -> bool {
+        let mut all = self.writes.values();
+        all.any(|write| {
+            write.is_busy() && matches!(write.deed, Deed::Rerun { .. }) && write.pull.is_same(pull)
+        })
+    }
+
+    pub(crate) fn began_again(&mut self, pages: Vec<String>) {
+        self.reran.extend(pages);
+    }
+
+    pub(crate) fn reran(&self) -> &HashSet<String> {
+        &self.reran
+    }
+
+    /// What the user had run again has not failed for the watch, but runs.
+    pub(crate) fn without_reran(&self, seen: &mut Seen) {
+        let before = seen.failed.len();
+        seen.failed.retain(|check| !self.reran.contains(&check.url));
+        seen.checks_run |= seen.failed.len() < before;
     }
 
     /// It is not known what GitHub would have made of it if the app ended now.

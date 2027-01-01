@@ -407,7 +407,10 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
   Under the title a line says how many commits came since the user looked last. Other open pull requests from the same
   branch stand before the reviewers, each with a button that makes it the branch's own, off with the reason in its tooltip
   during a watch. A failed check that ran in GitHub Actions has a button that shows the end of its log under it, in a card
-  with a height of its own that begins at its end; one at a time.
+  with a height of its own that begins at its end; one at a time. Before that button a round arrow runs the check again, with all
+  that failed in the same workflow, which its tooltip counts. There is no question before it. It is off while GitHub is at something,
+  while the workflow runs and without permission, with the reason in the tooltip. A line under the check says how it went: that it
+  runs again, or why not.
   Merge… is the panel's primary button and is there only while it can be merged. Beside it a menu has the methods that the
   repository allows, or the only one stands as text. The dialog comes every time: what is merged and how, then a line for each
   thing to know before. Return is Cancel. A draft has Mark as Ready instead, without a question; with a queue there is Merge

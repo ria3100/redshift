@@ -102,6 +102,13 @@ impl State {
             Action::EndDraft { session, number } => self
                 .without_session(session)
                 .or_else(|| busy_unless(self.can_end_draft(session, *number))),
+            Action::RerunCheck {
+                session,
+                number,
+                page,
+            } => self
+                .without_session(session)
+                .or_else(|| busy_unless(self.can_rerun(session, *number, page))),
             Action::PostToPull {
                 session,
                 number,

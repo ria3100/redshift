@@ -651,6 +651,7 @@ mod tests {
                         ".begin_end_draft(",
                         ".begin_post(",
                         ".begin_settling(",
+                        ".begin_rerun(",
                         "merge::begin(",
                         "reply::answered(",
                     ];
@@ -668,6 +669,7 @@ mod tests {
             "controller/merge.rs",
             "controller/question.rs",
             "controller/reply.rs",
+            "controller/rerun.rs",
             // What it asks goes to GitHub through `controller/reply.rs`.
             "pull/reply.rs",
             "src/controller.rs",

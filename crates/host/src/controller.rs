@@ -41,6 +41,7 @@ mod quote;
 mod refusal;
 mod removal;
 mod reply;
+mod rerun;
 pub(crate) mod rewind;
 mod saving;
 pub(crate) mod schedule;
@@ -1188,6 +1189,11 @@ impl State {
             | Action::UndoPutAway { .. }) => self.put_away(at, action),
             Action::SetPlace { session, in_folder } => self.set_place(&session, in_folder),
             Action::ToggleCheckLog { session, page } => self.toggle_check_log(session, page),
+            Action::RerunCheck {
+                session,
+                number,
+                page,
+            } => self.begin_rerun(session, number, page),
             Action::ChoosePull {
                 session,
                 repository,

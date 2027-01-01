@@ -12,6 +12,7 @@ use redshift_core::said::Letter;
 use redshift_git::Known;
 
 use super::reply::{Obstacle, found, is_settled};
+use super::rerun;
 use super::{Ask, Content, Looked, Opinion, look};
 use crate::checks::Outcome;
 use crate::github::{Output, Trouble};
@@ -21,7 +22,14 @@ pub(crate) enum Deed {
     Merge,
     EndDraft,
     Post(Letter),
-    Settle { thread: String, resolved: bool },
+    Settle {
+        thread: String,
+        resolved: bool,
+    },
+    /// Of the failed check with this address, and of all that failed with it.
+    Rerun {
+        page: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +46,8 @@ pub(crate) enum Stage {
     Failed(Trouble),
     /// Nothing was written.
     Refused(Obstacle),
+    /// The checks do not run again.
+    NotRun(rerun::Obstacle),
     /// It is in a review that the user began on GitHub, and others see it once that is sent.
     InReview,
 }
@@ -64,6 +74,10 @@ impl Write {
                 Deed::EndDraft => !merging.is_draft,
                 Deed::Post(letter) => found(letter, content).is_some(),
                 Deed::Settle { thread, resolved } => is_settled(content, thread, *resolved),
+                Deed::Rerun { page } => {
+                    let mut checks = content.summary.checks.items.iter();
+                    !checks.any(|check| check.url == *page && check.outcome == Outcome::Failed)
+                }
             }
     }
 }

@@ -10,6 +10,7 @@ use redshift_core::pull::PullRef;
 use redshift_core::text::{plain_output, visible};
 
 use super::Ask;
+use super::rerun::Job;
 use crate::checks::{Check, Outcome};
 use crate::github::{Output, Trouble};
 
@@ -35,21 +36,8 @@ pub(crate) struct Excerpt {
 
 /// The ID of the job, if the check failed and its log can be read.
 pub(crate) fn job_of<'a>(check: &'a Check, pull: &PullRef) -> Option<&'a str> {
-    let address = check.url.strip_prefix("https://")?;
-    let mut parts = address.split(['?', '#']).next()?.split('/');
-    let mut next_is = |expected: &str| {
-        let part = parts.next();
-        part.is_some_and(|part| part.eq_ignore_ascii_case(expected))
-    };
-    let (owner, name) = pull.repository.split_once('/')?;
-    let is_here = next_is(&pull.host)
-        && next_is(owner)
-        && next_is(name)
-        && next_is("actions")
-        && next_is("runs");
-    let (_run, job_word, job) = (parts.next()?, parts.next()?, parts.next()?);
-    let is_job = job_word == "job" && !job.is_empty() && job.bytes().all(|b| b.is_ascii_digit());
-    (is_here && is_job && check.outcome == Outcome::Failed).then_some(job)
+    let job = Job::of(check, pull)?;
+    (check.outcome == Outcome::Failed).then_some(job.id)
 }
 
 pub(crate) fn read(ask: Ask<'_>, pull: &PullRef, job: &str) -> Result<Excerpt, Trouble> {

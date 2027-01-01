@@ -327,6 +327,11 @@
         "replaceMachineKey": {
           "fingerprint": "text"
         },
+        "rerunCheck": {
+          "number": "u32",
+          "page": "text",
+          "session": "text"
+        },
         "restartHost": {},
         "resumeAfterLimit": {
           "session": "text"
@@ -1045,6 +1050,12 @@
         "unfinished": "Unfinished?",
         "unsaved": "text?",
         "workingSince": "f64?"
+      }
+    },
+    "CheckRerun": {
+      "fields": {
+        "checks": "u32",
+        "obstacle": "RerunObstacle?"
       }
     },
     "ChecksState": {
@@ -2179,6 +2190,7 @@
         "name": "text",
         "page": "text?",
         "required": "bool",
+        "rerun": "CheckRerun?",
         "state": "ChecksState"
       }
     },
@@ -2275,6 +2287,7 @@
         "opinions": "[PullOpinion]",
         "others": "[OtherPull]",
         "posting": "PullPosting?",
+        "rerunning": "PullRerunning?",
         "resolve": "StepItem?",
         "standing": "MergeStanding",
         "state": "PullState",
@@ -2288,6 +2301,12 @@
       "fields": {
         "state": "PostState",
         "to": "PostTo"
+      }
+    },
+    "PullRerunning": {
+      "fields": {
+        "page": "text",
+        "state": "RerunState"
       }
     },
     "PullSnapshot": {
@@ -2537,6 +2556,27 @@
         "hasLog": "bool",
         "hours": "u32",
         "text": "text"
+      }
+    },
+    "RerunObstacle": {
+      "oneOf": {
+        "noPermission": {},
+        "running": {},
+        "tooOld": {}
+      }
+    },
+    "RerunState": {
+      "oneOf": {
+        "changed": {},
+        "failed": {
+          "trouble": "GithubTrouble"
+        },
+        "refused": {
+          "why": "RerunObstacle"
+        },
+        "started": {},
+        "starting": {},
+        "unclear": {}
       }
     },
     "RetryItem": {

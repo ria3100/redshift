@@ -268,7 +268,7 @@ fn write(send: Send<'_>, pull: &PullRef, query: &str, variables: &Value) -> Resu
 }
 
 /// GitHub answered that it does not take it, without a word in the form of GraphQL.
-fn is_refused(trouble: &Trouble) -> bool {
+pub(super) fn is_refused(trouble: &Trouble) -> bool {
     let Trouble::NoAnswer(said) = trouble else {
         return true;
     };

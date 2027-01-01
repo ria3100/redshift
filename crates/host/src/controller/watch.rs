@@ -216,7 +216,10 @@ impl State {
         });
     }
 
-    fn looked(&mut self, session: &str, pull: u32, stirs: u64, looked: Looked) {
+    fn looked(&mut self, session: &str, pull: u32, stirs: u64, mut looked: Looked) {
+        if let Ok(look) = &mut looked.result {
+            self.pull_views.without_reran(&mut look.seen);
+        }
         self.watching.looks = false;
         self.watching.permissions = looked.permissions;
         if looked.heard == Heard::Limit {
@@ -259,8 +262,10 @@ impl State {
         } else if stuck {
             self.tell(session, Alert::Stuck);
         }
-        // What is on its way may be among the comments, and its ID is not known yet.
-        if unchanged && !self.is_departing() && !self.pull_views.is_posting(&at) {
+        // What is on its way may be among the comments, and its ID is not known yet. So may be what
+        // is about to run again among the checks that failed.
+        let is_written = self.pull_views.is_posting(&at) || self.pull_views.is_rerunning(&at);
+        if unchanged && !self.is_departing() && !is_written {
             self.begin_for_watch(session, &seen, &local);
         } else {
             // The next look is not long in coming.

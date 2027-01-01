@@ -95,6 +95,17 @@ pull-log-of = Log of { $name }
 pull-log-reading = Reading the log…
 pull-log-empty = The log is empty
 pull-log-cut = This is a part of the log. All of it is on GitHub.
+pull-rerun = Run { $name } again
+pull-rerun-all =
+    { $count ->
+        [one] Run the failed check of this workflow again
+       *[other] Run the { $count } failed checks of this workflow again
+    }
+pull-rerun-starting = Asking GitHub to run it again…
+pull-rerun-started = Running again
+pull-not-rerun = It wasn’t run again
+pull-rerun-running = This workflow is still running. Its checks can run again once it ends.
+pull-rerun-too-old = GitHub runs checks again only within 30 days of their first run
 pull-news-unclear = The commits changed since you last looked
 pull-news =
     { $count ->
