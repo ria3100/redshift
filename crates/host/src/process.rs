@@ -11,7 +11,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use redshift_agent::Program;
 use redshift_core::log;
@@ -23,7 +23,7 @@ use redshift_os::wait::Output;
 
 use crate::error_log::ErrorLog;
 use crate::gate::Guard;
-use crate::leftovers::{Brood, Kept};
+use crate::leftovers::{Brood, Kept, LONGEST_END};
 use crate::login_path::login_path;
 use crate::operation::give_port;
 use crate::relay::Door;
@@ -31,6 +31,8 @@ use crate::sudden::Programs;
 
 /// Bytes at the end of the error output shown when a program fails.
 const ERROR_TAIL: usize = 1000;
+/// For the looks at the processes that end, which take longer on a busy Mac.
+const SLACK: Duration = Duration::from_secs(3);
 
 /// What a process reports, on the main thread.
 pub(crate) enum Report {
@@ -111,14 +113,20 @@ impl Drop for Ending {
     }
 }
 
-/// Waits for the processes that are being ended. None takes longer than it has before it is killed.
+/// Waits for the processes that are being ended, but not for good: the system may not answer when
+/// one is looked at. Those that are left stay on record for the next launch.
 pub(crate) fn settle() {
+    settle_within(LONGEST_END + SLACK);
+}
+
+fn settle_within(limit: Duration) {
     let ending = ENDING.lock().unwrap_or_else(PoisonError::into_inner);
-    drop(
-        ENDED
-            .wait_while(ending, |ending| *ending > 0)
-            .unwrap_or_else(PoisonError::into_inner),
-    );
+    let (ending, waited) = ENDED
+        .wait_timeout_while(ending, limit, |ending| *ending > 0)
+        .unwrap_or_else(PoisonError::into_inner);
+    if waited.timed_out() {
+        eprintln!("redshift: {ending} processes did not end in time");
+    }
 }
 
 /// Tells it to end, so it can end what it started, and kills it if it does not. What it leaves is
@@ -598,6 +606,24 @@ mod tests {
             until_gone(all, "one without its file");
             std::fs::remove_file(&said).unwrap();
         }
+    }
+
+    #[test]
+    fn an_end_that_hangs_is_not_awaited_for_good() {
+        let (goes_on, waits) = channel::<()>();
+        let ending = Ending::begin(move || {
+            let _ = waits.recv();
+        });
+        let began = Instant::now();
+        settle_within(Duration::from_millis(100));
+        let took = began.elapsed();
+        assert!(!ending.as_ref().unwrap().is_finished());
+        assert!(
+            took >= Duration::from_millis(100) && took < LONGEST_END,
+            "{took:?}"
+        );
+        drop(goes_on);
+        ending.unwrap().join().unwrap();
     }
 
     #[test]

@@ -24,6 +24,8 @@ use redshift_protocol::marks::identity;
 /// An agent first ends the commands it runs.
 pub(crate) const GRACE: Duration = Duration::from_secs(5);
 const LAST_WAIT: Duration = Duration::from_secs(2);
+/// An agent and what it leaves have ended by then, as far as they can be ended.
+pub(crate) const LONGEST_END: Duration = GRACE.saturating_add(LAST_WAIT);
 const POLL: Duration = Duration::from_millis(50);
 /// A process that ends cannot be read for a few milliseconds before it is gone.
 const ENDING: Duration = Duration::from_millis(500);
@@ -573,6 +575,7 @@ mod tests {
     use std::io::{BufRead as _, BufReader};
     use std::os::unix::process::CommandExt as _;
     use std::process::{Child, Command, Stdio};
+    use std::sync::Arc;
 
     use super::*;
 
@@ -797,5 +800,31 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert_eq!(end_all(unclear), []);
+    }
+
+    #[test]
+    fn an_agent_whose_end_is_not_awaited_stays_on_record() {
+        let folder = std::env::temp_dir().join(redshift_core::id::new_id());
+        let store = Store::new(folder.clone());
+        lock().store = Some(store.clone());
+        let (mut ended, mut stays) = (sleeper(), sleeper());
+        let (ended_id, stays_id) = (ended.id().cast_signed(), stays.id().cast_signed());
+        let first = keep("ended", ended.id()).unwrap();
+        let second = Arc::new(keep("stays", stays.id()).unwrap());
+        drop(first);
+        // The thread that ends it has it too, and may let it go while the host saves the last.
+        let theirs = second.clone();
+        drop(second);
+        close();
+        drop(theirs);
+        store.end();
+        let saved = Store::new(folder.clone()).load_agents().unwrap().unwrap();
+        let is_saved = |pid| saved.iter().any(|agent| agent.pid == pid);
+        assert!(!is_saved(ended_id) && is_saved(stays_id), "{saved:?}");
+        for child in [&mut ended, &mut stays] {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }
