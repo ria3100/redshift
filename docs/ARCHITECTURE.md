@@ -110,7 +110,7 @@ The host keeps it by session in `sessions/<id>.draft`: the message with its file
 - **The host does not answer.** The app asks it with `Ping` 5 s after its last answer at the latest, and the host answers with `Pong` on its main thread, where all its work is done. What else comes from that thread counts as an answer too, but not what shells show: it comes from their own threads. The app counts looks, one a second, so that neither the sleep of the Mac nor a time that the app itself was held up counts, and none while an update waits for the agents. After 4 a line above the message field says so; what the user does is still sent. After 20 the user is asked whether to wait or to end the host, once until it answers (each minute while no session is selected, as the line has no place then), and not over another dialog, a sheet, a menu, or while they type. An answer closes that alert.
 - To end it, the app lets go of the connection first, as `Stopped` from a host that recovers would quit the app. It sends `SIGTERM`, and `SIGKILL` after 5 s, only while the process is still the one that it was connected to, by its start and its program. If the process is there 10 s later or may be another one, the app says so and leaves it. Else it starts another host; with a keeper both may, and the lock leaves one. What an agent said while the host did not answer is lost, and up to a second before that.
 - If no host can be reached for 10 s, or three in a row are gone within 10 s of being connected to, the user is asked whether to try again or to quit.
-- A host has no terminal and may outlive the one the app was started from, so its log (`eprintln!`, a macro of the crate) may fail without harm.
+- A host has no terminal and may outlive the one the app was started from, so what it says there (`eprintln!`, a macro of the crate) may fail without harm.
 - A temporary profile gets its name from the app, which passes it on in `REDSHIFT_TEMPORARY_PROFILE`; the host removes it.
 
 ### The keeper
@@ -463,6 +463,17 @@ A build that is signed without a certificate is the same only as itself, so an a
 - While something works that the user need not decide about (`Live::works_alone`), or a command runs that ends by itself, the host keeps the Mac from going to sleep for lack of use (`controller/awake.rs`), and for 60 s after, as more work often follows. An agent that waits for the user and a command that does not end do not count. The user can turn it off, which counts at once.
 - macOS still turns off the display, and goes to sleep when the lid is closed or the battery is low. What the host asks for ends with its process. `pmset -g assertions` lists it.
 - Claude Code does the same itself in a terminal, but not when it is run as Redshift does.
+
+## The log
+
+`core/log.rs` notes what the host does in `logs` of the data folder, for the user to look at and to give along with a report. Redshift sends it nowhere.
+
+- **Only an `Entry` can be noted,** and none of its fields takes text or a path: numbers, words from the code, and types that let nothing else through. An error loses its words (`Fault`), as those can be Git's or another program's; a session is known by the first 8 digits of its random ID (`Tag`); a panic keeps the line of the code (`Spot`), and its text only if that is a constant. So nothing has to be searched for secrets later. What a developer needs besides still goes to the standard error output.
+- There is one file a day for each kind of process, with the dates of UTC, for 14 days and with 1 MB at most; all together have at most 4 MB, and the oldest go first. Only the user can read them.
+- A thread of its own writes, and who notes something never waits. Only the last entry of a process and a panic wait, for a second at most. What cannot wait in line or be written is counted, and the next line that is written says how many there were.
+- **With less than 64 MB free on the disk, nothing is written,** so that the log does not take the room for what the user has to save. After a write that failed it rests for a minute.
+- The same entry again within a minute is only counted.
+- A process that did not note its end is told of by the next one (`vanished`).
 
 ## Updates
 

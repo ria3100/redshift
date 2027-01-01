@@ -4,9 +4,10 @@
 
 //! Files that only the user can read, links that are not followed, and paths as bytes.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{Error, Result};
+use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::{
@@ -102,6 +103,19 @@ pub fn open_without_links(path: &Path) -> Result<File> {
 pub fn rewrite(file: &File, text: &[u8]) -> Result<()> {
     file.set_len(0)?;
     file.write_all_at(text, 0)
+}
+
+/// Bytes that the user can still write to the disk that has `path`.
+pub fn free_space(path: &Path) -> Result<u64> {
+    let path = CString::new(bytes_of(path)).map_err(Error::other)?;
+    let mut about = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: The path ends with a zero, and the buffer is one of what the call fills in.
+    if unsafe { libc::statfs(path.as_ptr(), about.as_mut_ptr()) } == -1 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: The call succeeded, so it was filled in.
+    let about = unsafe { about.assume_init() };
+    Ok(about.f_bavail.saturating_mul(about.f_bsize.into()))
 }
 
 /// The last bytes of a file, at most `most`.
@@ -219,6 +233,13 @@ mod tests {
             &open_without_links(&file.join("x")).unwrap_err()
         ));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_room_on_a_disk_is_known() {
+        assert!(free_space(&std::env::temp_dir()).unwrap() > 0);
+        assert!(free_space(Path::new("/dev")).unwrap() == 0, "it has none");
+        assert!(free_space(Path::new("/is/not/there")).is_err());
     }
 
     #[test]

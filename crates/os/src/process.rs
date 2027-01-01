@@ -195,12 +195,21 @@ pub fn login() -> Option<Login> {
 }
 
 fn boot() -> Option<String> {
+    system_text(c"kern.bootsessionuuid")
+}
+
+/// The version of macOS, as `26.3`.
+pub fn system_version() -> Option<String> {
+    system_text(c"kern.osproductversion")
+}
+
+fn system_text(name: &std::ffi::CStr) -> Option<String> {
     let mut text = [0_u8; 64];
     let mut size = text.len();
     // SAFETY: The name ends with a zero, and the buffer has the size that is passed.
     let result = unsafe {
         libc::sysctlbyname(
-            c"kern.bootsessionuuid".as_ptr(),
+            name.as_ptr(),
             text.as_mut_ptr().cast(),
             &raw mut size,
             std::ptr::null_mut(),

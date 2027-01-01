@@ -11,8 +11,10 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use redshift_agent::Program;
+use redshift_core::log;
 use redshift_os::group::{Member, Pack, Signal, tell_child, wait_for_end};
 use redshift_os::local::UnixStream;
 use redshift_os::on_main;
@@ -310,8 +312,8 @@ fn run(
     let Some(mut command) = command_of(&spawn.program) else {
         return Report::Missing;
     };
-    let log = ErrorLog::create(&spawn.log).ok();
-    let stderr = log.as_ref().and_then(|log| log.output().ok());
+    let errors = ErrorLog::create(&spawn.log).ok();
+    let stderr = errors.as_ref().and_then(|errors| errors.output().ok());
     command
         .args(&spawn.arguments)
         .current_dir(&spawn.folder)
@@ -323,6 +325,7 @@ fn run(
         Ok(child) => child,
         Err(error) => return Report::Unstarted(error.to_string()),
     };
+    let began = Instant::now();
     let kept = crate::leftovers::keep(&spawn.session, child.id()).map(Arc::new);
     let agent = child.id();
     if let Some(guard) = &spawn.guard {
@@ -358,8 +361,15 @@ fn run(
         }
     }
     let status = wait(shared, agent);
+    log::note(log::Entry::AgentEnded {
+        session: log::Tag::of(&spawn.session),
+        agent: spawn.program.name,
+        exit: status.into(),
+        after: began.elapsed(),
+        is_asked: lock(shared).stopped,
+    });
     drop(kept);
-    let errors = log.map_or_else(String::new, ErrorLog::finish);
+    let errors = errors.map_or_else(String::new, ErrorLog::finish);
     Report::Exited(if errors.is_empty() {
         status.map_or_else(String::new, |status| status.to_string())
     } else {

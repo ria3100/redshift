@@ -48,6 +48,11 @@ pub fn data() -> PathBuf {
     other_folder().unwrap_or_else(|| home().join(APP_DATA).join("redshift"))
 }
 
+/// Holds what Redshift notes of itself.
+pub fn logs() -> PathBuf {
+    data().join("logs")
+}
+
 /// Whether this is the data that every Redshift of the user has.
 #[must_use]
 pub fn is_usual() -> bool {

@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 use redshift_os::files::{Opening as _, make_folders};
 use redshift_os::sha256;
 
+use crate::log;
+
 /// Between the attempts to write a file. After the last of them, what comes later goes first.
 const PAUSES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 /// Between the attempts for a file that was passed over.
@@ -89,6 +91,32 @@ impl Change {
             Self::KeepFiles { folder, .. } | Self::KeepIds { folder, .. } => {
                 clear(folder, |path| self.removes(path))
             }
+        }
+    }
+
+    /// For the log, which has no names of files.
+    fn what(&self) -> &'static str {
+        const FILES: [&str; 6] = [
+            "workspace",
+            "agents",
+            "operations",
+            "settings",
+            "offers",
+            "schedules",
+        ];
+        let (Self::Write { path, .. } | Self::Append { path, .. }) = self else {
+            return "removal";
+        };
+        let is = |name: &&'static str| path.file_stem() == Some(name.as_ref());
+        if let Some(name) = FILES.iter().copied().find(is) {
+            return name;
+        }
+        match path.extension().and_then(|kind| kind.to_str()) {
+            Some("json") => "conversation",
+            Some("details") => "details",
+            Some("rewind") => "rewind",
+            Some("draft") => "draft",
+            _ => "other",
         }
     }
 
@@ -607,6 +635,10 @@ fn make(shared: &Shared, change: &Change, heard: &dyn Fn(Option<Trouble>)) {
             Err(error) => error,
         };
         eprintln!("redshift: could not save: {error}");
+        log::note(log::Entry::SaveFailed {
+            what: change.what(),
+            fault: error.into(),
+        });
         let trouble = if matches!(
             error.kind(),
             ErrorKind::StorageFull | ErrorKind::QuotaExceeded

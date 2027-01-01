@@ -17,6 +17,7 @@ extern crate redshift_i18n;
 use std::ffi::OsString;
 
 use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
+use redshift_core::log;
 pub use redshift_os::process::leave_sockets;
 pub use redshift_protocol::arguments::COMMAND_ARGUMENT;
 use redshift_protocol::arguments::{CONNECT_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT};
@@ -106,6 +107,9 @@ fn code_of(result: std::io::Result<()>, failure: &str) -> i32 {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("redshift: {failure}: {error}");
+            log::finish(log::Entry::Failed {
+                fault: (&error).into(),
+            });
             1
         }
     }

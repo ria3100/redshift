@@ -62,6 +62,7 @@ use redshift_core::draft::{Drafts, Waiting};
 use redshift_core::errand::{Said, State as ErrandState};
 use redshift_core::git;
 use redshift_core::limit::Limit;
+use redshift_core::log;
 use redshift_core::queue::{Asks, Goal, Queued, Saying};
 use redshift_core::rewind::{Halfway, Moment, Origin, Rewind};
 use redshift_core::saving::Failing;
@@ -643,6 +644,8 @@ pub fn shut_down() {
     // Dropped while it is not borrowed. That ends the agents.
     drop(STATE.take());
     crate::process::settle();
+    // The data may go now, and the log with it.
+    log::finish(log::Entry::Ended);
     redshift_protocol::place::discard_temporary();
 }
 

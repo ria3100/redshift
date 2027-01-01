@@ -21,6 +21,7 @@ use crate::admit::{self, Door, Lock, Role};
 use crate::controller::screen::ScreenId;
 use crate::controller::{self, attention, question};
 use crate::{sharing, shells};
+use redshift_core::log::{self, Who};
 use redshift_protocol::arguments::KEPT_ARGUMENT;
 use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
 use redshift_protocol::link::{Heard, Link, Outlet};
@@ -106,6 +107,7 @@ pub fn run() -> Result<()> {
     if is_kept && (rest::is_on(&store) || update::is_on(&data)) {
         return Ok(());
     }
+    log::open(place::logs(), Who::Host);
     rest::end(&store);
     update::end(&data);
     when_asked_to_end(|| soon(stop))?;

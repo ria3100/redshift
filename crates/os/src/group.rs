@@ -5,8 +5,9 @@
 //! Processes that are started together, looked for and ended.
 
 use std::io::ErrorKind;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 
 use crate::process::{MAX_CHILDREN, children, in_group, info, program};
 
@@ -91,6 +92,11 @@ pub fn tell_group(leader: i32, signal: Signal) {
 pub enum Exit {
     Code(i32),
     Signal(i32),
+}
+
+/// The signal that ended a process, if one did.
+pub fn signal_of(status: ExitStatus) -> Option<i32> {
+    status.signal()
 }
 
 /// How a child of this process ended, if it has. It can still be waited for afterwards.

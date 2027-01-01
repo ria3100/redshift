@@ -255,6 +255,15 @@ fn it_runs_as_a_host_that_only_this_program_can_talk_to() {
     assert_eq!(heard, 0, "the host greets a stranger");
     assert!(place.log().contains("refused a process"), "{}", place.log());
 
+    let logs = fs::read_dir(place.data().join("logs")).expect("it notes what it does");
+    let notes: Vec<_> = logs.map(|file| file.unwrap().path()).collect();
+    let [notes] = &notes[..] else {
+        panic!("{notes:?}");
+    };
+    let notes = fs::read_to_string(notes).unwrap();
+    assert!(notes.contains(" began version="), "{notes}");
+    assert!(!notes.contains('/'), "{notes}");
+
     let stopped = place.output(&["host", "stop"]);
     assert_eq!(stopped.status.code(), Some(DONE), "{stopped:?}");
     assert_eq!(place.end_of_host().code(), Some(DONE));
