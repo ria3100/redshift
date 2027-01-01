@@ -147,6 +147,7 @@ struct DiffLine: View {
     let line: LineItem
     /// A comment is being written on it.
     var isCovered = false
+    @Environment(\.textSizes) private var sizes
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -154,7 +155,7 @@ struct DiffLine: View {
             number(line.new)
             Text(verbatim: sign)
                 .foregroundStyle(ColorRole.secondaryText)
-                .frame(width: signWidth)
+                .frame(width: sizes.codeWidth(signWidth))
             Text(line.text.isEmpty ? " " : line.text)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -171,7 +172,7 @@ struct DiffLine: View {
             .foregroundStyle(ColorRole.tertiaryText)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
-            .frame(width: numberWidth, alignment: .trailing)
+            .frame(width: sizes.codeWidth(numberWidth), alignment: .trailing)
             .accessibilityHidden(true)
     }
 

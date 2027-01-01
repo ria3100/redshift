@@ -80,7 +80,7 @@ struct ErrandRow: View {
                                 .fixedSize()
                         }
                         Image(systemName: "chevron.right")
-                            .font(TextRole.caption.font(.semibold))
+                            .textRole(.caption, weight: .semibold)
                             .accessibilityHidden(true)
                     }
                     .textRole(.body)
@@ -265,7 +265,7 @@ private struct GivenChanges: View {
                         Image(systemName: "plus.forwardslash.minus").accessibilityHidden(true)
                         Text(L10n.errandGivenFiles(count: Int(given.count)))
                         Image(systemName: "chevron.right")
-                            .font(TextRole.caption.font(.semibold))
+                            .textRole(.caption, weight: .semibold)
                             .rotationEffect(.degrees(given.isOpen ? 90 : 0))
                             .accessibilityHidden(true)
                     }

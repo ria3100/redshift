@@ -171,11 +171,12 @@ private func guessedHeight(of row: ChatRow) -> CGFloat {
 private nonisolated struct Anchor: Equatable {
     var row: UInt32
     var top: CGFloat
-    /// What of it was above what shows, how high it was and how wide the rows were. With another width
-    /// that part of it stays where it is, since all heights change.
+    /// What of it was above what shows, how high it was, and how wide the rows and how large their text
+    /// were. With others that part of it stays where it is, since all heights change.
     var above: CGFloat = 0
     var height: CGFloat = 0
     var width: CGFloat = 0
+    var sizes = TextSizes()
     /// The height of the whole conversation, `nil` when it ends with the last placed row.
     var whole: CGFloat?
 }
@@ -219,9 +220,10 @@ final class RowList {
     /// How high the rows were drawn that had been guessed, and what the guesses were.
     @ObservationIgnored private var drawn: CGFloat = 0
     @ObservationIgnored private var guessed: CGFloat = 0
-    /// Where the rows begin in what is scrolled, and how wide they are.
+    /// Where the rows begin in what is scrolled, how wide they are and how large their text is.
     @ObservationIgnored fileprivate(set) var origin: CGFloat = 0
     @ObservationIgnored fileprivate var width: CGFloat = 0
+    @ObservationIgnored fileprivate var sizes = TextSizes()
     /// The rows are about to move, all of them.
     @ObservationIgnored private(set) var isMoving = false
     /// They have, so that what shows has to be scrolled to stay where it is.
@@ -391,7 +393,7 @@ final class RowList {
         guard let row = placed.last(where: { $0.top.map { $0 <= top } ?? false }) ?? placed.first,
               let rowTop = row.top, let height = row.height else { return nil }
         let above = min(max(top - rowTop, 0), height)
-        return Anchor(row: row.id, top: rowTop, above: above, height: height, width: width, whole: anchor.whole)
+        return Anchor(row: row.id, top: rowTop, above: above, height: height, width: width, sizes: sizes, whole: anchor.whole)
     }
 
     /// Places the rows that should be about there, only as many as show, so that they do soon.
@@ -652,12 +654,13 @@ struct RowActions {
 struct RowsView: View, Equatable {
     let list: RowList
     let actions: RowActions
+    @Environment(\.textSizes) private var sizes
 
     /// The functions do the same as long as it is the same conversation.
     nonisolated static func == (a: RowsView, b: RowsView) -> Bool { a.list === b.list }
 
     var body: some View {
-        RowsLayout(anchor: list.anchor, spacing: Spacing.large) {
+        RowsLayout(anchor: list.anchor, sizes: sizes, spacing: Spacing.large) {
             ForEach(list.placed, id: \.id) { model in
                 RowView(model: model, actions: actions).equatable()
                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(rowsSpace)) }) { list.drew(model, $0) }
@@ -671,6 +674,7 @@ struct RowsView: View, Equatable {
             list.origin = $0.minY
             list.width = $0.width
         }
+        .onChange(of: sizes, initial: true) { list.sizes = sizes }
     }
 }
 
@@ -685,6 +689,7 @@ private nonisolated struct RowKey: LayoutValueKey {
 /// Puts rows one under another, all from where one of them is.
 private nonisolated struct RowsLayout: Layout {
     let anchor: Anchor
+    let sizes: TextSizes
     let spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
@@ -709,7 +714,7 @@ private nonisolated struct RowsLayout: Layout {
             let height = row.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
             if row[RowKey.self] == anchor.row {
                 shift = anchor.top - top
-                if anchor.height > 0, abs(anchor.width - width) > 0.5 { shift += anchor.above * (1 - height / anchor.height) }
+                if anchor.height > 0, abs(anchor.width - width) > 0.5 || anchor.sizes != sizes { shift += anchor.above * (1 - height / anchor.height) }
             }
             tops.append(top)
             top += height + spacing

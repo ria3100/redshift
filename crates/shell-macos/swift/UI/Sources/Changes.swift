@@ -433,6 +433,7 @@ struct ChangesScreen: View {
                     }
                 }
             }
+            .readingSizes(onlyCode: true)
         }
     }
 }

@@ -154,6 +154,7 @@ struct TerminalScreen: View {
             .frame(height: barHeight)
             Divider()
             content
+                .readingSizes(onlyCode: true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background { Rest(view: model.rest).accessibilityHidden(true) }
         }

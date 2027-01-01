@@ -589,6 +589,7 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
             }
             ScrollView {
                 content(actions)
+                    .readingSizes()
                     .overlay(alignment: .bottom) { Color.clear.frame(height: 1).id(end).accessibilityHidden(true) }
                     .coordinateSpace(.named(conversationSpace))
             }
@@ -1024,7 +1025,7 @@ private struct WorkRow: View {
                     Text(summary)
                     if hasFailed { FailedMark() }
                     Image(systemName: "chevron.right")
-                        .font(TextRole.caption.font(.semibold))
+                        .textRole(.caption, weight: .semibold)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                         .accessibilityHidden(true)
                 }
@@ -1473,6 +1474,7 @@ private struct Composer: View {
             VStack(alignment: .leading, spacing: Spacing.medium) {
                 if let redo = snapshot.redo {
                     RedoPanel(redo: redo, session: session.id, stops: session.stops) { rust.send($0) }
+                        .readingSizes(onlyCode: true)
                 } else {
                     if !snapshot.queue.isEmpty { queue }
                     if snapshot.comments > 0 { comments }
@@ -1602,6 +1604,7 @@ private struct Composer: View {
                         .accessibilityHidden(true)
                 }
             }
+            .readingSizes()
             .padding(.vertical, Spacing.small)
     }
 

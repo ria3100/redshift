@@ -77,6 +77,10 @@ struct SettingsScreen: View {
                         Toggle(L10n.settingsOptionIsMeta, isOn: optionIsMeta).formSwitch()
                     }
                 }
+                FormSection(L10n.settingsTextSizes) {
+                    TextSizeRow(size: .conversation, title: L10n.settingsTextConversation, description: L10n.settingsTextConversationDetail)
+                    TextSizeRow(size: .code, title: L10n.settingsTextCode, description: L10n.settingsTextCodeDetail)
+                }
                 FormSection(L10n.settingsWorktrees) {
                     SettingsRow(L10n.settingsClearsWorktrees, description: L10n.settingsClearsWorktreesDetail) {
                         Toggle(L10n.settingsClearsWorktrees, isOn: clearsWorktrees).formSwitch()
@@ -121,6 +125,32 @@ struct SettingsScreen: View {
 
     private var autoPush: Binding<Bool> {
         Binding { model.snapshot.autoPush } set: { rust.send(.setAutoPushByDefault(on: $0)) }
+    }
+}
+
+/// How large something is to read. This Mac keeps it, whichever Mac the sessions are on.
+private struct TextSizeRow: View {
+    let size: ReadingSize
+    let title: String
+    let description: String
+    @AppStorage private var kept: Int
+
+    init(size: ReadingSize, title: String, description: String) {
+        self.size = size
+        self.title = title
+        self.description = description
+        _kept = AppStorage(wrappedValue: size.standard, size.rawValue)
+    }
+
+    var body: some View {
+        SettingsRow(title, description: description) {
+            Picker(title, selection: Binding { size.choice(for: kept) } set: { kept = $0 }) {
+                ForEach(size.choices, id: \.self) { points in
+                    Text(points == size.standard ? L10n.settingsTextDefault(points: String(points)) : String(points)).tag(points)
+                }
+            }
+            .fixedSize()
+        }
     }
 }
 

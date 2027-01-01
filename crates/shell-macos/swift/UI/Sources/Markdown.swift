@@ -54,6 +54,7 @@ private struct MarkdownBlockView: View {
     let marks: (texts: [FindMark?], count: Int)
     let row: RowModel?
     let part: RowPart
+    @Environment(\.textSizes) private var sizes
 
     var body: some View {
         switch block.kind {
@@ -68,15 +69,16 @@ private struct MarkdownBlockView: View {
         case .code:
             CodeBlock(text: block.code ?? "", find: mark, part: part, stop: row?.stop(part), rowCopied: row?.copied)
         case let .item(marker, depth, first):
+            let indent = sizes.width(listIndent, .listRow)
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text(first ? marker : "")
                     .foregroundStyle(ColorRole.secondaryText)
                     .monospacedDigit()
-                    .frame(minWidth: listIndent, alignment: .leading)
+                    .frame(minWidth: indent, alignment: .leading)
                 prose(block.text)
             }
             .textRole(.listRow)
-            .padding(.leading, CGFloat(depth - 1) * listIndent)
+            .padding(.leading, CGFloat(depth - 1) * indent)
             .padding(.top, first ? -Spacing.small : 0)
         case .quote:
             prose(block.text)

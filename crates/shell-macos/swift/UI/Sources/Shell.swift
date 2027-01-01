@@ -127,6 +127,7 @@ private struct ShellContent: NSViewRepresentable {
     func makeNSView(context: Context) -> ShellView { ShellView(shell: shell, state: state) }
     func updateNSView(_ view: ShellView, context: Context) {
         view.optionIsMeta = optionIsMeta
+        view.textSize = context.environment.textSizes.codeSize()
         view.onLeave = onLeave
     }
     static func dismantleNSView(_ view: ShellView, coordinator: ()) { view.close() }
@@ -148,6 +149,7 @@ final class ShellView: NSScrollView {
     /// Lines of the history and of the screen, the first that is seen, and how many are.
     private var place: (total: UInt64, first: UInt64, seen: UInt64) = (0, 0, 0)
     private var columns = 0
+    fileprivate var textSize = TextRole.caption.size { didSet { if textSize != oldValue { restyle() } } }
     var optionIsMeta: Bool {
         get { surface.optionIsMeta }
         set { surface.optionIsMeta = newValue }
@@ -410,7 +412,7 @@ final class ShellView: NSScrollView {
     @objc private func restyle() {
         guard let window else { return }
         // Also if the size cannot be sent now: how lines look was made for the font before.
-        if surface.setFont(scale: window.backingScaleFactor), id != 0 { redshift_shell_draw_anew(id) }
+        if surface.setFont(size: textSize, scale: window.backingScaleFactor), id != 0 { redshift_shell_draw_anew(id) }
         verticalLineScroll = surface.font.cell.height
         sendFit()
         arrange()
@@ -570,6 +572,7 @@ private enum ShellEdit { case copy, quote, selectAll, jump }
 /// The part that can be seen.
 final class ShellSurface: NSView, NSMenuItemValidation {
     fileprivate private(set) var font = ShellFont(size: TextRole.caption.size, scale: 2)
+    private var size = TextRole.caption.size
     private var scale: CGFloat = 2
     /// Where the first line that is seen is.
     fileprivate var top: CGFloat = 0 { didSet { if top != oldValue { needsDisplay = true } } }
@@ -665,10 +668,10 @@ final class ShellSurface: NSView, NSMenuItemValidation {
     override var isFlipped: Bool { true }
 
     /// Returns whether it is another.
-    fileprivate func setFont(scale new: CGFloat) -> Bool {
-        guard new != scale else { return false }
-        scale = new
-        font = ShellFont(size: TextRole.caption.size, scale: new)
+    fileprivate func setFont(size: CGFloat, scale: CGFloat) -> Bool {
+        guard size != self.size || scale != self.scale else { return false }
+        (self.size, self.scale) = (size, scale)
+        font = ShellFont(size: size, scale: scale)
         needsDisplay = true
         return true
     }

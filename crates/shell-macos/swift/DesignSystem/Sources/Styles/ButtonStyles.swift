@@ -56,6 +56,7 @@ private struct TextButtonBody: View {
         let shape = RoundedRectangle.rounded(Radius.button)
         configuration.label
             .textRole(.body, weight: kind == .primary ? .semibold : .regular)
+            .environment(\.textSizes, TextSizes())
             .lineLimit(1)
             .foregroundStyle(foreground)
             .padding(.horizontal, Sizing.buttonPadding)

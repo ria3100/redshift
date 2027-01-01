@@ -58,6 +58,8 @@ Corners inside a rounded container are concentric with it: rows use `ConcentricR
 
 The system font only; monospaced only for code (`codeText()`). `Symbols.ttf` is only for what programs show in a terminal: its logos are trademarks of others, and are never used in Redshift's own screens, icon or promotion. Set text apart by color first (text, secondary, tertiary), then weight, then size; at most three sizes on one screen. Text that can be cut off truncates (titles at the end, addresses in the middle) and shows the whole text in a tooltip.
 
+**Sizes that the user chose** (`ReadingSize`, `TextSizes`): the conversation from 12 to 20 (14, `listRow`) and code from 11 to 18 (13, `body`). The other roles stay as many points from it as in the table; none gets smaller than 10. What is to be read has `.readingSizes()`, or `.readingSizes(onlyCode: true)` where only code follows; `textRole` and `codeText` in it do the rest, and an AppKit view asks `\.textSizes` for its font. Never calculate a size in a screen. Text buttons, fields and all that has no `readingSizes` keep the sizes of the table.
+
 ### Sizing (`Sizing`)
 
 | Name | Value |

@@ -69,7 +69,6 @@ struct MessageInput: NSViewRepresentable {
         view.drawsBackground = false
         view.isRichText = false
         view.allowsUndo = true
-        view.font = TextRole.listRow.nsFont()
         view.textColor = .labelColor
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
@@ -84,6 +83,11 @@ struct MessageInput: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let view = scroll.documentView as? NSTextView else { return }
+        let font = context.environment.textSizes.nsFont(.listRow)
+        if context.coordinator.font != font {
+            context.coordinator.font = font
+            view.font = font
+        }
         if !view.hasMarkedText(), view.string != text || view.mentions != mentions.wrappedValue {
             view.string = text
             view.setMarks(mentions.wrappedValue)
@@ -101,10 +105,10 @@ struct MessageInput: NSViewRepresentable {
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: NSScrollView, context _: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: NSScrollView, context: Context) -> CGSize? {
         let width = proposal.width ?? 0
         guard width > 0, width.isFinite else { return nil }
-        let font = TextRole.listRow.nsFont()
+        let font = context.environment.textSizes.nsFont(.listRow)
         let line = ceil(font.ascender - font.descender + font.leading) + 1
         let most = min(proposal.height ?? .infinity, line * maxLines)
         return CGSize(width: width, height: max(text.height(in: font, width: width, most: most), line))
@@ -115,6 +119,8 @@ struct MessageInput: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MessageInput
         var focused: String?
+        /// As it was set. The view tells that of its first character, which may need another.
+        var font: NSFont?
         private weak var view: NSTextView?
 
         init(parent: MessageInput) { self.parent = parent }

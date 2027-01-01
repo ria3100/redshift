@@ -23,6 +23,7 @@ final class OutputLog {
     @ObservationIgnored private var top: CGFloat = 0
     @ObservationIgnored private var isChanging = false
     private(set) var follows = true
+    @ObservationIgnored private var font = TextSizes().codeNSFont()
 
     init() {
         text.isEditable = false
@@ -98,7 +99,28 @@ final class OutputLog {
     private func length(of lines: ArraySlice<Int>) -> Int { lines.reduce(0) { $0 + $1 + 1 } }
 
     private var attributes: [NSAttributedString.Key: Any] {
-        [.font: NSFont.monospacedSystemFont(ofSize: TextRole.caption.size, weight: .regular), .foregroundColor: NSColor.labelColor]
+        [.font: font, .foregroundColor: NSColor.labelColor]
+    }
+
+    /// The line at the top stays there.
+    fileprivate func set(_ new: NSFont) {
+        guard new != font, let storage = text.textStorage else { return }
+        font = new
+        guard storage.length > 0 else { return }
+        isChanging = true
+        defer { isChanging = false }
+        let first = text.characterIndexForInsertion(at: CGPoint(x: inset, y: scroll.contentView.bounds.minY + inset))
+        storage.addAttribute(.font, value: new, range: NSRange(location: 0, length: storage.length))
+        if follows {
+            scrollToEnd()
+        } else if let layout = text.layoutManager, let container = text.textContainer {
+            let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: min(first, storage.length - 1), length: 1), actualCharacterRange: nil)
+            let clip = scroll.contentView
+            let line = layout.boundingRect(forGlyphRange: glyphs, in: container)
+            clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: CGPoint(x: 0, y: line.minY), size: clip.bounds.size)).origin)
+            scroll.reflectScrolledClipView(clip)
+        }
+        top = scroll.contentView.bounds.minY
     }
 
     /// Keys go to the lines, which nobody can type into.
@@ -136,7 +158,7 @@ struct LogView: NSViewRepresentable {
     let log: OutputLog
 
     func makeNSView(context: Context) -> NSScrollView { log.scroll }
-    func updateNSView(_ view: NSScrollView, context: Context) {}
+    func updateNSView(_ view: NSScrollView, context: Context) { log.set(context.environment.textSizes.codeNSFont()) }
 }
 
 extension RunState {

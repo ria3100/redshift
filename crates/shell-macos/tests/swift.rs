@@ -145,6 +145,18 @@ fn a_part_of_a_text_tells_its_height() {
     assert!(output.status.success(), "{said}");
 }
 
+#[test]
+fn text_gets_the_size_that_the_user_chose() {
+    let program = build(
+        "text-sizes",
+        "../DesignSystem/Sources/Foundations/Typography.swift",
+        "TextSizesTest.swift",
+    );
+    let output = Command::new(&program).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{said}");
+}
+
 /// The host finds a text by its own reading of the Markdown, and the screen marks it by that of
 /// Foundation.
 #[test]
