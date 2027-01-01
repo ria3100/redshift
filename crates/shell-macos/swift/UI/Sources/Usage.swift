@@ -125,6 +125,7 @@ extension UsageSpan {
         switch self {
         case .fiveHours: L10n.usageFiveHours
         case .week: L10n.usageWeek
+        case .month: L10n.usageMonth
         }
     }
 }

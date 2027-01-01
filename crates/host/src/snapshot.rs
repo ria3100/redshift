@@ -61,10 +61,10 @@ use redshift_protocol::contract::{
     InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem, NotificationSettings,
     PointedBot, ProgramItem, ProgramState, PublishItem, PullItem, PullMark, PullState,
     QuestionItem, QueueState, QueuedItem, QuoteItem, RedoFile, RedoItem, RedoState, RemarkItem,
-    Remedy, RunResult, RunState, SessionHeader, SessionPlace, SessionProgress, SessionStatus,
-    SettingsSnapshot, SetupKind, SetupStep, ShellStage, StateMeaning, StepItem, TokenCounts,
-    TroubleKind, Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus,
-    WorkerModel, WorktreeNote,
+    Remedy, RetryItem, RunResult, RunState, SessionHeader, SessionPlace, SessionProgress,
+    SessionStatus, SettingsSnapshot, SetupKind, SetupStep, ShellStage, StateMeaning, StepItem,
+    TokenCounts, TroubleKind, Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult,
+    WorkStatus, WorkerModel, WorktreeNote,
 };
 use redshift_protocol::message::{AgentOption, Setup};
 
@@ -396,6 +396,12 @@ pub(crate) fn chat(
         queue: session.map_or_else(Vec::new, queued_items),
         queue_state: QueueState::Goes,
         progress: progress(session, live),
+        retry: live
+            .and_then(|live| live.exchange.retry.as_ref())
+            .map(|retry| RetryItem {
+                at: seconds(retry.at),
+                reason: visible(&retry.reason).into_owned(),
+            }),
         panels: screen.panels(),
         memory: screen.memory.as_ref().map(Remembered::item),
         commands: None,

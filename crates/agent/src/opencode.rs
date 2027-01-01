@@ -53,8 +53,8 @@ impl Agent for OpenCode {
             starts_over: true,
             steering: true,
             denial: Denial::GoesOn,
-            // That depends on the model, which cannot be told yet.
-            images: false,
+            // To a model that sees none OpenCode says that one was there.
+            images: true,
             modes: &[Mode::Ask, Mode::AcceptEdits, Mode::Full],
             accepts: Accepts::Edits,
             instructions: true,

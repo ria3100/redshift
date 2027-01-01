@@ -45,6 +45,8 @@ pub(super) enum Heard {
     Event {
         kind: String,
         data: Value,
+        /// In milliseconds since 1970.
+        at: Option<i64>,
     },
 }
 
@@ -72,8 +74,9 @@ pub(super) fn heard(message: &str) -> Option<Heard> {
     }
     let event = message.get_mut("event")?;
     let kind = event["type"].as_str()?.to_owned();
+    let at = event["created"].as_i64();
     let data = event["data"].take();
-    Some(Heard::Event { kind, data })
+    Some(Heard::Event { kind, data, at })
 }
 
 /// As a part of a path or a value in a query.

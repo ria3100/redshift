@@ -3018,6 +3018,7 @@ impl State {
             // Taken already.
             Event::Context(_)
             | Event::Compacted
+            | Event::Retries(_)
             | Event::NoWorkers(_)
             | Event::Text(_)
             | Event::TextEnd

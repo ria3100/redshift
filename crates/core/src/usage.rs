@@ -9,6 +9,7 @@
 pub enum Span {
     FiveHours,
     Week,
+    Month,
 }
 
 impl Span {
@@ -16,6 +17,7 @@ impl Span {
         match self {
             Self::FiveHours => 5 * 60 * 60,
             Self::Week => 7 * 24 * 60 * 60,
+            Self::Month => 30 * 24 * 60 * 60,
         }
     }
 }

@@ -416,6 +416,8 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
   an accent border meanwhile. They stand over the text as chips with a thumbnail or a document symbol, 10 at most.
   A press on a chip shows the file, before and after it was sent; the button that removes it is beside that, not in it. In
   the conversation the arrow keys go to the chips of a message before the message. On a screen of another machine, neither chips nor files in a reply can be pressed.
+- **The model does not answer** and the agent asks it again later: below the working row is one line with the time and the
+  agent's reason. It is not a row of the conversation: it changes with each try and goes away with the answer.
 - **Stop**: once it is pressed, the working row and the sidebar's dot say "Stopping", and the button and ⌘. are off. If the
   agent does not answer within 10 s, a line over the composer says what a forced stop cuts off and has "Force Stop"; the
   button, the menu item and ⌘. mean that too then. Nothing asks again.

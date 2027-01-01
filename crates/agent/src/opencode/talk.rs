@@ -21,6 +21,7 @@ use redshift_core::delegation::REFUSED;
 use redshift_core::rewind::Cut;
 use redshift_core::spent::Tokens;
 use redshift_core::timeline::ToolKind;
+use redshift_core::usage::{Pool, Usage, Window};
 use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
@@ -32,18 +33,31 @@ use crate::form::{Field, filled};
 use crate::health::{capitalized, numbers};
 use crate::mcp::{RELAY_TOKEN, Server, relay_arguments};
 use crate::places::Places;
+use crate::quota;
 use crate::{
     Answer, Approval, Connection, Context, Edits, Effort, Event, Host, Image, Inquiry, Last,
-    Launch, Model, Onward, Output, Reply, Scope, Trouble, TurnEnd,
+    Launch, Model, Onward, Output, Reply, Retry, Scope, Trouble, TurnEnd,
 };
 
 const NOT_FOUND: u64 = 404;
 /// For each step until a conversation is open, and for the models of a server that just started.
 const STEP_LIMIT: Duration = Duration::from_secs(60);
-/// How long a turn is waited for that the report of a subagent should begin.
+/// How long a turn is waited for that the report of a subagent should begin, and how long the
+/// allowance when a turn ended at its limit.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// Awaited while the server has no models yet; no request has this number.
 const MODELS: u64 = 0;
+/// The provider whose models share the allowance of OpenCode Go.
+const GO: &str = "opencode-go";
+/// Errors that are about what the user may use, not about how fast.
+const LIMITS: &[&str] = &[
+    "provider.go-limit",
+    "provider.free-limit",
+    "provider.budget-limit",
+    "provider.chatgpt-limit",
+    "provider.chatgpt-workspace-limit",
+    "provider.quota",
+];
 /// Folders of a project whose files can make it run commands or change what it may do.
 const SETTINGS: &[&str] = &[
     ".opencode",
@@ -99,6 +113,10 @@ enum Sent {
     Models,
     /// The models too, for how much each can take.
     Limits,
+    /// How much of the allowance of OpenCode Go is used.
+    Allowance,
+    /// The names of the providers, for the models that have this allowance.
+    Payers(Vec<Window>),
     /// The names of the providers of these models.
     Providers(Vec<Value>),
     /// The model that is used if none is chosen, to go with these or to think as was chosen.
@@ -145,6 +163,13 @@ struct Given {
     /// The one that works in it, if that is known.
     agent: Option<String>,
     rules: Value,
+}
+
+/// What goes on in the background, other than subagents.
+struct Job {
+    session: String,
+    /// It began in the turn that runs.
+    is_of_turn: bool,
 }
 
 /// What waits for the user, by its ID.
@@ -209,6 +234,14 @@ pub(super) struct Talk {
     speaking: Option<String>,
     /// Why a message of the turn was not taken.
     failure: Option<String>,
+    /// It waits to ask the model again.
+    retries: bool,
+    /// The turn is over at a limit, for this reason, and when that is reset is being asked.
+    limited: Option<String>,
+    /// What goes on in the background, by its ID.
+    jobs: BTreeMap<String, Job>,
+    /// The models that take from the allowance of OpenCode Go.
+    go_models: Vec<Value>,
     using: Option<String>,
     spent: Option<Tokens>,
     /// How much each model can take, by its name here.
@@ -287,6 +320,10 @@ impl Talk {
             last: None,
             speaking: None,
             failure: None,
+            retries: false,
+            limited: None,
+            jobs: BTreeMap::new(),
+            go_models: Vec::new(),
             using: None,
             spent: None,
             limits: HashMap::new(),
@@ -352,6 +389,22 @@ impl Talk {
             Sent::Limits => {
                 self.limits = limits(&told["data"]);
                 self.tell_context(output);
+                let models = told["data"].as_array().into_iter().flatten();
+                let models = models.filter(|model| model["providerID"] == GO);
+                self.go_models = models.cloned().collect();
+                self.ask_for_allowance(output);
+            }
+            Sent::Allowance => self.allowance_told(&told["data"]["go"], output),
+            Sent::Payers(windows) => {
+                let models = self.go_models.iter();
+                let names = models.filter_map(|model| Some(listed(model, &told)?.model.name));
+                let pool = Pool {
+                    models: Some(names.collect()),
+                    windows,
+                };
+                output
+                    .events
+                    .push(Event::Usage(Usage { pools: vec![pool] }));
             }
             Sent::Providers(models) => {
                 let models = models
@@ -401,7 +454,8 @@ impl Talk {
     fn refused(&mut self, sent: Sent, refusal: Refusal, output: &mut Output) {
         let Refusal { status, message } = refusal;
         match sent {
-            Sent::Limits | Sent::Other => {}
+            Sent::Allowance => self.end_at_limit(None, output),
+            Sent::Limits | Sent::Payers(_) | Sent::Other => {}
             // A subagent that is gone does nothing any more.
             Sent::Rules(session) if status == NOT_FOUND && self.others.contains_key(&session) => {}
             Sent::Rules(_) | Sent::Prompt | Sent::Messages { .. } if status == NOT_FOUND => {
@@ -747,6 +801,71 @@ impl Talk {
         self.get(Sent::Limits, &path, output);
     }
 
+    /// Only if the model takes from it.
+    fn ask_for_allowance(&mut self, output: &mut Output) {
+        let provider = self.using.as_ref().and_then(|model| model.split_once('/'));
+        if provider.is_some_and(|(provider, _)| provider == GO) {
+            let path = self.in_folder("/api/experimental/usage/limits");
+            self.get(Sent::Allowance, &path, output);
+        }
+    }
+
+    fn allowance_told(&mut self, go: &Value, output: &mut Output) {
+        self.end_at_limit(quota::opencode_go_reset(go), output);
+        let windows = quota::opencode_go(go);
+        if !windows.is_empty() {
+            let path = self.in_folder("/api/provider");
+            self.get(Sent::Payers(windows), &path, output);
+        }
+    }
+
+    /// Ends the turn that waited for this, if one did.
+    fn end_at_limit(&mut self, resets_at: Option<i64>, output: &mut Output) {
+        let Some(text) = self.limited.take() else {
+            return;
+        };
+        let how = match resets_at {
+            _ if self.stopping => TurnEnd::Interrupted,
+            Some(resets_at) => TurnEnd::Limited { resets_at, text },
+            None => TurnEnd::Failed(text),
+        };
+        self.ends(how, output);
+    }
+
+    /// `at` is when it was told, in milliseconds.
+    fn fails(&mut self, error: &Value, at: Option<i64>, output: &mut Output) {
+        if !self.works {
+            return;
+        }
+        let text = error["message"].as_str().unwrap_or("no reason").to_owned();
+        let kind = error["type"].as_str().unwrap_or_default();
+        if !LIMITS.contains(&kind) {
+            self.ends(TurnEnd::Failed(text), output);
+            return;
+        }
+        self.limited = Some(text);
+        let wait = error["retryAfterMs"].as_i64();
+        let reset = at.zip(wait).map(|(at, wait)| at.saturating_add(wait));
+        if reset.is_none() && kind == "provider.go-limit" {
+            self.ask_for_allowance(output);
+            if self
+                .sent
+                .values()
+                .any(|sent| matches!(sent, Sent::Allowance))
+            {
+                return;
+            }
+        }
+        // Not before it: the limit would be met again.
+        self.end_at_limit(reset.map(|at| at / 1000 + 1), output);
+    }
+
+    fn goes_on(&mut self, output: &mut Output) {
+        if std::mem::take(&mut self.retries) {
+            output.events.push(Event::Retries(None));
+        }
+    }
+
     fn tell_context(&mut self, output: &mut Output) {
         let limit = self.using.as_ref().and_then(|model| self.limits.get(model));
         let context = Context::of(self.used, limit.copied());
@@ -864,7 +983,11 @@ impl Talk {
 
     fn end_turn(&mut self, how: TurnEnd, output: &mut Output) {
         self.end_text(output);
+        self.goes_on(output);
         self.works = false;
+        for job in self.jobs.values_mut() {
+            job.is_of_turn = false;
+        }
         let last = Last::of(self.last.take(), self.said);
         self.said = self.is_saying() || !self.queued.is_empty();
         self.stopping = false;
@@ -872,6 +995,7 @@ impl Talk {
             Event::Spent(self.spent.take()),
             Event::TurnEnded { how, last },
         ]);
+        self.ask_for_allowance(output);
         self.go_on(output);
     }
 
@@ -899,7 +1023,36 @@ impl Talk {
         output.events.extend(gone);
     }
 
-    fn event(&mut self, kind: &str, data: &Value, output: &mut Output) {
+    /// A command or the like began, goes on or is over in the background.
+    fn job(&mut self, told: &Value, output: &mut Output) {
+        let (Some(id), Some(session)) = (told["id"].as_str(), told["sessionID"].as_str()) else {
+            return;
+        };
+        // Those are told in their own conversations too.
+        if told["kind"] == "subagent" {
+            return;
+        }
+        if told["status"] != "running" {
+            self.jobs.remove(id);
+        } else if !self.jobs.contains_key(id) {
+            let job = Job {
+                session: session.to_owned(),
+                is_of_turn: self.works,
+            };
+            self.jobs.insert(id.to_owned(), job);
+            if self.stopping || self.halted {
+                self.cancel(id, output);
+            }
+        }
+    }
+
+    /// Without `quiet` what came of it would begin another turn.
+    fn cancel(&mut self, job: &str, output: &mut Output) {
+        let path = format!("/api/experimental/job/{}/cancel?quiet=true", escaped(job));
+        self.request(Sent::Other, Method::Post, &path, &Value::Null, output);
+    }
+
+    fn event(&mut self, kind: &str, data: &Value, at: Option<i64>, output: &mut Output) {
         if let Purpose::Look { is_waiting } = self.purpose {
             if kind == "model.updated" && is_waiting && self.sent.is_empty() {
                 self.get(Sent::Models, "/api/model", output);
@@ -914,6 +1067,7 @@ impl Talk {
             // Also some time after the server has started.
             "model.updated" if self.stage == Stage::Open => return self.ask_for_limits(output),
             "permission.asked" => return self.asked(data, output),
+            "experimental.job.updated" => return self.job(&data["info"], output),
             "form.created" => return self.form(&data["form"], output),
             "permission.replied" => return self.withdraw(&data["requestID"], output),
             "form.replied" | "form.cancelled" => return self.withdraw(&data["id"], output),
@@ -949,10 +1103,16 @@ impl Talk {
             "session.execution.started" => self.begins(output),
             "session.execution.succeeded" => self.ends(TurnEnd::Done, output),
             "session.execution.interrupted" => self.ends(TurnEnd::Interrupted, output),
-            "session.execution.failed" => {
-                let message = data["error"]["message"].as_str();
-                let how = TurnEnd::Failed(message.unwrap_or("no reason").to_owned());
-                self.ends(how, output);
+            "session.execution.failed" => self.fails(&data["error"], at, output),
+            "session.retry.scheduled" => {
+                if let Some(at) = data["at"].as_i64() {
+                    let reason = data["error"]["message"].as_str().unwrap_or_default();
+                    self.retries = true;
+                    output.events.push(Event::Retries(Some(Retry {
+                        at: at / 1000,
+                        reason: reason.to_owned(),
+                    })));
+                }
             }
             "session.inbox.delivered" | "session.inbox.cancelled" => {
                 let id = data["inboxID"].as_str().unwrap_or_default();
@@ -968,6 +1128,7 @@ impl Talk {
                 }
             }
             "session.step.started" => {
+                self.goes_on(output);
                 self.uses(&data["model"], output);
                 self.last = data["assistantMessageID"].as_str().map(str::to_owned);
             }
@@ -1290,7 +1451,7 @@ impl Connection for Talk {
         }
         match heard(message) {
             Some(Heard::Answer { id, result }) => self.answered(id, result, &mut output),
-            Some(Heard::Event { kind, data }) => self.event(&kind, &data, &mut output),
+            Some(Heard::Event { kind, data, at }) => self.event(&kind, &data, at, &mut output),
             None => {}
         }
         output
@@ -1346,6 +1507,10 @@ impl Connection for Talk {
         }
     }
 
+    fn leaves_work(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
     fn is_as_before(&self) -> bool {
         !self.said
     }
@@ -1365,6 +1530,13 @@ impl Connection for Talk {
         let queued = std::mem::take(&mut self.queued);
         for message in &queued {
             self.take_back(message, &mut output);
+        }
+        let of_others = |job: &Job| self.others.get(&job.session) == Some(&true);
+        let jobs = self.jobs.iter();
+        let jobs = jobs.filter(|(_, job)| job.is_of_turn || of_others(job));
+        let jobs: Vec<String> = jobs.map(|(id, _)| id.clone()).collect();
+        for job in jobs {
+            self.cancel(&job, &mut output);
         }
         let others = self.others.iter_mut().filter(|(_, works)| **works);
         let others: Vec<String> = others
@@ -1454,7 +1626,11 @@ impl Connection for Talk {
             let step = step.or(is_waiting.then_some(MODELS));
             return step.map(|step| (step, STEP_LIMIT));
         }
-        self.waking.map(|number| (number, PATIENCE))
+        let mut sent = self.sent.iter();
+        let allowance = sent.find(|(_, sent)| matches!(sent, Sent::Allowance));
+        let allowance = allowance.filter(|_| self.limited.is_some());
+        let awaited = allowance.map(|(id, _)| *id).or(self.waking);
+        awaited.map(|number| (number, PATIENCE))
     }
 
     fn give_up(&mut self, awaited: u64) -> Output {
@@ -1462,7 +1638,10 @@ impl Connection for Talk {
         if self.awaits().is_none_or(|(now, _)| now != awaited) {
             return output;
         }
-        if self.waking.take().is_some() {
+        if self.limited.is_some() {
+            self.sent.remove(&awaited);
+            self.end_at_limit(None, &mut output);
+        } else if self.waking.take().is_some() {
             self.settles(&mut output);
         } else {
             self.breaks(Trouble::NoAnswer, &mut output);

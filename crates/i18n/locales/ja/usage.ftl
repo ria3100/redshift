@@ -7,6 +7,7 @@ usage-button = 使用量: { $windows }
 usage-window = { $span } { $percent }
 usage-five-hours = 5時間
 usage-week = 1週間
+usage-month = 1か月
 usage-resets = { $time } にリセット
 usage-was-reset = リセット済み。次の返答の後に更新
 usage-unused = 未使用

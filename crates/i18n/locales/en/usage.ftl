@@ -7,6 +7,7 @@ usage-button = Usage: { $windows }
 usage-window = { $span } { $percent }
 usage-five-hours = 5 hours
 usage-week = 1 week
+usage-month = 1 month
 usage-resets = Resets { $time }
 usage-was-reset = Reset since; known again after the next reply
 usage-unused = Not used yet

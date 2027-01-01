@@ -61,6 +61,7 @@ fn item(
                 span: match window.span {
                     Span::FiveHours => UsageSpan::FiveHours,
                     Span::Week => UsageSpan::Week,
+                    Span::Month => UsageSpan::Month,
                 },
                 used,
                 is_high: used.is_some_and(|used| used >= HIGH),
@@ -150,7 +151,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use redshift_agent::{Context, Event, Model};
+    use redshift_agent::{Context, Event, Model, Retry, Trouble};
     use redshift_core::timeline::{Item, Notice};
     use redshift_core::usage::{Pool, Window};
     use redshift_protocol::contract::Action;
@@ -252,6 +253,31 @@ mod tests {
         state.happened("a", full(850));
         state.set_up(choose());
         assert_eq!(shown(&state), Some(850), "it is the same");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_chat_says_when_the_model_is_asked_again() {
+        let (mut state, folder) = with_sessions();
+        let shown = |state: &State| {
+            let chat = state.chat(state.screens.get(AT).unwrap());
+            chat.retry.map(|retry| (retry.at, retry.reason))
+        };
+        let waits = |at| {
+            let reason = "Too many\u{202E} requests".into();
+            Event::Retries(Some(Retry { at, reason }))
+        };
+        state.happened("a", Event::TurnStarted);
+        state.happened("a", waits(5));
+        state.happened("a", waits(9));
+        let (at, reason) = shown(&state).unwrap();
+        assert!((at - 9.0).abs() < f64::EPSILON);
+        assert!(!reason.contains('\u{202E}'));
+        state.happened("a", Event::Retries(None));
+        assert_eq!(shown(&state), None);
+        state.happened("a", waits(5));
+        state.happened("a", Event::Broken(Trouble::NoAnswer));
+        assert_eq!(shown(&state), None, "nobody asks any more");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

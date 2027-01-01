@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::thread::JoinHandle;
 
-use redshift_agent::{Answer, Approval, Context, Event, Inquiry, Onward, Reply};
+use redshift_agent::{Answer, Approval, Context, Event, Inquiry, Onward, Reply, Retry};
 use redshift_core::attention::Alert;
 use redshift_core::detail::Detail;
 use redshift_core::text::visible;
@@ -21,6 +21,8 @@ pub(crate) struct Exchange {
     pub(crate) timeline: Timeline,
     pub(crate) approvals: Vec<Approval>,
     pub(crate) inquiries: Vec<Inquiry>,
+    /// The agent waits to ask its model again.
+    pub(crate) retry: Option<Retry>,
     pub(crate) agent: Option<Running>,
     /// Ends the agent before this one.
     pub(crate) ending: Option<JoinHandle<()>>,
@@ -133,16 +135,18 @@ impl Exchange {
         self.agent.as_ref().is_some_and(Running::leaves_work)
     }
 
-    /// Nothing waits for the user any more.
+    /// Nothing waits for the user or the model any more.
     pub(crate) fn settle(&mut self) {
         self.approvals.clear();
         self.inquiries.clear();
+        self.retry = None;
     }
 
     pub(crate) fn take(&mut self, event: Event) -> Taken {
         match event {
             Event::Text(text) => self.timeline.text(&text),
             Event::TextEnd => self.timeline.end_text(),
+            Event::Retries(retry) => self.retry = retry,
             Event::Context(context) => self.context = Some(context),
             Event::Compacted => {
                 self.context = None;

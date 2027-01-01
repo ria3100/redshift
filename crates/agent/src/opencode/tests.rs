@@ -11,6 +11,7 @@ use redshift_core::delegation::{Delegation, REFUSED};
 use redshift_core::detail::Detail;
 use redshift_core::spent::Tokens;
 use redshift_core::timeline::ToolKind;
+use redshift_core::usage::Span;
 use serde_json::{Value, json};
 
 use super::rules::Fixed;
@@ -18,7 +19,7 @@ use super::*;
 use crate::health::tests::program;
 use crate::{
     Answer, Answered, Approval, BotLaunch, Connection, Context, Edits, Effort, Image, Last, Onward,
-    Output, Reply, Role, Scope, TurnEnd,
+    Output, Reply, Retry, Role, Scope, TurnEnd,
 };
 
 const OWN: &str = "ses_1";
@@ -1772,4 +1773,205 @@ fn a_cut_is_tried_first_and_leaves_nothing() {
     let refused = Err(Trouble::Refused("It did not work".into()));
     assert_eq!(tried(404, &error("MessageNotFoundError")), refused);
     assert_eq!(OpenCode.can_cut(&[]), Err(Trouble::NoAnswer));
+}
+
+/// `Job.Info`
+fn job(id: &str, session: &str, kind: &str, status: &str) -> Value {
+    json!({ "info": {
+        "id": id, "sessionID": session, "kind": kind, "status": status,
+        "time": { "started": 1 }, "command": "serve", "shellID": "sh_1",
+    } })
+}
+
+fn job_updated(talk: &mut Talk, job: &Value) -> Vec<String> {
+    let output = event(talk, "experimental.job.updated", job);
+    assert_eq!(output.events, []);
+    asked(&output)
+}
+
+#[test]
+fn what_it_leaves_in_the_background_is_known() {
+    let mut talk = working(Mode::Ask);
+    job_updated(&mut talk, &job("job_1", OWN, "shell", "running"));
+    job_updated(&mut talk, &job(CHILD, OWN, "subagent", "running"));
+    own(&mut talk, "execution.succeeded", &json!({}));
+    assert!(talk.leaves_work());
+    assert_eq!(talk.onward(), Onward::Nothing, "it is not waited for");
+    job_updated(&mut talk, &job("job_1", OWN, "shell", "completed"));
+    assert!(!talk.leaves_work(), "subagents are told apart");
+}
+
+#[test]
+fn a_stop_ends_what_the_turn_began_in_the_background() {
+    let cancels = |id: &str| format!("POST /api/experimental/job/{id}/cancel?quiet=true");
+    let mut talk = working(Mode::Ask);
+    job_updated(&mut talk, &job("job_1", OWN, "shell", "running"));
+    own(&mut talk, "execution.succeeded", &json!({}));
+    own(&mut talk, "execution.started", &json!({}));
+    job_updated(&mut talk, &job("job_2", OWN, "shell", "running"));
+    of(&mut talk, CHILD, "execution.started", &json!({}));
+    let steps = asked(&talk.interrupt());
+    assert!(!steps.contains(&cancels("job_1")), "it is from before");
+    assert!(steps.contains(&cancels("job_2")));
+    let late = job("job_3", OWN, "shell", "running");
+    assert_eq!(job_updated(&mut talk, &late), [cancels("job_3")]);
+    assert_eq!(job_updated(&mut talk, &late), [""; 0], "once");
+    let before = job("job_1", OWN, "shell", "running");
+    assert_eq!(job_updated(&mut talk, &before), [""; 0]);
+
+    // One of a subagent that works on after the turn.
+    let mut talk = working(Mode::Ask);
+    of(&mut talk, CHILD, "execution.started", &json!({}));
+    own(&mut talk, "execution.succeeded", &json!({}));
+    job_updated(&mut talk, &job("job_4", CHILD, "shell", "running"));
+    assert!(asked(&talk.interrupt()).contains(&cancels("job_4")));
+}
+
+#[test]
+fn it_tells_that_it_waits_to_ask_the_model_again() {
+    let mut talk = working(Mode::Ask);
+    let scheduled = |attempt: u32, at: i64| {
+        json!({
+            "assistantMessageID": "msg_2", "attempt": attempt, "at": at,
+            "error": { "type": "provider.rate-limit", "message": "Too many requests" },
+        })
+    };
+    let waits = |at: i64| {
+        let reason = "Too many requests".into();
+        Event::Retries(Some(Retry { at, reason }))
+    };
+    let output = own(&mut talk, "retry.scheduled", &scheduled(2, 5_000));
+    assert_eq!(output.events, [waits(5)]);
+    let output = own(&mut talk, "retry.scheduled", &scheduled(3, 9_000));
+    assert_eq!(output.events, [waits(9)]);
+    let output = own(&mut talk, "step.started", &json!({}));
+    assert_eq!(output.events, [Event::Retries(None)]);
+    assert_eq!(own(&mut talk, "step.started", &json!({})).events, []);
+
+    own(&mut talk, "retry.scheduled", &scheduled(2, 5_000));
+    let output = own(&mut talk, "execution.interrupted", &json!({}));
+    assert_eq!(output.events[0], Event::Retries(None));
+    let output = of(&mut talk, CHILD, "retry.scheduled", &scheduled(2, 5_000));
+    assert_eq!(output, Output::default());
+}
+
+/// `UsageLimits.Meter`
+fn meter(percent: f64, limited: bool, resets_at: i64) -> Value {
+    json!({ "percent": percent, "limited": limited, "resetsAt": resets_at })
+}
+
+/// The answer about the allowance, whose week is used up if `limited`.
+fn allowance(limited: bool) -> Value {
+    json!({ "data": { "workspace": "org_1", "budgets": [], "go": {
+        "rolling": meter(50.0, false, 100_000),
+        "weekly": meter(99.5, limited, 200_000),
+        "monthly": meter(10.0, false, 300_000),
+    } } })
+}
+
+const ALLOWANCE: &str = "GET /api/experimental/usage/limits?location%5Bdirectory%5D=%2Fw";
+
+/// A turn with a model of OpenCode Go.
+fn working_with_go() -> Talk {
+    let mut talk = working(Mode::Ask);
+    let step = json!({ "model": { "providerID": "opencode-go", "id": "glm" } });
+    own(&mut talk, "step.started", &step);
+    talk
+}
+
+#[test]
+fn it_tells_how_much_of_the_allowance_of_go_is_used() {
+    let mut talk = working_with_go();
+    let output = event(&mut talk, "model.updated", &json!({}));
+    let list = json!({ "data": [model("opencode-go", "glm", &[]), model("acme", "a", &[])] });
+    let output = reply(&mut talk, &sent(&output)[0], 200, &list);
+    assert_eq!(asked(&output), [ALLOWANCE]);
+    let output = reply(&mut talk, &sent(&output)[0], 200, &allowance(true));
+    assert_eq!(
+        asked(&output),
+        ["GET /api/provider?location%5Bdirectory%5D=%2Fw"]
+    );
+    let names = json!({ "data": [{ "id": "opencode-go", "name": "OpenCode Go" }] });
+    let output = reply(&mut talk, &sent(&output)[0], 200, &names);
+    let [Event::Usage(usage)] = &output.events[..] else {
+        panic!("{output:?}");
+    };
+    let pool = usage.of(Some("GLM (OpenCode Go)")).unwrap();
+    assert_eq!(usage.of(Some("A (acme)")), None);
+    let windows: Vec<_> = pool
+        .windows
+        .iter()
+        .map(|window| (window.span, window.used, window.resets_at))
+        .collect();
+    let expected = [
+        (Span::FiveHours, 0.5, Some(100)),
+        (Span::Week, 1.0, Some(200)),
+        (Span::Month, 0.1, Some(300)),
+    ];
+    assert_eq!(windows, expected);
+
+    let output = own(&mut talk, "execution.succeeded", &json!({}));
+    assert_eq!(asked(&output), [ALLOWANCE], "after each turn");
+    let none = json!({ "data": null });
+    let output = reply(&mut talk, &sent(&output)[0], 200, &none);
+    assert_eq!(output, Output::default());
+    let output = own(&mut working(Mode::Ask), "execution.succeeded", &json!({}));
+    assert_eq!(output.send, [""; 0], "other models do not take from it");
+}
+
+/// `SessionError.Error`
+fn refused(kind: &str, wait: Option<u64>) -> Value {
+    json!({ "error": { "type": kind, "message": "Limit reached", "retryAfterMs": wait } })
+}
+
+#[test]
+fn a_usage_limit_ends_the_turn_until_its_reset() {
+    let limited = |resets_at: i64| TurnEnd::Limited {
+        resets_at,
+        text: "Limit reached".into(),
+    };
+    let failed = || TurnEnd::Failed("Limit reached".into());
+    for (error, how) in [
+        // The event is from the first millisecond.
+        (refused("provider.quota", Some(7_000)), limited(8)),
+        (refused("provider.go-limit", Some(7_000)), limited(8)),
+        (refused("provider.quota", None), failed()),
+        (refused("provider.go-limit", None), failed()),
+        (refused("provider.rate-limit", Some(7_000)), failed()),
+    ] {
+        let output = own(&mut working(Mode::Ask), "execution.failed", &error);
+        assert_eq!(output.events, ended(how, None), "{error}");
+    }
+
+    // OpenCode Go did not say when, so that is asked.
+    let waits = || {
+        let mut talk = working_with_go();
+        let output = own(
+            &mut talk,
+            "execution.failed",
+            &refused("provider.go-limit", None),
+        );
+        assert_eq!(
+            (&output.events[..], asked(&output)),
+            (&[][..], vec![ALLOWANCE.into()])
+        );
+        (talk, sent(&output).remove(0))
+    };
+    let (mut talk, request) = waits();
+    let output = reply(&mut talk, &request, 200, &allowance(true));
+    assert_eq!(output.events, ended(limited(200), None));
+    let (mut talk, request) = waits();
+    let output = reply(&mut talk, &request, 200, &allowance(false));
+    assert_eq!(output.events, ended(failed(), None));
+    let (mut talk, request) = waits();
+    let output = reply(&mut talk, &request, 503, &error("ServiceUnavailableError"));
+    assert_eq!(output.events, ended(failed(), None));
+    let (mut talk, _) = waits();
+    let (awaited, _) = talk.awaits().unwrap();
+    assert_eq!(talk.give_up(awaited).events, ended(failed(), None));
+    assert!(talk.awaits().is_none());
+    let (mut talk, request) = waits();
+    talk.interrupt();
+    let output = reply(&mut talk, &request, 200, &allowance(true));
+    assert_eq!(output.events, ended(TurnEnd::Interrupted, None));
 }

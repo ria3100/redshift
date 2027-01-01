@@ -486,6 +486,8 @@ pub enum Event {
     Context(Context),
     /// The agent put a summary in the place of what was said before.
     Compacted,
+    /// The model does not answer, and the agent asks it again later. `None` once it does.
+    Retries(Option<Retry>),
     /// How much of its allowance is used.
     Usage(Usage),
     /// The agent's name for the conversation.
@@ -531,6 +533,14 @@ pub enum Event {
     },
     /// After a turn that ended with something to come ([`Onward`]), nothing comes any more.
     Settled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retry {
+    /// Seconds since 1970.
+    pub at: i64,
+    /// Why, in the agent's words.
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

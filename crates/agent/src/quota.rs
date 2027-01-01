@@ -48,6 +48,37 @@ pub(crate) fn claude_reset(info: &Value) -> Option<i64> {
     info["resetsAt"].as_i64()
 }
 
+/// The part `go` of OpenCode's `UsageLimits.Info`. Empty without a subscription.
+pub(crate) fn opencode_go(go: &Value) -> Vec<Window> {
+    let windows = [
+        ("rolling", Span::FiveHours),
+        ("weekly", Span::Week),
+        ("monthly", Span::Month),
+    ];
+    let windows = windows.into_iter().filter_map(|(key, span)| {
+        let meter = &go[key];
+        let used = part(&meter["percent"])? / 100.0;
+        Some(Window {
+            span,
+            used: if meter["limited"] == true {
+                used.max(1.0)
+            } else {
+                used
+            },
+            resets_at: meter["resetsAt"].as_i64().map(|at| at / 1000),
+        })
+    });
+    windows.collect()
+}
+
+/// When all of its limits that are reached are over. `None` if none is.
+pub(crate) fn opencode_go_reset(go: &Value) -> Option<i64> {
+    let meters = go.as_object()?.values();
+    let reached = meters.filter(|meter| meter["limited"] == true);
+    let resets = reached.filter_map(|meter| meter["resetsAt"].as_i64());
+    resets.max().map(|at| at / 1000)
+}
+
 /// `RateLimitSnapshot` of Codex. `None` if it is about an allowance for some models only, or names no
 /// window of a known length.
 pub(crate) fn codex(limits: &Value) -> Option<Usage> {

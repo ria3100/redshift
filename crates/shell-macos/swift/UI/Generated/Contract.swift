@@ -968,6 +968,16 @@ nonisolated public struct ContextItem: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct RetryItem: Codable, Hashable, Sendable {
+    public var at: Double
+    public var reason: String
+
+    public init(at: Double, reason: String) {
+        self.at = at
+        self.reason = reason
+    }
+}
+
 nonisolated public struct UsageItem: Codable, Hashable, Sendable {
     public var used: Double
     public var isHigh: Bool
@@ -1755,6 +1765,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var queue: [QueuedItem]
     public var queueState: QueueState
     public var progress: SessionProgress
+    public var retry: RetryItem?
     public var panels: Panels
     public var memory: MemorySheet?
     public var commands: CommandSheet?
@@ -1769,7 +1780,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var isRecalled: Bool
     public var unsaved: String?
 
-    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, find: FindItem?, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, comments: UInt32, quotes: [QuoteItem], attachments: [AttachmentItem], canShowFiles: Bool, completion: CompletionList?, branches: BranchList?, pick: StartPick?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, takesMessage: Bool, canSendQueued: Bool, stop: StopItem?, departure: DepartureItem?, hearsWhileAsking: Bool, isRecalled: Bool, unsaved: String?) {
+    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, find: FindItem?, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, comments: UInt32, quotes: [QuoteItem], attachments: [AttachmentItem], canShowFiles: Bool, completion: CompletionList?, branches: BranchList?, pick: StartPick?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, retry: RetryItem?, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, takesMessage: Bool, canSendQueued: Bool, stop: StopItem?, departure: DepartureItem?, hearsWhileAsking: Bool, isRecalled: Bool, unsaved: String?) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -1792,6 +1803,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.queue = queue
         self.queueState = queueState
         self.progress = progress
+        self.retry = retry
         self.panels = panels
         self.memory = memory
         self.commands = commands
@@ -2960,6 +2972,7 @@ nonisolated public enum ShellStage: Codable, Hashable, Sendable {
 nonisolated public enum UsageSpan: Codable, Hashable, Sendable {
     case fiveHours
     case week
+    case month
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -2972,6 +2985,8 @@ nonisolated public enum UsageSpan: Codable, Hashable, Sendable {
             self = .fiveHours
         case "week":
             self = .week
+        case "month":
+            self = .month
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -2984,6 +2999,8 @@ nonisolated public enum UsageSpan: Codable, Hashable, Sendable {
             try container.encode("fiveHours", forKey: .type)
         case .week:
             try container.encode("week", forKey: .type)
+        case .month:
+            try container.encode("month", forKey: .type)
         }
     }
 }

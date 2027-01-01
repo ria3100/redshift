@@ -25,6 +25,7 @@ chat-earlier = 以前のメッセージを読み込み中…
 chat-next = 次へ
 chat-next-tooltip = ほかに { $count } 件のセッションが対応待ち
 chat-working = 作業中 { $time }
+chat-retries = { $time } に再試行します
 chat-subagents = サブエージェントの作業を待機中 · { $time }
 chat-worked = 作業時間 { $time }
 chat-interrupted = エージェントを停止しました

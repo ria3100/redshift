@@ -687,6 +687,14 @@ redshift_shape::contract! {
         meaning: StateMeaning,
     }
 
+    /// The model did not answer.
+    struct RetryItem {
+        /// Seconds since 1970.
+        at: f64,
+        /// In the agent's words.
+        reason: String,
+    }
+
     /// How much of the agent's allowance is used.
     struct UsageItem {
         /// The highest of those in `windows`; 1 is all of it.
@@ -1228,6 +1236,8 @@ redshift_shape::contract! {
         queue: Vec<QueuedItem>,
         queue_state: QueueState,
         progress: SessionProgress,
+        /// While the agent waits to ask its model again.
+        retry: Option<RetryItem>,
         panels: Panels,
         memory: Option<MemorySheet>,
         commands: Option<CommandSheet>,
@@ -1680,7 +1690,7 @@ redshift_shape::contract! {
         Ended { reason: String },
     }
 
-    enum UsageSpan { FiveHours, Week }
+    enum UsageSpan { FiveHours, Week, Month }
 
     enum LimitState {
         Reached,

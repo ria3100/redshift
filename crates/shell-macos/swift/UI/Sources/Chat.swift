@@ -877,7 +877,7 @@ private struct Conversation: View {
                         } send: { rust.send($0) }
                     }
                     if let since = snapshot.workingSince, snapshot.approvals.isEmpty, snapshot.inquiries.isEmpty {
-                        WorkingRow(since: since, progress: snapshot.progress)
+                        WorkingRow(since: since, progress: snapshot.progress, retry: snapshot.retry)
                     }
                 }
                 .padding(.horizontal, Spacing.section)
@@ -1236,8 +1236,25 @@ extension WorkKind {
 private struct WorkingRow: View {
     let since: Double
     let progress: SessionProgress
+    let retry: RetryItem?
 
     var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            working
+            if progress == .agent, let retry {
+                Label {
+                    Text(verbatim: [L10n.chatRetries(time: shortTime(retry.at, in: .middleOfSentence)), retry.reason].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "arrow.clockwise").accessibilityHidden(true)
+                }
+                .textRole(.caption)
+                .foregroundStyle(ColorRole.secondaryText)
+            }
+        }
+    }
+
+    private var working: some View {
         TimelineView(.periodic(from: Date(timeIntervalSince1970: since), by: 1)) { context in
             HStack(spacing: Spacing.standard) {
                 ProgressView().controlSize(.mini).accessibilityHidden(true)
