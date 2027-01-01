@@ -4,7 +4,7 @@
 
 //! A small HTTP server within a test.
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 
 use crate::work::spawn;
@@ -47,11 +47,16 @@ fn asked(stream: TcpStream) -> Option<(Asked, TcpStream)> {
         }
     }
     let head = head.to_lowercase();
-    let length = head.split_once("content-length: ").map_or(0, |(_, rest)| {
-        rest.lines().next().unwrap().parse::<usize>().unwrap()
-    });
-    let mut body = vec![0; length];
-    from.read_exact(&mut body).ok()?;
+    let body = if head.contains("transfer-encoding: chunked") {
+        chunks(&mut from)?
+    } else {
+        let length = head.split_once("content-length: ").map_or(0, |(_, rest)| {
+            rest.lines().next().unwrap().parse::<usize>().unwrap()
+        });
+        let mut body = vec![0; length];
+        from.read_exact(&mut body).ok()?;
+        body
+    };
     let mut words = head.split(' ');
     let asked = Asked {
         what: format!("{} {}", words.next()?, words.next()?),
@@ -59,6 +64,31 @@ fn asked(stream: TcpStream) -> Option<(Asked, TcpStream)> {
         head,
     };
     Some((asked, from.into_inner()))
+}
+
+/// A body in chunks, up to the empty line after the last one. Closing with some of it unread would
+/// break the connection before the answer arrives.
+fn chunks(from: &mut impl BufRead) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    loop {
+        let mut line = String::new();
+        from.read_line(&mut line).ok()?;
+        let size = usize::from_str_radix(line.trim_end(), 16).ok()?;
+        if size == 0 {
+            break;
+        }
+        let mut chunk = vec![0; size + 2];
+        from.read_exact(&mut chunk).ok()?;
+        body.extend_from_slice(&chunk[..size]);
+    }
+    let mut line = String::new();
+    while line != "\r\n" {
+        line.clear();
+        if from.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+    }
+    Some(body)
 }
 
 pub(crate) fn reply(mut to: TcpStream, status: u16, body: &str) {
