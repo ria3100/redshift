@@ -1126,6 +1126,10 @@ fn show_settings() {
     }
 }
 
+pub(crate) fn settings_window() -> Option<Retained<NSWindow>> {
+    SETTINGS.with(|window| window.get().cloned())
+}
+
 fn make_settings_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     let content = views::make_settings(perform)?;
     let sizes = (SETTINGS_SIZE, SETTINGS_MIN_SIZE);

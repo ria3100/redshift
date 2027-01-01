@@ -144,7 +144,7 @@ extension SetupKind {
 }
 
 /// A command to run elsewhere, all of it in view, with a button to copy it.
-private struct CommandLine: View {
+struct CommandLine: View {
     let command: String
     @State private var copied = CopyMark()
 

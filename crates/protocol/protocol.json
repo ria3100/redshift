@@ -553,12 +553,12 @@
           "session": "text",
           "until": "SnoozeUntil"
         },
+        "startMachine": {
+          "machine": "text"
+        },
         "startPull": {
           "number": "u32",
           "session": "text"
-        },
-        "startMachine": {
-          "machine": "text"
         },
         "stop": {
           "session": "text"

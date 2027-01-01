@@ -86,9 +86,26 @@ struct SettingsScreen: View {
                         Toggle(L10n.settingsClearsWorktrees, isOn: clearsWorktrees).formSwitch()
                     }
                 }
+                if let machines = Machines.shared.snapshot {
+                    MachinesSection(snapshot: machines) { rust.send($0) }
+                }
                 if let sharing = snapshot.sharing {
                     FormSection(L10n.settingsMachines) {
                         SharingRow(sharing: sharing) { rust.send($0) }
+                        if sharing.on, let fingerprint = sharing.fingerprint {
+                            VStack(alignment: .leading, spacing: Spacing.standard) {
+                                VStack(alignment: .leading, spacing: Spacing.tight) {
+                                    Text(L10n.settingsFingerprint).textRole(.body).foregroundStyle(ColorRole.text)
+                                    Text(L10n.settingsFingerprintDetail)
+                                        .textRole(.caption)
+                                        .foregroundStyle(ColorRole.secondaryText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Fingerprint(label: L10n.settingsFingerprint, text: fingerprint, showsLabel: false)
+                            }
+                            .padding(.vertical, Spacing.medium)
+                            .padding(.horizontal, Spacing.formInset)
+                        }
                     }
                 }
             }

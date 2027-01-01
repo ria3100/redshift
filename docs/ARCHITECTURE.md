@@ -193,6 +193,7 @@ The list of other machines is the app's (`machines.json`, `protocol/src/machines
 - A host is asked every 5 seconds whether it is there, and given up after 15 without an answer.
 - When the Mac wakes or comes into another network (`network.rs` of `crates/os`), what waits is tried at once and the pauses begin anew, and a host is asked at once. When the user comes back to the app, only what was not tried for 30 seconds is.
 - A key that `ssh` does not know is shown, and kept once the user agrees to that one. A machine gets into the list if it was connected to, or if it is known to be the right one and can be used once something is mended there. Its key is forgotten with it, unless another entry has the same.
+- A key that changed is replaced only by the one that the user was shown, and only if the one before is still the one they were shown. One in a file of the user's is not touched: the settings show the command for it.
 - `ssh` needs the `PATH` and `SSH_AUTH_SOCK` of the user's login shell, which is asked once, and only if there is a machine.
 - Nothing of this waits on the main thread (`screen/src/wire/machines.rs`): each attempt has a thread, which ends at once when it is given up, and each farewell has one. When the app quits, it gives all of them together half a second, then ends each `ssh` that is left.
 

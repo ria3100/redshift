@@ -490,10 +490,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   with the lines that can be seen, and new lines are read out once programs are quiet.
 - Without a run it says what will show here, also after the last tab was closed.
 
-## 6. Settings (`Settings.swift`, `Agents.swift`)
+## 6. Settings (`Settings.swift`, `Agents.swift`, `Machines.swift`)
 
 - A window of its own (⌘,), 560pt wide and high at first, with one page of `FormSection`s: the agents, what
-  new sessions begin with, whether they use Workers and the model of those, whether sessions resume after a usage limit, whether new watches push by themselves, which notifications come, whether ⌥ is the Meta key in shells, whether the Mac stays awake while agents work, whether old worktrees are deleted, and in debug builds whether other machines can connect. Every change applies at once.
+  new sessions begin with, whether they use Workers and the model of those, whether sessions resume after a usage limit, whether new watches push by themselves, which notifications come, whether ⌥ is the Meta key in shells, whether the Mac stays awake while agents work, whether old worktrees are deleted, and in debug builds the other machines and whether those can connect. Every change applies at once.
 - **New sessions**: the agent, the approval mode, and for each agent its model and, once it is known, how much that can think.
   An agent that needs setup is off in the menu, with its state under the name. If the default agent comes to need it, it stays chosen, and a note with a warning symbol under the row says what it lacks.
   Choosing full access asks first (`AnswerablePicker`, for every picker whose choice may not come about); while it is chosen, a note with a warning symbol says what that means. A chosen model that
@@ -508,5 +508,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   pull request, the second for code in them, the changes, the logs of checks and the terminal. What shows is drawn anew at once, and what the user reads stays about where it is. The sidebar, bars, buttons,
   notes over the message field, settings and dialogs keep their sizes. The app keeps both by itself (`UserDefaults`), like the widths of the panels:
   they are for this screen, whichever Mac the sessions are on.
-- **Other machines** (`SharingRow`): a switch, and under its text a note while something is in the way, with a symbol and words: getting
+- **Machines** (`Machines.swift`): a row for each with its name, its address, a symbol and words for its state, and what the user can do. The one button that
+  helps is in the row; the menu beside it has Rename, Reconnect Now (off when that would do nothing) and Remove, which asks first. If the list cannot be read, that is said in its place, and nothing can be added.
+  - **Adding** is a sheet: the address, then the fingerprint to compare. Return connects, but never agrees to a fingerprint, as the user may press it once more; Esc cancels.
+  - **A fingerprint that changed** is never replaced from the row: a sheet shows the last one and the one of now, which can be selected and copied. Return and Esc cancel.
+    If the last one is in a file of the user's, which Redshift does not change, the sheet has the command for Terminal instead.
+- **Connections to This Mac** (`SharingRow`): the fingerprint of this Mac while it is on. A switch, and under its text a note while something is in the way, with a symbol and words: getting
   ready, to be allowed in System Settings (with a button that opens them), not turned on or off, or not started at login. VoiceOver says each change.
