@@ -495,7 +495,7 @@ redshift_shape::contract! {
         problem: Option<String>,
     }
 
-    /// Bots that work by themselves.
+    /// What agents and bots do by themselves.
     struct ScheduleList {
         /// The name of the bot, if only its schedules are listed.
         only_bot: Option<String>,
@@ -508,11 +508,9 @@ redshift_shape::contract! {
     struct ScheduleSheet {
         id: String,
         item: Option<ScheduleItem>,
-        /// The project and the bot a new one is for at first. The bot is one of the user's own
-        /// unless `is_of_project`.
+        /// The project and the bot a new one is for at first.
         project: Option<String>,
-        bot: Option<String>,
-        is_of_project: bool,
+        bot: Option<BotChoice>,
         projects: Vec<ScheduleProject>,
         agents: Vec<ScheduleAgent>,
         default_agent: String,
@@ -525,9 +523,9 @@ redshift_shape::contract! {
 
     struct ScheduleItem {
         id: String,
-        bot: BotItem,
-        /// The bot comes with the project's repository.
-        is_of_project: bool,
+        /// The first line of the instruction.
+        name: String,
+        bot: Option<ScheduleBot>,
         project: String,
         /// `None` if the project is gone.
         project_name: Option<String>,
@@ -585,7 +583,7 @@ redshift_shape::contract! {
     struct ScheduleProject {
         id: String,
         name: String,
-        /// Why no bot can work there by itself.
+        /// Why nothing can run there by itself.
         problem: Option<String>,
         bots: Vec<ScheduleBot>,
         /// The agents that would not work in the automatic mode there.
@@ -593,8 +591,17 @@ redshift_shape::contract! {
     }
 
     struct ScheduleBot {
+        /// It comes with the project's repository.
         is_of_project: bool,
+        /// The user agreed to its files before, or need not.
+        is_agreed: bool,
         bot: BotItem,
+    }
+
+    struct BotChoice {
+        folder: String,
+        /// Not one of the user's own.
+        is_of_project: bool,
     }
 
     struct ScheduleAgent {
@@ -621,8 +628,7 @@ redshift_shape::contract! {
     struct ScheduleDraft {
         id: String,
         schedule: Option<String>,
-        bot: String,
-        is_of_project: bool,
+        bot: Option<BotChoice>,
         project: String,
         instruction: String,
         trigger: ScheduleTrigger,
@@ -1281,7 +1287,7 @@ redshift_shape::contract! {
     }
 
     /// What the user decides about a schedule.
-    enum SchedulePart { Instruction, Project, Bot, Time, Agent, Mode }
+    enum SchedulePart { Instruction, Project, Time, Agent, Mode }
 
     enum WatchMark { Quiet, Working, AwaitsPush, Paused, Stuck, Ended }
 
@@ -1691,6 +1697,8 @@ redshift_shape::contract! {
         TidySchedule { schedule: String },
         /// Shows the files of its bot, to agree to them.
         ReviewScheduledBot { schedule: String },
+        /// The same for a bot of a project that is chosen in the sheet of a schedule.
+        ReviewChosenBot { project: String, bot: String },
         /// Shows the commands of a project to edit.
         EditCommands { project: String },
         SaveCommands { sheet: String, setup: String, cleanup: String, operations: Vec<OperationDraft> },

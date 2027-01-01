@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Bots that begin to work by themselves: at which times, what came of it, and when to stop. Times
+//! Agents and bots that begin to work by themselves: at which times, what came of it, and when to stop. Times
 //! are those of the clock on the wall, wherever the Mac is; what decides about them is given the
 //! time and how far local time is ahead of UTC.
 
@@ -151,7 +151,9 @@ fn known_runs<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<Run>, D::Error>
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
-    pub bot: BotRef,
+    /// Who works; without one it is the agent alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotRef>,
     pub project: String,
     pub instruction: String,
     pub place: RunPlace,
@@ -519,21 +521,28 @@ impl Schedules {
 /// What a run gets to work with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Beginning {
-    pub worker: Worker,
+    pub worker: Option<Worker>,
     pub title: String,
 }
 
 impl Beginning {
+    pub fn alone(title: String) -> Self {
+        Self {
+            worker: None,
+            title,
+        }
+    }
+
     pub fn own(folder: &str, title: String) -> Self {
         Self {
-            worker: Worker::Bot(folder.to_owned()),
+            worker: Some(Worker::Bot(folder.to_owned())),
             title,
         }
     }
 
     pub fn project(bot: Bot, title: String) -> Self {
         Self {
-            worker: Worker::ProjectBot(bot),
+            worker: Some(Worker::ProjectBot(bot)),
             title,
         }
     }
@@ -601,8 +610,9 @@ impl Workspace {
         let plan = &schedule.plan;
         self.project(&plan.project)?;
         let (bot, project_bot) = match beginning.worker {
-            Worker::Bot(folder) => (Some(folder), None),
-            Worker::ProjectBot(bot) => (None, Some(bot)),
+            Some(Worker::Bot(folder)) => (Some(folder), None),
+            Some(Worker::ProjectBot(bot)) => (None, Some(bot)),
+            None => (None, None),
         };
         let session = Session {
             title: beginning.title,
@@ -661,7 +671,7 @@ mod tests {
 
     fn schedule(trigger: Trigger, now: i64) -> Schedule {
         let plan = Plan {
-            bot: BotRef::Own("review".into()),
+            bot: Some(BotRef::Own("review".into())),
             project: "p".into(),
             instruction: "Look".into(),
             place: RunPlace::Worktree,

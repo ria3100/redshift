@@ -388,8 +388,8 @@ fn question_of_new_project() -> Question {
 /// Whether the bot, of the project or the user's own, works for the schedule.
 pub(super) fn is_with(schedule: &Schedule, project: Option<&str>, bot: &str) -> bool {
     match (&schedule.plan.bot, project) {
-        (BotRef::Own(folder), None) => folder == bot,
-        (BotRef::Project(folder), Some(project)) => {
+        (Some(BotRef::Own(folder)), None) => folder == bot,
+        (Some(BotRef::Project(folder)), Some(project)) => {
             folder == bot && schedule.plan.project == project
         }
         _ => false,
@@ -621,7 +621,7 @@ mod tests {
         /// A schedule of the project, for the user's own bot "checker" or without one there.
         fn schedule(&self) -> String {
             let plan = Plan {
-                bot: BotRef::Project("checker".into()),
+                bot: Some(BotRef::Project("checker".into())),
                 project: self.project.clone(),
                 instruction: "Look".into(),
                 place: RunPlace::Worktree,

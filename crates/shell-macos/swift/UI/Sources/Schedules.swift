@@ -81,12 +81,7 @@ private struct ScheduleRow: View {
             Button(action: edit) {
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     HStack(spacing: Spacing.standard) {
-                        Image(systemName: item.bot.symbol.name)
-                            .foregroundStyle(ColorRole.secondaryTextOnGlass)
-                            .materialInk()
-                            .frame(width: Sizing.icon)
-                            .accessibilityHidden(true)
-                        Text(verbatim: item.bot.name)
+                        Text(verbatim: item.name)
                             .textRole(.listRow)
                             .foregroundStyle(ColorRole.text)
                             .materialInk()
@@ -100,6 +95,11 @@ private struct ScheduleRow: View {
                             Text(item.trigger.text).layoutPriority(1)
                             Text(verbatim: "·").accessibilityHidden(true)
                             Text(verbatim: project)
+                            if let bot = item.bot?.bot {
+                                Text(verbatim: "·").accessibilityHidden(true)
+                                Image(systemName: bot.symbol.name).accessibilityHidden(true)
+                                Text(verbatim: bot.name)
+                            }
                         }
                         .lineLimit(1)
                         outlook
@@ -120,7 +120,7 @@ private struct ScheduleRow: View {
             .accessibilityValue(item.checksWorktrees ? L10n.removalChecks : "")
             .accessibilityHint(L10n.schedulesEdit)
             .overlay(alignment: .topTrailing) {
-                Toggle(L10n.schedulesOnNamed(bot: item.bot.name, project: project), isOn: isOn)
+                Toggle(L10n.schedulesOnNamed(name: item.name, project: project), isOn: isOn)
                     .formSwitch()
                     .disabled(item.isPast && !item.on)
                     .padding(.trailing, rowLeading)
@@ -180,7 +180,7 @@ private struct ScheduleRow: View {
     }
 
     private func tooltip(_ project: String) -> String {
-        var lines = [L10n.schedulesEditNamed(bot: item.bot.name, project: project)]
+        var lines = [L10n.schedulesEditNamed(name: item.name, project: project)]
         if let run = item.runs.first {
             lines.append(L10n.schedulesLast(result: run.stateText.full, time: shortTime(run.at, in: .middleOfSentence)))
         }

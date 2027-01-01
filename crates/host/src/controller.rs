@@ -958,6 +958,7 @@ impl State {
             | Action::CloseSchedule { .. }
             | Action::SaveSchedule { .. }
             | Action::SetScheduleOn { .. }
+            | Action::ReviewChosenBot { .. }
             | Action::RunSchedule { .. }) => self.perform_schedule(at, action),
             action @ (Action::BeginRedo { .. }
             | Action::SetRedoFiles { .. }

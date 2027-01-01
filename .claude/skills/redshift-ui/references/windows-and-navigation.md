@@ -290,13 +290,14 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **The command editor** is one sheet with the commands in their order, setup and cleanup. If they were changed on another
   screen since it was opened, saving keeps it open with a warning above the buttons, as in the schedule editor. The same
   warning names the commands that have a name but no text; a row with neither is left out.
-- **Schedules** (`Schedules.swift`) are listed in the sidebar: for each its bot, times, project, a switch, and what goes on,
+- **Schedules** (`Schedules.swift`) are listed in the sidebar: for each its name (the first line of its instruction), times, project, its bot if it has one, a switch, and what goes on,
   the next run or what is in the way, with a button that helps. The last run is in the tooltip.
   A run has the same dot, colors and words as a session, in the row while it goes on and in the history, where the line below has what
   the word leaves out, the time it was for if it began late, and how many times passed because of it. Schedules in a bot's menu
   lists only those of that bot, with a button that shows all. A click on a row opens the editor, a sheet, and so do the plus
   and New Schedule… in the File menu. It stays when the sidebar goes back to the sessions; its history opens them.
-- **The schedule editor** (`ScheduleEditor.swift`) can always save; what is missing or wrong is said below the group that it is about, and goes
+- **The schedule editor** (`ScheduleEditor.swift`) needs no bot. The files of one that comes with the repository can be looked at
+  and agreed to in a sheet above the editor, which keeps what was typed. It can always save; what is missing or wrong is said below the group that it is about, and goes
   with the next change. Runs repeat on days, chosen with a round button each, at an interval of hours and minutes, whose
   menus offer only what is allowed, or not at all. One without a time to come is off, says so in its row and in the
   editor, and its switch cannot be used until it gets another time.

@@ -368,7 +368,7 @@ mod tests {
     use crate::changes::Loaded;
     use redshift_protocol::contract::Action;
     use redshift_protocol::contract::{
-        AgentMode, OperationDraft, OperationKind, ScheduleDraft, ScheduleTrigger,
+        AgentMode, BotChoice, OperationDraft, OperationKind, ScheduleDraft, ScheduleTrigger,
     };
     use redshift_protocol::contract::{
         ChangesScope, ChangesState, ChatRow, ChatSnapshot, SessionStatus,
@@ -1129,7 +1129,7 @@ mod tests {
         let project = app.state.workspace.projects[0].id.clone();
         let schedule = Schedule::new(
             Plan {
-                bot: BotRef::Own("checker".into()),
+                bot: Some(BotRef::Own("checker".into())),
                 project: project.clone(),
                 instruction: "Look".into(),
                 place: RunPlace::Worktree,
@@ -1151,8 +1151,10 @@ mod tests {
             let draft = ScheduleDraft {
                 id: "d".into(),
                 schedule: Some(id.clone()),
-                bot: "checker".into(),
-                is_of_project: false,
+                bot: Some(BotChoice {
+                    folder: "checker".into(),
+                    is_of_project: false,
+                }),
                 project: project.clone(),
                 instruction: instruction.into(),
                 trigger: ScheduleTrigger::Every { minutes: 60 },

@@ -259,6 +259,10 @@
         "revealSession": {
           "session": "text"
         },
+        "reviewChosenBot": {
+          "bot": "text",
+          "project": "text"
+        },
         "reviewScheduledBot": {
           "schedule": "text"
         },
@@ -591,6 +595,12 @@
         "isImage": "bool",
         "name": "text",
         "path": "text"
+      }
+    },
+    "BotChoice": {
+      "fields": {
+        "folder": "text",
+        "isOfProject": "bool"
       }
     },
     "BotEntry": {
@@ -1825,17 +1835,17 @@
     "ScheduleBot": {
       "fields": {
         "bot": "BotItem",
+        "isAgreed": "bool",
         "isOfProject": "bool"
       }
     },
     "ScheduleDraft": {
       "fields": {
         "agent": "text",
-        "bot": "text",
+        "bot": "BotChoice?",
         "effort": "text?",
         "id": "text",
         "instruction": "text",
-        "isOfProject": "bool",
         "mode": "AgentMode",
         "model": "text?",
         "project": "text",
@@ -1853,7 +1863,7 @@
       "fields": {
         "agent": "text",
         "agentName": "text",
-        "bot": "BotItem",
+        "bot": "ScheduleBot?",
         "canReview": "bool",
         "canTidy": "bool",
         "checksWorktrees": "bool",
@@ -1861,12 +1871,12 @@
         "id": "text",
         "instruction": "text",
         "isBusy": "bool",
-        "isOfProject": "bool",
         "isOwed": "bool",
         "isPast": "bool",
         "limitResetsAt": "f64?",
         "mode": "AgentMode",
         "model": "text?",
+        "name": "text",
         "next": "f64?",
         "on": "bool",
         "problem": "text?",
@@ -1887,7 +1897,6 @@
     "SchedulePart": {
       "oneOf": {
         "agent": {},
-        "bot": {},
         "instruction": {},
         "mode": {},
         "project": {},
@@ -1924,10 +1933,9 @@
     "ScheduleSheet": {
       "fields": {
         "agents": "[ScheduleAgent]",
-        "bot": "text?",
+        "bot": "BotChoice?",
         "defaultAgent": "text",
         "id": "text",
-        "isOfProject": "bool",
         "item": "ScheduleItem?",
         "leastApart": "u32",
         "mostApart": "u32",

@@ -193,7 +193,7 @@ impl State {
             }
             Notice::Blocked(id) | Notice::GaveUp(id) => {
                 let schedule = self.scheduling.kept.get(id)?;
-                (self.schedule_name(schedule), &schedule.plan.project)
+                (schedule::schedule_name(schedule), &schedule.plan.project)
             }
         };
         let project = self.workspace.project(project);
@@ -469,7 +469,7 @@ mod tests {
     fn block_schedule() {
         on(|state| {
             let plan = Plan {
-                bot: BotRef::Own("checker".into()),
+                bot: Some(BotRef::Own("checker".into())),
                 project: state.workspace.projects[0].id.clone(),
                 instruction: "Look".into(),
                 place: RunPlace::Worktree,

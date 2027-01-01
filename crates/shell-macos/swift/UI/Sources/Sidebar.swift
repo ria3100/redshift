@@ -62,11 +62,11 @@ struct SidebarScreen: View {
         .sheet(item: $model.editor) { draft in
             BotEditor(draft: draft, model: model) { rust.send($0) }
         }
-        .sheet(item: agreement) { sheet in
+        .sheet(item: model.snapshot.scheduleSheet == nil ? agreement : .constant(nil)) { sheet in
             BotAgreement(sheet: sheet, project: model.snapshot.projects.first { $0.id == sheet.project }?.name ?? "") { rust.send($0) }
         }
         .sheet(item: schedule) { sheet in
-            ScheduleEditor(sheet: sheet, latest: { model.snapshot.scheduleSheet ?? sheet }) { rust.send($0) }
+            ScheduleEditor(sheet: sheet, latest: { model.snapshot.scheduleSheet ?? sheet }, agreement: agreement) { rust.send($0) }
         }
         .onChange(of: model.snapshot.botSheet?.id) {
             guard let sheet = model.snapshot.botSheet, sheet.purpose == .edit else { return }

@@ -708,8 +708,7 @@ nonisolated public struct ScheduleSheet: Codable, Hashable, Sendable {
     public var id: String
     public var item: ScheduleItem?
     public var project: String?
-    public var bot: String?
-    public var isOfProject: Bool
+    public var bot: BotChoice?
     public var projects: [ScheduleProject]
     public var agents: [ScheduleAgent]
     public var defaultAgent: String
@@ -717,12 +716,11 @@ nonisolated public struct ScheduleSheet: Codable, Hashable, Sendable {
     public var mostApart: UInt32
     public var refused: ScheduleRefused?
 
-    public init(id: String, item: ScheduleItem?, project: String?, bot: String?, isOfProject: Bool, projects: [ScheduleProject], agents: [ScheduleAgent], defaultAgent: String, leastApart: UInt32, mostApart: UInt32, refused: ScheduleRefused?) {
+    public init(id: String, item: ScheduleItem?, project: String?, bot: BotChoice?, projects: [ScheduleProject], agents: [ScheduleAgent], defaultAgent: String, leastApart: UInt32, mostApart: UInt32, refused: ScheduleRefused?) {
         self.id = id
         self.item = item
         self.project = project
         self.bot = bot
-        self.isOfProject = isOfProject
         self.projects = projects
         self.agents = agents
         self.defaultAgent = defaultAgent
@@ -734,8 +732,8 @@ nonisolated public struct ScheduleSheet: Codable, Hashable, Sendable {
 
 nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
     public var id: String
-    public var bot: BotItem
-    public var isOfProject: Bool
+    public var name: String
+    public var bot: ScheduleBot?
     public var project: String
     public var projectName: String?
     public var instruction: String
@@ -758,10 +756,10 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
     public var isBusy: Bool
     public var runs: [ScheduleRun]
 
-    public init(id: String, bot: BotItem, isOfProject: Bool, project: String, projectName: String?, instruction: String, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, isPast: Bool, next: Double?, isOwed: Bool, problem: String?, limitResetsAt: Double?, canReview: Bool, sessions: UInt32, canTidy: Bool, checksWorktrees: Bool, isBusy: Bool, runs: [ScheduleRun]) {
+    public init(id: String, name: String, bot: ScheduleBot?, project: String, projectName: String?, instruction: String, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, isPast: Bool, next: Double?, isOwed: Bool, problem: String?, limitResetsAt: Double?, canReview: Bool, sessions: UInt32, canTidy: Bool, checksWorktrees: Bool, isBusy: Bool, runs: [ScheduleRun]) {
         self.id = id
+        self.name = name
         self.bot = bot
-        self.isOfProject = isOfProject
         self.project = project
         self.projectName = projectName
         self.instruction = instruction
@@ -834,11 +832,23 @@ nonisolated public struct ScheduleProject: Codable, Hashable, Sendable {
 
 nonisolated public struct ScheduleBot: Codable, Hashable, Sendable {
     public var isOfProject: Bool
+    public var isAgreed: Bool
     public var bot: BotItem
 
-    public init(isOfProject: Bool, bot: BotItem) {
+    public init(isOfProject: Bool, isAgreed: Bool, bot: BotItem) {
         self.isOfProject = isOfProject
+        self.isAgreed = isAgreed
         self.bot = bot
+    }
+}
+
+nonisolated public struct BotChoice: Codable, Hashable, Sendable {
+    public var folder: String
+    public var isOfProject: Bool
+
+    public init(folder: String, isOfProject: Bool) {
+        self.folder = folder
+        self.isOfProject = isOfProject
     }
 }
 
@@ -879,8 +889,7 @@ nonisolated public struct ScheduleEfforts: Codable, Hashable, Sendable {
 nonisolated public struct ScheduleDraft: Codable, Hashable, Sendable {
     public var id: String
     public var schedule: String?
-    public var bot: String
-    public var isOfProject: Bool
+    public var bot: BotChoice?
     public var project: String
     public var instruction: String
     public var trigger: ScheduleTrigger
@@ -889,11 +898,10 @@ nonisolated public struct ScheduleDraft: Codable, Hashable, Sendable {
     public var effort: String?
     public var mode: AgentMode
 
-    public init(id: String, schedule: String?, bot: String, isOfProject: Bool, project: String, instruction: String, trigger: ScheduleTrigger, agent: String, model: String?, effort: String?, mode: AgentMode) {
+    public init(id: String, schedule: String?, bot: BotChoice?, project: String, instruction: String, trigger: ScheduleTrigger, agent: String, model: String?, effort: String?, mode: AgentMode) {
         self.id = id
         self.schedule = schedule
         self.bot = bot
-        self.isOfProject = isOfProject
         self.project = project
         self.instruction = instruction
         self.trigger = trigger
@@ -2592,7 +2600,6 @@ nonisolated public enum SkipReason: Codable, Hashable, Sendable {
 nonisolated public enum SchedulePart: Codable, Hashable, Sendable {
     case instruction
     case project
-    case bot
     case time
     case agent
     case mode
@@ -2608,8 +2615,6 @@ nonisolated public enum SchedulePart: Codable, Hashable, Sendable {
             self = .instruction
         case "project":
             self = .project
-        case "bot":
-            self = .bot
         case "time":
             self = .time
         case "agent":
@@ -2628,8 +2633,6 @@ nonisolated public enum SchedulePart: Codable, Hashable, Sendable {
             try container.encode("instruction", forKey: .type)
         case .project:
             try container.encode("project", forKey: .type)
-        case .bot:
-            try container.encode("bot", forKey: .type)
         case .time:
             try container.encode("time", forKey: .type)
         case .agent:
@@ -4504,6 +4507,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case deleteSchedule(schedule: String)
     case tidySchedule(schedule: String)
     case reviewScheduledBot(schedule: String)
+    case reviewChosenBot(project: String, bot: String)
     case editCommands(project: String)
     case saveCommands(sheet: String, setup: String, cleanup: String, operations: [OperationDraft])
     case closeCommands(sheet: String)
@@ -4734,6 +4738,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .tidySchedule(schedule: try container.decode(String.self, forKey: .schedule))
         case "reviewScheduledBot":
             self = .reviewScheduledBot(schedule: try container.decode(String.self, forKey: .schedule))
+        case "reviewChosenBot":
+            self = .reviewChosenBot(project: try container.decode(String.self, forKey: .project), bot: try container.decode(String.self, forKey: .bot))
         case "editCommands":
             self = .editCommands(project: try container.decode(String.self, forKey: .project))
         case "saveCommands":
@@ -5178,6 +5184,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .reviewScheduledBot(schedule):
             try container.encode("reviewScheduledBot", forKey: .type)
             try container.encode(schedule, forKey: .schedule)
+        case let .reviewChosenBot(project, bot):
+            try container.encode("reviewChosenBot", forKey: .type)
+            try container.encode(project, forKey: .project)
+            try container.encode(bot, forKey: .bot)
         case let .editCommands(project):
             try container.encode("editCommands", forKey: .type)
             try container.encode(project, forKey: .project)

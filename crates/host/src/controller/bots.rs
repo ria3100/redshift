@@ -447,7 +447,7 @@ impl State {
                 {
                     self.agree(&project, &shown.folder, &shown.read);
                     match shown.purpose {
-                        BotSheetPurpose::AgreeForSchedule => self.show_schedules(at, None),
+                        BotSheetPurpose::AgreeForSchedule => self.agreed_for_schedule(at),
                         BotSheetPurpose::AgreeToAsk { .. } => self.go_on_asking(at, &shown.id),
                         _ => self.begin_with(at, &project, &shown),
                     }

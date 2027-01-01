@@ -34,7 +34,7 @@ use super::bots::{copy_of, look_of, own_look, real, refuses_auto};
 use super::clearing::{count_there, make_room_soon};
 use super::looking::Group;
 use super::notices::Notice;
-use super::question::About;
+use super::question::{About, is_with};
 use super::screen::{Screen, ScreenId};
 use super::{From, Message, State, now, refresh_soon, report_error, with, worktree_of};
 use crate::bots::{self, Found, Home, Read};
@@ -45,9 +45,10 @@ use crate::work::{self, spawn};
 use redshift_i18n as i18n;
 use redshift_protocol::contract::Action;
 use redshift_protocol::contract::{
-    BotItem, BotSheetPurpose, ModelItem, RunResult, ScheduleAgent, ScheduleBot, ScheduleDraft,
-    ScheduleEfforts, ScheduleItem, ScheduleList, SchedulePart, ScheduleProject, ScheduleRefused,
-    ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace, SkipReason, SkippedTimes,
+    BotChoice, BotItem, BotSheetPurpose, ModelItem, RunResult, ScheduleAgent, ScheduleBot,
+    ScheduleDraft, ScheduleEfforts, ScheduleItem, ScheduleList, SchedulePart, ScheduleProject,
+    ScheduleRefused, ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace, SkipReason,
+    SkippedTimes,
 };
 use redshift_protocol::message::ToScreen;
 
@@ -119,7 +120,8 @@ fn auto_with_bot(agent: &AgentId) -> String {
 struct Examined {
     has_folder: bool,
     has_commit: bool,
-    bot: Result<Read, String>,
+    /// `None` if it needs none.
+    bot: Option<Result<Read, String>>,
     /// How many worktrees of the schedule are there.
     worktrees: usize,
 }
@@ -263,6 +265,12 @@ impl State {
             Action::ReviewScheduledBot { schedule } => {
                 self.review_bot(at, &schedule);
                 self.reveal_sidebar(at);
+            }
+            Action::ReviewChosenBot { project, bot } => {
+                let has_sheet = |screen: &Screen| screen.schedule_sheet.is_some();
+                if self.screens.get(at).is_some_and(has_sheet) {
+                    self.review(at, project, bot, BotSheetPurpose::AgreeForSchedule);
+                }
             }
             Action::CloseSchedule { sheet } => {
                 if let Some(screen) = self.screens.get_mut(at) {
@@ -451,11 +459,10 @@ impl State {
             self.note(id, Some(Obstacle::NoProject), cause);
             return;
         };
-        let home = match &plan.bot {
-            BotRef::Own(_) => Home::Own(profile::bots()),
-            BotRef::Project(_) => Home::Project(folder.clone()),
-        };
-        let bot = plan.bot.folder().to_owned();
+        let bot = plan.bot.as_ref().map(|bot| match bot {
+            BotRef::Own(name) => (Home::Own(profile::bots()), name.clone()),
+            BotRef::Project(name) => (Home::Project(folder.clone()), name.clone()),
+        });
         if cause.is_some() {
             self.scheduling.begins.insert(id.to_owned());
         }
@@ -472,12 +479,14 @@ impl State {
                 has_folder: folder.is_dir(),
                 has_commit: work::repository(&folder)
                     .is_some_and(|repository| repository.has_commit()),
-                bot: bots::read(&home, &bot).map_err(|problem| {
-                    if problem.is_missing() {
-                        tr!("schedules-bot-gone")
-                    } else {
-                        problem.text()
-                    }
+                bot: bot.map(|(home, name)| {
+                    bots::read(&home, &name).map_err(|problem| {
+                        if problem.is_missing() {
+                            tr!("schedules-bot-gone")
+                        } else {
+                            problem.text()
+                        }
+                    })
                 }),
             }
         };
@@ -514,8 +523,8 @@ impl State {
         {
             return;
         }
-        let obstacle = match (obstacle, examined.bot) {
-            (None, Ok(read)) => match self.begin_run(id, cause, &read) {
+        let obstacle = match (obstacle, examined.bot.transpose()) {
+            (None, Ok(read)) => match self.begin_run(id, cause, read.as_ref()) {
                 Ok(()) => return,
                 Err(obstacle) => Some(obstacle),
             },
@@ -535,11 +544,10 @@ impl State {
         if !examined.has_commit {
             return Some(Obstacle::NoRepository);
         }
-        let read = match &examined.bot {
-            Ok(read) => read,
-            Err(reason) => return Some(Obstacle::Bot(reason.clone())),
-        };
-        if let BotRef::Project(folder) = &plan.bot {
+        if let Some(Err(reason)) = &examined.bot {
+            return Some(Obstacle::Bot(reason.clone()));
+        }
+        if let (Some(BotRef::Project(folder)), Some(Ok(read))) = (&plan.bot, &examined.bot) {
             let agreed = project.bots.get(folder).and_then(|bot| bot.agreed.as_ref());
             if agreed != Some(&read.mark) {
                 let again = agreed.is_some();
@@ -652,21 +660,22 @@ impl State {
 
     /// Begins a session for the schedule once it is saved that it runs: after a crash it is not begun
     /// again.
-    fn begin_run(&mut self, id: &str, cause: Cause, read: &Read) -> Result<(), Obstacle> {
+    fn begin_run(&mut self, id: &str, cause: Cause, read: Option<&Read>) -> Result<(), Obstacle> {
         let now = now();
         let schedule = self.scheduling.kept.get(id).ok_or(Obstacle::NoProject)?;
         let project = self
             .workspace
             .project(&schedule.plan.project)
             .ok_or(Obstacle::NoProject)?;
-        let title = title_of(&visible(&schedule.plan.instruction));
-        let beginning = match &schedule.plan.bot {
-            BotRef::Own(folder) => Beginning::own(folder, title),
-            BotRef::Project(folder) => {
-                Beginning::project(copy_of(folder, read, &look_of(project, folder)), title)
+        let title = schedule_name(schedule);
+        let (beginning, copied) = match (&schedule.plan.bot, read) {
+            (Some(BotRef::Project(folder)), Some(read)) => {
+                let copy = copy_of(folder, read, &look_of(project, folder));
+                (Beginning::project(copy, title), Some(read))
             }
+            (Some(bot), _) => (Beginning::own(bot.folder(), title), None),
+            (None, _) => (Beginning::alone(title), None),
         };
-        let is_copy = matches!(schedule.plan.bot, BotRef::Project(_));
         let text = schedule.plan.instruction.clone();
         let session = self
             .workspace
@@ -676,12 +685,10 @@ impl State {
             schedule.begin(cause, &session, now);
         }
         self.scheduling.begins.insert(id.to_owned());
-        let copied = if is_copy {
+        let copied = copied.map_or(Ok(()), |read| {
             self.store
                 .save_bot_files(Whose::Session(&session), read.skill_files())
-        } else {
-            Ok(())
-        };
+        });
         let saved = copied.and_then(|()| self.save_schedules());
         let id = id.to_owned();
         self.once_saved(
@@ -858,10 +865,6 @@ impl State {
             && self.scheduling.kept.get(id).is_some_and(|it| it.on)
     }
 
-    pub(super) fn schedule_name(&self, schedule: &Schedule) -> String {
-        self.bot_item(schedule).name
-    }
-
     /// The user was told about the schedule, on a screen that is there.
     pub(super) fn note_told(&mut self, id: &str, notice: &Notice) {
         self.scheduling.notified.insert(notification_of(id));
@@ -999,9 +1002,6 @@ impl State {
         let Some(project) = self.workspace.project(&draft.project) else {
             return refusal(SchedulePart::Project, tr!("schedules-incomplete"));
         };
-        if draft.bot.is_empty() {
-            return refusal(SchedulePart::Bot, tr!("schedules-incomplete"));
-        }
         let before = draft.schedule.as_ref();
         let before = before.and_then(|id| Some(&self.scheduling.kept.get(id)?.plan.trigger));
         let trigger = match chosen_trigger(&draft.trigger, before, now()) {
@@ -1031,11 +1031,13 @@ impl State {
             return refusal(SchedulePart::Mode, auto_with_bot(&agent));
         }
         let plan = Plan {
-            bot: if draft.is_of_project {
-                BotRef::Project(draft.bot.clone())
-            } else {
-                BotRef::Own(draft.bot.clone())
-            },
+            bot: draft.bot.as_ref().map(|bot| {
+                if bot.is_of_project {
+                    BotRef::Project(bot.folder.clone())
+                } else {
+                    BotRef::Own(bot.folder.clone())
+                }
+            }),
             project: draft.project.clone(),
             instruction: draft.instruction.trim().to_owned(),
             place: RunPlace::Worktree,
@@ -1056,6 +1058,16 @@ impl State {
             let id = schedule.id.clone();
             self.scheduling.kept.all.push(schedule);
             Ok((id, None))
+        }
+    }
+
+    /// The user agreed to the files of a bot, in the list or above the editor, which stays.
+    pub(super) fn agreed_for_schedule(&mut self, at: ScreenId) {
+        let screen = self.screens.get(at);
+        if screen.is_some_and(|screen| screen.schedule_sheet.is_some()) {
+            self.look_at_schedules();
+        } else {
+            self.show_schedules(at, None);
         }
     }
 
@@ -1144,33 +1156,33 @@ impl State {
         let Some(schedule) = self.scheduling.kept.get(id) else {
             return;
         };
-        if let BotRef::Project(folder) = &schedule.plan.bot {
+        if let Some(BotRef::Project(folder)) = &schedule.plan.bot {
             let (project, folder) = (schedule.plan.project.clone(), folder.clone());
             self.review(at, project, folder, BotSheetPurpose::AgreeForSchedule);
         }
     }
 
-    fn bot_item(&self, schedule: &Schedule) -> BotItem {
-        let project = self.workspace.project(&schedule.plan.project);
-        let folder = schedule.plan.bot.folder();
+    fn bot_item(&self, project: &str, bot: &BotRef) -> ScheduleBot {
+        let project = self.workspace.project(project);
+        let folder = bot.folder();
         let name = |found: Option<&Found>| {
             let head = found.and_then(|found| found.bot.as_ref().ok());
             head.map_or_else(|| visible(folder).into_owned(), |bot| bot.name.clone())
         };
-        match &schedule.plan.bot {
+        match bot {
             BotRef::Own(_) => {
                 let look = own_look(&self.workspace, folder);
-                snapshot::bot(folder, &name(self.bots.own(folder)), &look)
+                schedule_bot(
+                    None,
+                    snapshot::bot(folder, &name(self.bots.own(folder)), &look),
+                )
             }
             BotRef::Project(_) => {
                 let look = project.map_or_default(|project| look_of(project, folder));
                 let read = project.and_then(|project| self.scheduling.grounds.get(&project.id));
                 let bots = read.map_or_else(|| self.bots.of(project), |ground| &ground.bots);
-                snapshot::bot(
-                    folder,
-                    &name(bots.iter().find(|bot| bot.folder == folder)),
-                    &look,
-                )
+                let found = bots.iter().find(|bot| bot.folder == folder);
+                schedule_bot(project, snapshot::bot(folder, &name(found), &look))
             }
         }
     }
@@ -1191,14 +1203,7 @@ impl State {
         }
         let only = screen.only.as_ref();
         let is_shown = |schedule: &&Schedule| {
-            only.is_none_or(|(project, bot)| {
-                schedule.plan.bot.folder() == bot
-                    && match (&schedule.plan.bot, project) {
-                        (BotRef::Own(_), None) => true,
-                        (BotRef::Project(_), Some(project)) => schedule.plan.project == *project,
-                        _ => false,
-                    }
-            })
+            only.is_none_or(|(project, bot)| is_with(schedule, project.as_deref(), bot))
         };
         let all = self.scheduling.kept.all.iter().filter(is_shown);
         Some(ScheduleList {
@@ -1235,9 +1240,11 @@ impl State {
         Some(ScheduleSheet {
             id: sheet.id.clone(),
             item: edited.map(|schedule| self.schedule_item(schedule)),
-            is_of_project: of_project.is_some(),
+            bot: only.map(|(project, bot)| BotChoice {
+                folder: bot.clone(),
+                is_of_project: project.is_some(),
+            }),
             project: of_project.or_else(current),
-            bot: only.map(|(_, bot)| bot.clone()),
             projects: self.schedule_projects(),
             agents: self.schedule_agents(),
             default_agent: self.agents.first_bot().into(),
@@ -1253,8 +1260,8 @@ impl State {
         let obstacle = self.scheduling.obstacles.get(&schedule.id);
         ScheduleItem {
             id: schedule.id.clone(),
-            bot: self.bot_item(schedule),
-            is_of_project: matches!(plan.bot, BotRef::Project(_)),
+            name: schedule_name(schedule),
+            bot: (plan.bot.as_ref()).map(|bot| self.bot_item(&plan.project, bot)),
             project: plan.project.clone(),
             project_name: project.map(|project| project.name.clone()),
             instruction: plan.instruction.clone(),
@@ -1316,20 +1323,19 @@ impl State {
     }
 
     fn schedule_projects(&self) -> Vec<ScheduleProject> {
-        let entry = |found: &Found, is_of_project, look| {
+        let entry = |found: &Found, project: Option<&Project>, look| {
             let bot = found.bot.as_ref().ok()?;
-            Some(ScheduleBot {
-                is_of_project,
-                bot: snapshot::bot(&found.folder, &bot.name, &look),
-            })
+            let item = snapshot::bot(&found.folder, &bot.name, &look);
+            Some(schedule_bot(project, item))
         };
         let of = |project: &Project| {
             let ground = self.scheduling.grounds.get(&project.id);
             let theirs = ground.into_iter().flat_map(|ground| &ground.bots);
-            let theirs = theirs.filter_map(|bot| entry(bot, true, look_of(project, &bot.folder)));
+            let theirs =
+                theirs.filter_map(|bot| entry(bot, Some(project), look_of(project, &bot.folder)));
             let own = self.bots.own.iter();
             let own =
-                own.filter_map(|bot| entry(bot, false, own_look(&self.workspace, &bot.folder)));
+                own.filter_map(|bot| entry(bot, None, own_look(&self.workspace, &bot.folder)));
             ScheduleProject {
                 id: project.id.clone(),
                 name: project.name.clone(),
@@ -1401,6 +1407,24 @@ impl State {
                 (tr!("schedules-lost-title"), tr!("schedules-lost"))
             });
         }
+    }
+}
+
+/// How the user finds it again: the first line of what it says.
+pub(super) fn schedule_name(schedule: &Schedule) -> String {
+    title_of(&visible(&schedule.plan.instruction))
+}
+
+/// A bot of the project, or one of the user's own.
+fn schedule_bot(project: Option<&Project>, bot: BotItem) -> ScheduleBot {
+    let is_agreed = project.is_none_or(|project| {
+        let entry = project.bots.get(&bot.id);
+        entry.is_some_and(|entry| entry.agreed.is_some())
+    });
+    ScheduleBot {
+        is_of_project: project.is_some(),
+        is_agreed,
+        bot,
     }
 }
 
@@ -1507,7 +1531,7 @@ mod tests {
         fn new() -> Self {
             let (mut state, data) = with_sessions();
             let plan = Plan {
-                bot: BotRef::Own("checker".into()),
+                bot: Some(BotRef::Own("checker".into())),
                 project: state.workspace.projects[0].id.clone(),
                 instruction: "Look".into(),
                 place: RunPlace::Worktree,
@@ -1616,7 +1640,11 @@ mod tests {
         ] {
             app.edit(|entry| entry.plan.instruction = instruction.into());
             on(|state| {
-                assert!(state.begin_run(&app.schedule, Cause::Hand, &read).is_ok());
+                assert!(
+                    state
+                        .begin_run(&app.schedule, Cause::Hand, Some(&read))
+                        .is_ok()
+                );
                 let session = state.workspace.begun_by(&app.schedule).next().unwrap();
                 assert_eq!(session.title, title);
             });
@@ -1850,8 +1878,10 @@ mod tests {
         ScheduleDraft {
             id: "d".into(),
             schedule: Some(item.id),
-            bot: item.bot.id,
-            is_of_project: item.is_of_project,
+            bot: item.bot.map(|bot| BotChoice {
+                folder: bot.bot.id,
+                is_of_project: bot.is_of_project,
+            }),
             project: item.project,
             instruction: item.instruction,
             trigger: item.trigger,
@@ -1862,18 +1892,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_schedule_without_a_bot_begins_a_session_without_one() {
+        let app = App::new();
+        app.edit(|entry| entry.finish("a", Ending::Done, 1));
+        let mut draft = draft(&app);
+        draft.bot = None;
+        assert!(on(|state| state.keep_schedule(&draft)).is_ok());
+        let found = || Examined {
+            has_folder: true,
+            has_commit: true,
+            bot: None,
+            worktrees: 0,
+        };
+        on(|state| {
+            let entry = state.scheduling.kept.get(&app.schedule).unwrap();
+            assert_eq!(state.obstacle(entry, &found()), None);
+            state.examined(&app.schedule, Some(Cause::Hand), found());
+            let session = state.workspace.begun_by(&app.schedule).next().unwrap();
+            assert_eq!((&session.bot, &session.project_bot), (&None, &None));
+            state.drop_schedules(|entry| is_with(entry, None, "checker"));
+        });
+        assert!(is_there(&app), "the bot is none of its");
+    }
+
     type Change = fn(&mut ScheduleDraft);
 
     #[test]
     fn a_draft_is_refused_with_where_that_can_be_changed() {
         let app = App::new();
-        let ways: [(Change, SchedulePart); 9] = [
+        let ways: [(Change, SchedulePart); 8] = [
             (
                 |it| it.instruction = " \n".into(),
                 SchedulePart::Instruction,
             ),
             (|it| it.project = "gone".into(), SchedulePart::Project),
-            (|it| it.bot.clear(), SchedulePart::Bot),
             (
                 |it| it.trigger = ScheduleTrigger::Every { minutes: 29 },
                 SchedulePart::Time,
@@ -2029,7 +2082,7 @@ mod tests {
             Examined {
                 has_folder: true,
                 has_commit: true,
-                bot: Ok(bots::read(&home, "checker").unwrap()),
+                bot: Some(Ok(bots::read(&home, "checker").unwrap())),
                 worktrees: self.there(),
             }
         }

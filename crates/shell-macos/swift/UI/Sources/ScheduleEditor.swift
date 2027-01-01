@@ -24,13 +24,9 @@ private struct Choices: Equatable {
         }
     }
 
-    struct Bot: Hashable {
-        let folder: String
-        let isOfProject: Bool
-    }
-
     var project = ""
-    var bot: Bot?
+    /// Without one the agent works alone.
+    var bot: BotChoice?
     var instruction = ""
     var when = When.days
     var days = workdays
@@ -45,12 +41,12 @@ private struct Choices: Equatable {
     init(_ sheet: ScheduleSheet) {
         guard let item = sheet.item else {
             project = sheet.project ?? sheet.projects.first?.id ?? ""
-            bot = sheet.bot.map { Bot(folder: $0, isOfProject: sheet.isOfProject) }
+            bot = sheet.bot
             begin(with: sheet.agents.first { $0.id == sheet.defaultAgent }, sheet.defaultAgent)
             return
         }
         project = item.project
-        bot = Bot(folder: item.bot.id, isOfProject: item.isOfProject)
+        bot = item.bot?.choice
         instruction = item.instruction
         agent = item.agent
         model = item.model
@@ -86,14 +82,17 @@ private struct Choices: Equatable {
 /// Edits a schedule, or makes a new one. Rust closes it when the draft is saved.
 struct ScheduleEditor: View {
     let latest: () -> ScheduleSheet
+    /// The files of a bot, to agree to them.
+    @Binding var agreement: BotSheet?
     let send: (Action) -> Void
     @State private var choices: Choices
     /// The draft that is being saved.
     @State private var saving: String?
     @State private var refused: ScheduleRefused?
 
-    init(sheet: ScheduleSheet, latest: @escaping () -> ScheduleSheet, send: @escaping (Action) -> Void) {
+    init(sheet: ScheduleSheet, latest: @escaping () -> ScheduleSheet, agreement: Binding<BotSheet?>, send: @escaping (Action) -> Void) {
         self.latest = latest
+        _agreement = agreement
         self.send = send
         _choices = State(initialValue: Choices(sheet))
     }
@@ -133,6 +132,9 @@ struct ScheduleEditor: View {
             self.refused = refused
         }
         .onChange(of: choices) { refused = nil }
+        .sheet(item: $agreement) { shown in
+            BotAgreement(sheet: shown, project: sheet.projects.first { $0.id == shown.project }?.name ?? "", send: send)
+        }
     }
 
     /// Why the draft was not saved, below what the user can change about that.
@@ -161,16 +163,15 @@ struct ScheduleEditor: View {
                     }
                     .fixedSize()
                 }
-                SettingsRow(L10n.schedulesBot, description: bots.isEmpty ? L10n.schedulesNoBots : nil) {
+                SettingsRow(L10n.schedulesBot, description: needsReview ? L10n.schedulesBotOfProject : nil) {
                     Picker(L10n.schedulesBot, selection: $choices.bot) {
-                        if let bot = choices.bot {
-                            if !bots.contains(bot) { Text(verbatim: bot.folder).tag(Choices.Bot?.some(bot)) }
-                        } else {
-                            Text(verbatim: "–").tag(Choices.Bot?.none)
+                        Text(L10n.schedulesBotNone).tag(BotChoice?.none)
+                        if let bot = choices.bot, !bots.contains(bot) {
+                            Text(verbatim: bot.folder).tag(BotChoice?.some(bot))
                         }
                         ForEach(project?.bots ?? [], id: \.choice) { bot in
                             Label { Text(verbatim: bot.bot.name) } icon: { Image(systemName: bot.bot.symbol.name) }
-                                .tag(Choices.Bot?.some(bot.choice))
+                                .tag(BotChoice?.some(bot.choice))
                         }
                     }
                     .fixedSize()
@@ -179,11 +180,23 @@ struct ScheduleEditor: View {
             .onChange(of: choices.project) {
                 if let bot = choices.bot, bot.isOfProject, !bots.contains(bot) { choices.bot = nil }
             }
-            refusal(.project, .bot)
+            if needsReview, let bot = choices.bot {
+                Button(L10n.schedulesReview) { send(.reviewChosenBot(project: choices.project, bot: bot.folder)) }
+                    .buttonStyle(.normal)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            refusal(.project)
         }
     }
 
-    private var bots: [Choices.Bot] { project?.bots.map(\.choice) ?? [] }
+    private var bots: [BotChoice] { project?.bots.map(\.choice) ?? [] }
+
+    /// It comes with the repository, and the user has not agreed to its files, or to these.
+    private var needsReview: Bool {
+        guard let chosen = project?.bots.first(where: { $0.choice == choices.bot }) else { return false }
+        let isKnownToWait = item.map { $0.canReview && $0.project == choices.project && $0.bot?.choice == choices.bot }
+        return !chosen.isAgreed || isKnownToWait == true
+    }
 
     private var time: some View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
@@ -355,7 +368,7 @@ struct ScheduleEditor: View {
         saving = id
         refused = nil
         send(.saveSchedule(draft: ScheduleDraft(
-            id: id, schedule: item?.id, bot: choices.bot?.folder ?? "", isOfProject: choices.bot?.isOfProject ?? false, project: choices.project,
+            id: id, schedule: item?.id, bot: choices.bot, project: choices.project,
             instruction: choices.instruction, trigger: choices.trigger, agent: choices.agent, model: choices.model,
             effort: choices.effort, mode: choices.mode
         )))
@@ -429,5 +442,5 @@ private struct IntervalPicker: View {
 }
 
 extension ScheduleBot {
-    fileprivate var choice: Choices.Bot { Choices.Bot(folder: bot.id, isOfProject: isOfProject) }
+    fileprivate var choice: BotChoice { BotChoice(folder: bot.id, isOfProject: isOfProject) }
 }
