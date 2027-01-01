@@ -199,7 +199,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   the end.
 - **Only the rows around what shows are placed** (`RowList` in `Conversation.swift`), so a long conversation costs no more
   than a short one. `RowsLayout` puts them around one row whose place is given, and leaves room for the others: as high as they
-  were drawn, or a guess. So rows come and go without moving what shows or changing the whole height, which the momentum of
+  were drawn, or a guess. Which row that is changes as the user scrolls; its place then comes from the layout (`RowPlaces`), never
+  from what a view measured, which is rounded to pixels and would move everything a little each time. So rows come and go without moving what shows or changing the whole height, which the momentum of
   a scroll and the scroll bar would not bear; the room is corrected only while nothing scrolls. When the width changes, the row
   at the top of what shows stays, at the same part of its height. After a leap by the scroll bar nothing shows for a moment.
   Text that was selected is no longer when its row is more than three heights of the view away. What a row has to remember

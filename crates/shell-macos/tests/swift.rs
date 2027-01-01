@@ -166,6 +166,18 @@ fn a_part_of_a_text_tells_its_height() {
 }
 
 #[test]
+fn rows_stay_when_another_of_them_holds_the_place() {
+    let program = build(
+        "row-places",
+        "Sources/RowPlaces.swift",
+        "RowPlacesTest.swift",
+    );
+    let output = Command::new(&program).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{said}");
+}
+
+#[test]
 fn text_gets_the_size_that_the_user_chose() {
     let program = build(
         "text-sizes",

@@ -5,6 +5,7 @@
 import AppKit
 import DesignSystem
 import SwiftUI
+import Synchronization
 
 /// Something in a row that can be pressed.
 enum RowPart: Hashable {
@@ -190,21 +191,6 @@ private func guessedHeight(of row: ChatRow) -> CGFloat {
     return CGFloat(max(lines, 1)) * guessedLine
 }
 
-/// Where the placed rows are: everything else follows from the place of one of them, so rows can
-/// come and go around it while what shows stays where it is, also in the middle of a scroll.
-private nonisolated struct Anchor: Equatable {
-    var row: UInt32
-    var top: CGFloat
-    /// What of it was above what shows, how high it was, and how wide the rows and how large their text
-    /// were. With others that part of it stays where it is, since all heights change.
-    var above: CGFloat = 0
-    var height: CGFloat = 0
-    var width: CGFloat = 0
-    var sizes = TextSizes()
-    /// The height of the whole conversation, `nil` when it ends with the last placed row.
-    var whole: CGFloat?
-}
-
 /// The rows of one conversation, and where the keyboard is in them. Its views are told only of rows
 /// that come and go; a row tells of itself.
 ///
@@ -239,17 +225,16 @@ final class RowList {
     private var lower = 0
     /// `nil` through the last row, also as more come.
     private var upper: Int?
-    fileprivate private(set) var anchor = Anchor(row: 0, top: 0)
+    fileprivate private(set) var anchor = Anchor(row: 0, top: 0, sizes: TextSizes())
+    @ObservationIgnored fileprivate let laidOut = LaidOut()
     /// Looks again at which rows have to be placed.
     @ObservationIgnored var check: () -> Void = {}
     @ObservationIgnored private var checks = false
     /// How high the rows were drawn that had been guessed, and what the guesses were.
     @ObservationIgnored private var drawn: CGFloat = 0
     @ObservationIgnored private var guessed: CGFloat = 0
-    /// Where the rows begin in what is scrolled, how wide they are and how large their text is.
+    /// Where the rows begin in what is scrolled.
     @ObservationIgnored fileprivate(set) var origin: CGFloat = 0
-    @ObservationIgnored fileprivate var width: CGFloat = 0
-    @ObservationIgnored fileprivate var sizes = TextSizes()
     /// The rows are about to move, all of them.
     @ObservationIgnored private(set) var isMoving = false
     /// They have, so that what shows has to be scrolled to stay where it is.
@@ -362,7 +347,7 @@ final class RowList {
     private func put(_ range: Range<Int>) {
         setPlaced(range)
         let whole = upper.map { _ in room(0 ..< rows.count) }
-        anchor = Anchor(row: placed.first?.id ?? 0, top: room(0 ..< lower), whole: whole)
+        anchor = Anchor(row: placed.first?.id ?? 0, top: room(0 ..< lower), sizes: TextSizes(), whole: whole)
     }
 
     private func setPlaced(_ range: Range<Int>) {
@@ -375,7 +360,7 @@ final class RowList {
 
     /// How much of the conversation a row takes. The guesses are off about as much as they were before.
     private func room(_ model: RowModel) -> CGFloat {
-        (model.height ?? model.guess * (guessed > 0 ? drawn / guessed : 1)) + Spacing.large
+        (model.height ?? (model.guess * (guessed > 0 ? drawn / guessed : 1)).rounded()) + Spacing.large
     }
 
     private func room(_ range: Range<Int>) -> CGFloat { rows[range].reduce(0) { $0 + room($1) } }
@@ -415,11 +400,10 @@ final class RowList {
         anchor = fixed
     }
 
-    private func anchor(at top: CGFloat) -> Anchor? {
+    private func anchor(at top: CGFloat) -> Anchor<TextSizes>? {
         guard let row = placed.last(where: { $0.top.map { $0 <= top } ?? false }) ?? placed.first,
-              let rowTop = row.top, let height = row.height else { return nil }
-        let above = min(max(top - rowTop, 0), height)
-        return Anchor(row: row.id, top: rowTop, above: above, height: height, width: width, sizes: sizes, whole: anchor.whole)
+              row.top != nil else { return nil }
+        return laidOut.places?.anchor(at: row.id, top: top, whole: anchor.whole)
     }
 
     /// Places the rows that should be about there, only as many as show, so that they do soon.
@@ -432,7 +416,7 @@ final class RowList {
         // The rows that were placed and are again go elsewhere.
         for model in placed { model.top = nil }
         setPlaced(row ..< min(row + shown, rows.count))
-        anchor = Anchor(row: rows[row].id, top: max(top, 0), whole: upper == nil ? nil : whole)
+        anchor = Anchor(row: rows[row].id, top: max(top, 0), sizes: TextSizes(), whole: upper == nil ? nil : whole)
     }
 
     /// Makes the room around the placed rows fit when it does not. Returns how far that moves them, if it does.
@@ -512,7 +496,7 @@ final class RowList {
                 put(max(rows.count - firstRows, 0) ..< rows.count)
             } else if index(of: anchor.row).map({ $0 < lower }) ?? true, let first = placed.first {
                 anchor.row = first.id
-                anchor.top = first.top ?? room(0 ..< lower)
+                anchor.top = first.top.map { laidOut.places?.top(of: first.id) ?? $0 } ?? room(0 ..< lower)
             }
         }
         if finding != nil { markFound() }
@@ -693,7 +677,7 @@ struct RowsView: View, Equatable {
     nonisolated static func == (a: RowsView, b: RowsView) -> Bool { a.list === b.list }
 
     var body: some View {
-        RowsLayout(anchor: list.anchor, sizes: sizes, spacing: Spacing.large) {
+        RowsLayout(anchor: list.anchor, sizes: sizes, spacing: Spacing.large, laidOut: list.laidOut) {
             ForEach(list.placed, id: \.id) { model in
                 RowView(model: model, actions: actions).equatable()
                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(rowsSpace)) }) { list.drew(model, $0) }
@@ -703,11 +687,7 @@ struct RowsView: View, Equatable {
             }
         }
         .coordinateSpace(.named(rowsSpace))
-        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(conversationSpace)) }) {
-            list.origin = $0.minY
-            list.width = $0.width
-        }
-        .onChange(of: sizes, initial: true) { list.sizes = sizes }
+        .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(conversationSpace)).minY }) { list.origin = $0 }
     }
 }
 
@@ -719,40 +699,39 @@ private nonisolated struct RowKey: LayoutValueKey {
     static let defaultValue: UInt32 = 0
 }
 
-/// Puts rows one under another, all from where one of them is.
+/// Where the rows were placed last.
+private nonisolated final class LaidOut: Sendable {
+    private let last = Mutex<RowPlaces<TextSizes>?>(nil)
+
+    var places: RowPlaces<TextSizes>? {
+        get { last.withLock { $0 } }
+        set { last.withLock { $0 = newValue } }
+    }
+}
+
 private nonisolated struct RowsLayout: Layout {
-    let anchor: Anchor
+    let anchor: Anchor<TextSizes>
     let sizes: TextSizes
     let spacing: CGFloat
+    let laidOut: LaidOut
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         let width = proposal.replacingUnspecifiedDimensions().width
-        let end = tops(subviews, width: width).last ?? 0
+        let end = places(subviews, width: width).end
         return CGSize(width: width, height: anchor.whole.map { max($0, end) } ?? end)
     }
 
     func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
         let size = ProposedViewSize(width: bounds.width, height: nil)
-        for (row, top) in zip(subviews, tops(subviews, width: bounds.width)) {
-            row.place(at: CGPoint(x: bounds.minX, y: bounds.minY + top), proposal: size)
+        let places = places(subviews, width: bounds.width)
+        for (view, row) in zip(subviews, places.rows) {
+            view.place(at: CGPoint(x: bounds.minX, y: bounds.minY + row.top), proposal: size)
         }
+        laidOut.places = places
     }
 
-    /// Where each row begins, and where the last one ends.
-    private func tops(_ rows: Subviews, width: CGFloat) -> [CGFloat] {
-        var tops: [CGFloat] = []
-        var top: CGFloat = 0
-        var shift = anchor.top
-        for row in rows {
-            let height = row.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
-            if row[RowKey.self] == anchor.row {
-                shift = anchor.top - top
-                if anchor.height > 0, abs(anchor.width - width) > 0.5 || anchor.sizes != sizes { shift += anchor.above * (1 - height / anchor.height) }
-            }
-            tops.append(top)
-            top += height + spacing
-        }
-        tops.append(max(top - spacing, 0))
-        return tops.map { $0 + shift }
+    private func places(_ rows: Subviews, width: CGFloat) -> RowPlaces<TextSizes> {
+        let size = ProposedViewSize(width: width, height: nil)
+        return RowPlaces(rows.map { ($0[RowKey.self], $0.sizeThatFits(size).height) }, from: anchor, width: width, sizes: sizes, spacing: spacing)
     }
 }
