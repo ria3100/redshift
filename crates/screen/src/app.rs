@@ -489,6 +489,7 @@ impl App {
                 let Some((on, action)) = self.in_sidebar(on, action, does) else {
                     return;
                 };
+                self.awaits_begin(&on, &action);
                 match action {
                     Action::SelectSession { session } if self.changes_front(&on) => {
                         self.go(&on, session, now, does);
@@ -737,7 +738,7 @@ impl App {
                 }
                 connection::Effect::Pass(mut message) => {
                     self.arrange(&mut message, now, does);
-                    self.look_who_refused(&HostId::Own, &message, now, does);
+                    self.look_what_came_of(&HostId::Own, &message, now, does);
                     leaves = self.own.hear(*message, does);
                     continue;
                 }
@@ -887,9 +888,15 @@ impl App {
             answering.opened(self.in_window().guard(), now);
             self.answering = answering;
         }
-        let front = self.in_window();
+        let (host, front) = match command {
+            Command::RemoveProject(host, _) => match self.screen_of(host) {
+                Some(screen) => (host.clone(), screen),
+                None => return Item::default(),
+            },
+            _ => (self.front(), self.in_window()),
+        };
         let seen = Seen {
-            is_open: if self.front() == HostId::Own {
+            is_open: if host == HostId::Own {
                 self.is_open()
             } else {
                 front.is_welcome()
@@ -907,6 +914,20 @@ impl App {
 
     /// What is in the menu of `list` when it opens now.
     pub fn rows(&self, list: List) -> Vec<Row> {
+        if list == List::Projects {
+            let others = self.far_screens();
+            let all: Vec<_> = std::iter::once((HostId::Own, &self.own))
+                .chain(others)
+                .collect();
+            let all: Vec<_> = (all.iter())
+                .map(|(host, screen)| menus::OfHost {
+                    host,
+                    machine: self.sidebar.label(host),
+                    menus: screen.menus(),
+                })
+                .collect();
+            return menus::project_rows(&all);
+        }
         let front = self.in_window();
         menus::rows(list, front.menus(), front.asked())
     }
@@ -932,7 +953,10 @@ impl App {
         let mut answering = std::mem::take(&mut self.answering);
         let actions = command.actions(self.in_window().menus(), &mut answering);
         self.answering = answering;
-        let front = self.front();
+        let front = match command {
+            Command::RemoveProject(host, _) => host.clone(),
+            _ => self.front(),
+        };
         let all = actions.into_iter().map(|action| (front.clone(), action));
         all.collect()
     }

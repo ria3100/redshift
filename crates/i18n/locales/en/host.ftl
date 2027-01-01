@@ -14,6 +14,7 @@ host-refused-no-file = There is no such file, or it can’t be shown.
 host-refused-outside = Only files in the folder of the session can be shown.
 host-refused-too-large = That is too large to send.
 host-refused-not-connected = That cannot be done while there is no connection with the machine.
+host-refused-only-there = The page can only be opened on that machine.
 host-silent-title = Redshift is not responding
 host-silent-message = The part of Redshift that runs the agents does not answer. It may recover if you wait. Stopping it interrupts agents at work and running commands. The conversations are kept, but the last part may be lost.
 host-silent-shared = Connections from other machines are lost too.

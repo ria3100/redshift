@@ -3249,6 +3249,10 @@
           "id": "text",
           "question": "Question"
         },
+        "began": {
+          "number": "u32",
+          "session": "text"
+        },
         "callUser": {},
         "closePanel": {
           "panel": "SidePanel"

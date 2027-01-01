@@ -349,6 +349,8 @@ struct State {
     workspace: Workspace,
     /// Sessions opened or worked in since launch.
     lives: HashMap<String, Live>,
+    /// The number of the action that goes on, as its screen counts them, or else 0.
+    acting: u32,
     drafts: Drafting,
     branches: Branches,
     /// The projects whose folder was not there when the branches were read.
@@ -798,6 +800,7 @@ impl State {
             screens: Screens::new(workspace.selected.clone()),
             workspace,
             lives: HashMap::new(),
+            acting: 0,
             drafts: Drafting::default(),
             branches: Branches::new(),
             missing: HashSet::new(),
@@ -1042,7 +1045,10 @@ impl State {
     /// Shows something on the screen, or outside of the app; for some of it the user is asked first.
     fn show(&mut self, at: ScreenId, action: Action) {
         let what = match action {
-            Action::AddProject => return self.ask_user(at, About::AddProject),
+            Action::AddProject => {
+                let number = self.acting;
+                return self.ask_user(at, About::AddProject { number });
+            }
             Action::ChooseProjectFolder { project } => return self.choose_moved(at, project),
             Action::ChooseFiles { session } => {
                 return self.ask_user(at, About::Attach { session });
@@ -1451,6 +1457,14 @@ impl State {
         self.workspace.current_project(self.screens.selected(at))
     }
 
+    /// Does what belongs to the action of that number, also if it comes later.
+    fn as_part_of<R>(&mut self, number: u32, act: impl FnOnce(&mut Self) -> R) -> R {
+        let before = std::mem::replace(&mut self.acting, number);
+        let done = act(self);
+        self.acting = before;
+        done
+    }
+
     /// Selects a new session on the screen, and returns its ID. `worker` and `place` are what the
     /// user named.
     fn new_session(
@@ -1505,6 +1519,10 @@ impl State {
         // The commands offered may be those of another agent.
         self.screens.offer_nothing(&new);
         self.select(at, &new);
+        if self.acting != 0 {
+            let (number, session) = (self.acting, new.clone());
+            self.send_to(at, ToScreen::Began { number, session });
+        }
         Some(new)
     }
 

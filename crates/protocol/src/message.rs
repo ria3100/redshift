@@ -909,6 +909,12 @@ redshift_shape::contract! {
                 number: u32,
                 why: Refusal,
             },
+            /// The action with that number began this session, or took one that nothing was said in yet.
+            /// It may come long after the action.
+            Began {
+                number: u32,
+                session: String,
+            },
             Menus {
                 menus: Box<Menus>,
             },

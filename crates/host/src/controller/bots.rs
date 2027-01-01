@@ -439,8 +439,9 @@ impl State {
             }
             Action::UseProjectBot { project, bot } => {
                 if let Some(home) = self.home(Some(&project)) {
+                    let number = self.acting;
                     read(at, home, bot.clone(), move |state, read| {
-                        state.use_bot(at, project, bot, read);
+                        state.as_part_of(number, |state| state.use_bot(at, project, bot, read));
                     });
                 }
             }

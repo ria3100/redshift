@@ -6,6 +6,7 @@
 
 use std::time::Instant;
 
+use redshift_core::address::{is_of_this_computer, is_page};
 use redshift_core::log::Entry;
 use redshift_protocol::contract::{Action, ApprovalKey, ComposePlace, Field, GuardState, Writing};
 use redshift_protocol::envelope::FROM_SCREEN;
@@ -26,6 +27,39 @@ use crate::wire::Order;
 
 /// Bytes of an action besides an image.
 const ACTION_ROOM: usize = 4096;
+
+/// How often the user did what the host of another machine answers with something for this Mac.
+#[derive(Debug, Default)]
+struct Awaited {
+    texts: u32,
+    pages: u32,
+}
+
+impl Awaited {
+    fn did(&mut self, action: &Action) {
+        match action {
+            Action::CopyFolder { .. } | Action::CopyAnswer { .. } => self.texts += 1,
+            Action::OpenPull { .. }
+            | Action::OpenCheck { .. }
+            | Action::OpenPullComment { .. }
+            | Action::OpenRemark { .. }
+            | Action::OpenAddress { .. } => self.pages += 1,
+            _ => {}
+        }
+    }
+
+    /// Whether the user asked for it. That goes for one.
+    fn takes(&mut self, message: &ToScreen<Shown>) -> bool {
+        let of_kind = match message {
+            ToScreen::Copy { .. } => &mut self.texts,
+            ToScreen::OpenUrl { .. } => &mut self.pages,
+            _ => return false,
+        };
+        let left = of_kind.checked_sub(1);
+        *of_kind = left.unwrap_or_default();
+        left.is_some()
+    }
+}
 
 /// How a host is sent something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,8 +93,7 @@ pub(crate) struct Screen {
     has_window: bool,
     /// What the chat says that was not done, and by which host.
     not_done: Option<(HostId, NotDone)>,
-    /// How many texts to copy the user asked the host of another machine for.
-    copies: u32,
+    awaited: Awaited,
     /// There is a wait for each already.
     awaits_drafts: bool,
     awaits_guard: bool,
@@ -97,7 +130,7 @@ impl Screen {
             put_away: PutAway::default(),
             has_window: false,
             not_done: None,
-            copies: 0,
+            awaited: Awaited::default(),
             awaits_drafts: false,
             awaits_guard: false,
         }
@@ -165,6 +198,11 @@ impl Screen {
         self.guard.session()
     }
 
+    /// That of what the user does next.
+    pub(crate) fn next_number(&self) -> u32 {
+        self.acted.wrapping_add(1)
+    }
+
     /// Of the last thing that the user did.
     pub(crate) fn last_action(&self) -> u32 {
         self.acted
@@ -183,7 +221,7 @@ impl Screen {
     pub(crate) fn set_connection(&mut self, number: Option<u64>) {
         let way = number.map(Way::Machine);
         if way != self.way {
-            self.copies = 0;
+            self.awaited = Awaited::default();
         }
         self.way = way;
         self.is_welcome = number.is_some();
@@ -321,17 +359,10 @@ impl Screen {
                 let (what, why) = ("a file of another machine", None);
                 does.push(Order::Note(Entry::Refused { what, why }).into());
             }
-            copy @ ToScreen::Copy { .. } if self.host != HostId::Own => {
-                if let Some(left) = self.copies.checked_sub(1) {
-                    self.copies = left;
-                    does.push(Effect::Pass {
-                        from: self.host.clone(),
-                        message: Box::new(copy),
-                    });
-                } else {
-                    let (what, why) = ("a text to copy that nobody asked for", None);
-                    does.push(Order::Note(Entry::Refused { what, why }).into());
-                }
+            message @ (ToScreen::Copy { .. } | ToScreen::OpenUrl { .. })
+                if self.host != HostId::Own =>
+            {
+                self.answered(message, does);
             }
             ToScreen::Lost => does.push(Effect::WatchShells),
             ToScreen::Picture { path, data } => {
@@ -343,13 +374,38 @@ impl Screen {
             ToScreen::Parted => return Some(leaving::Event::Parted),
             // Only a command gets a report. After the last the connection ends, and the host soon
             // after.
-            ToScreen::Pong | ToScreen::Ping | ToScreen::Report { .. } | ToScreen::Ended => {}
+            ToScreen::Began { .. }
+            | ToScreen::Pong
+            | ToScreen::Ping
+            | ToScreen::Report { .. }
+            | ToScreen::Ended => {}
             message => does.push(Effect::Pass {
                 from: self.host.clone(),
                 message: Box::new(message),
             }),
         }
         None
+    }
+
+    /// The host of another machine has a text to copy or a page to open.
+    fn answered(&mut self, message: ToScreen<Shown>, does: &mut Vec<Effect>) {
+        let page = match &message {
+            ToScreen::OpenUrl { url } => Some(&**url),
+            _ => None,
+        };
+        let what = if !self.awaited.takes(&message) {
+            "a text or a page that nobody asked for"
+        } else if page.is_some_and(|url| !is_page(url)) {
+            "an address that is not of a page"
+        } else if page.is_some_and(is_of_this_computer) {
+            return self.show_not_done(NotDone::OnlyThere, does);
+        } else {
+            return does.push(Effect::Pass {
+                from: self.host.clone(),
+                message: Box::new(message),
+            });
+        };
+        does.push(Order::Note(Entry::Refused { what, why: None }).into());
     }
 
     pub(crate) fn sees_image(&mut self, session: String, path: String, does: &mut Vec<Effect>) {
@@ -453,12 +509,7 @@ impl Screen {
                 }
                 // Without a connection it is given back with the next one.
                 if sent.is_none() || self.is_welcome {
-                    if matches!(
-                        action,
-                        Action::CopyFolder { .. } | Action::CopyAnswer { .. }
-                    ) {
-                        self.copies += 1;
-                    }
+                    self.awaited.did(&action);
                     let act = FromScreen::Act {
                         number,
                         action: Box::new(action),

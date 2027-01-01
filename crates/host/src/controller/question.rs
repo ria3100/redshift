@@ -38,7 +38,10 @@ pub(super) enum About {
         /// Every screen has it.
         is_everywhere: bool,
     },
-    AddProject,
+    AddProject {
+        /// That of the action.
+        number: u32,
+    },
     /// The folder of the project is gone.
     NoFolder {
         project: String,
@@ -268,7 +271,7 @@ impl State {
                 title: visible(title).into_owned(),
                 message: visible(message).into_owned(),
             },
-            About::AddProject => question_of_new_project(),
+            About::AddProject { .. } => question_of_new_project(),
             About::NoFolder { .. } | About::MovedProject { .. } | About::UseFolder { .. } => {
                 self.question_of_moving(about)?
             }
@@ -481,6 +484,14 @@ pub fn answered(at: ScreenId, id: &str, answer: Answer) {
     with(|state| state.ask_next(at));
 }
 
+fn add_project(at: ScreenId, number: u32, chosen: &[String]) {
+    if let Some(folder) = chosen.first() {
+        with(|state| {
+            state.as_part_of(number, |state| state.add_project(at, Path::new(folder)));
+        });
+    }
+}
+
 /// Does what the user decided, if that is still about the same.
 fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
     // What comes of it goes by how the command is by now.
@@ -573,11 +584,7 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
                 with(|state| state.rename(&session, &name));
             }
         }
-        (About::AddProject, Answer::Paths { paths }) => {
-            if let Some(folder) = paths.first() {
-                with(|state| state.add_project(at, Path::new(folder)));
-            }
-        }
+        (About::AddProject { number }, Answer::Paths { paths }) => add_project(at, number, &paths),
         (
             about @ (About::NoFolder { .. } | About::MovedProject { .. } | About::UseFolder { .. }),
             answer,
@@ -1179,6 +1186,44 @@ mod tests {
         answered(AT, &asked().0, paths);
         assert_eq!(on(|state| state.workspace.projects.len()), 2);
         assert_eq!(on(|state| state.workspace.sessions.len()), 4);
+    }
+
+    #[test]
+    fn a_screen_hears_which_session_its_action_began() {
+        let app = App::new();
+        let began = || {
+            let sent = on(|state| std::mem::take(&mut state.for_screens));
+            let began = sent.into_iter().filter_map(|(at, it)| match it {
+                ToScreen::Began { number, session } => Some((at, number, session)),
+                _ => None,
+            });
+            began.collect::<Vec<_>>()
+        };
+        let selected = || on(|state| state.screens.selected(AT).unwrap().to_owned());
+        let begins = || Action::NewSession {
+            project: None,
+            bot: None,
+            in_folder: false,
+        };
+        act(AT, 5, begins(), None);
+        let first = selected();
+        assert_eq!(began(), [(AT, 5, first.clone())]);
+        act(AT, 6, begins(), None);
+        assert_eq!(selected(), first, "nothing was said in it yet");
+        assert_eq!(began(), [(AT, 6, first)]);
+        perform(AT, begins());
+        assert_eq!(began(), [], "no screen counts it");
+
+        let folder = app.data.join("new");
+        std::fs::create_dir_all(&folder).unwrap();
+        act(AT, 7, Action::AddProject, None);
+        let question = asked().0;
+        act(AT, 8, Action::ToggleSidebar, None);
+        let paths = Answer::Paths {
+            paths: vec![folder.to_string_lossy().into_owned()],
+        };
+        answered(AT, &question, paths);
+        assert_eq!(began(), [(AT, 7, selected())], "also after a while");
     }
 
     #[test]

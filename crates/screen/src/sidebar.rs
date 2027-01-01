@@ -640,6 +640,12 @@ impl Sidebar {
         }
     }
 
+    /// How another machine is told from the others.
+    pub(crate) fn label(&self, host: &HostId) -> Option<&str> {
+        let lists = self.all().find(|lists| lists.host == *host)?;
+        Some(&lists.machine.as_ref()?.label)
+    }
+
     /// What a host calls this session, if it is listed.
     pub(crate) fn title(&self, host: &HostId, session: &str) -> Option<&str> {
         let lists = self.all().find(|lists| lists.host == *host)?;

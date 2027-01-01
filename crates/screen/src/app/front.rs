@@ -61,6 +61,8 @@ pub(super) struct Front {
     going: Option<Going>,
     /// Nothing of the host is in the window yet.
     is_blank: bool,
+    /// The user begins a session of a host that shows another or none, by the action of that number.
+    begins: Option<(HostId, u32)>,
     turns: u64,
     /// What the menus go by while nothing shows.
     nobody: Screen,
@@ -87,13 +89,23 @@ fn is_of_this_mac(action: &Action) -> bool {
     )
 }
 
-/// It opens something that the window only shows of the host in front.
-fn needs_front(action: &Action) -> bool {
+/// The user goes to what it begins.
+pub(super) fn begins(action: &Action) -> bool {
     matches!(
         action,
         Action::NewSession { .. }
             | Action::BeginFromGithub {}
-            | Action::EditCommands { .. }
+            | Action::UseProjectBot { .. }
+            | Action::AgreeToBot { .. }
+            | Action::AddProject
+    )
+}
+
+/// It opens something that the window only shows of the host in front.
+fn needs_front(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::EditCommands { .. }
             | Action::EditBot { .. }
             | Action::ShowMemory { .. }
             | Action::ShowSchedules { .. }
@@ -111,6 +123,8 @@ fn may_ask(message: &ToScreen<Shown>, is_front: bool) -> bool {
         | ToScreen::Draft { .. }
         | ToScreen::Ask { .. }
         | ToScreen::Refused { .. }
+        | ToScreen::Began { .. }
+        | ToScreen::OpenUrl { .. }
         | ToScreen::Copy { .. } => true,
         ToScreen::ToggleSidebar
         | ToScreen::TogglePanel { .. }
@@ -141,6 +155,7 @@ impl Front {
             host: HostId::Own,
             going: None,
             is_blank: false,
+            begins: None,
             turns: 0,
             nobody: Screen::new(HostId::Own, false),
         }
@@ -348,20 +363,45 @@ impl App {
         (self.front.host, self.front.is_blank) = (of, true);
     }
 
-    /// `host` does not do the action of that number. If that was to show the session, the user is back
-    /// where they were.
-    pub(super) fn look_who_refused(
+    /// The user did this. What they began before does not take them there any more.
+    pub(super) fn awaits_begin(&mut self, on: &HostId, action: &Action) {
+        if begins(action) {
+            let number = self.screen_of(on).map(Screen::next_number);
+            let number = number.filter(|_| self.changes_front(on));
+            self.front.begins = number.map(|number| (on.clone(), number));
+        } else if matches!(action, Action::SelectSession { .. }) {
+            self.front.begins = None;
+        }
+    }
+
+    /// `host` says what came of the action of that number. The user goes to the session that it began. If
+    /// it was to show one and is not done, they are back where they were.
+    pub(super) fn look_what_came_of(
         &mut self,
         host: &HostId,
         message: &ToScreen<Shown>,
         now: Instant,
         does: &mut Vec<Effect>,
     ) {
-        let going = self.front.going.as_ref().filter(|going| going.to == *host);
-        if let ToScreen::Refused { number, .. } = message
-            && going.is_some_and(|going| going.number == *number)
-        {
-            self.go_back(now, does);
+        let is_awaited = |number: u32| {
+            let begins = self.front.begins.as_ref();
+            begins.is_some_and(|(on, it)| on == host && *it == number)
+        };
+        match message {
+            ToScreen::Began { number, session } if is_awaited(*number) => {
+                self.front.begins = None;
+                self.go(host, session.clone(), now, does);
+            }
+            ToScreen::Refused { number, .. } => {
+                if is_awaited(*number) {
+                    self.front.begins = None;
+                }
+                let going = self.front.going.as_ref().filter(|going| going.to == *host);
+                if going.is_some_and(|going| going.number == *number) {
+                    self.go_back(now, does);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -393,6 +433,10 @@ impl App {
 
     /// Whether the host takes what the user does now.
     pub(super) fn reaches(&mut self, host: &HostId, is_reached: bool, does: &mut Vec<Effect>) {
+        if !is_reached {
+            // What comes of it is not told on another connection.
+            self.front.begins.take_if(|(on, _)| on == host);
+        }
         if self.sidebar.set_reached(host, is_reached) {
             does.push(Effect::ShowWaiting(self.sidebar.waiting()));
         }
@@ -521,7 +565,7 @@ impl App {
                 message => {
                     let is_front = self.front.host == host && !self.front.is_blank;
                     if may_ask(&message, is_front) {
-                        self.look_who_refused(&host, &message, now, does);
+                        self.look_what_came_of(&host, &message, now, does);
                         if let Some(screen) = self.screen(&host) {
                             screen.hear(message, does);
                         }

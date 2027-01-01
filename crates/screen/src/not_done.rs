@@ -16,6 +16,8 @@ pub enum NotDone {
     NotConnected,
     /// The shells of another machine cannot be used here.
     NoShells,
+    /// The page is on the other machine itself.
+    OnlyThere,
 }
 
 impl NotDone {
@@ -32,6 +34,7 @@ impl NotDone {
             Self::TooLarge => tr!("host-refused-too-large"),
             Self::NotConnected => tr!("host-refused-not-connected"),
             Self::NoShells => tr!("terminal-not-far"),
+            Self::OnlyThere => tr!("host-refused-only-there"),
         })
     }
 }
@@ -55,6 +58,7 @@ mod tests {
             NotDone::TooLarge,
             NotDone::NotConnected,
             NotDone::NoShells,
+            NotDone::OnlyThere,
         ];
         let words: HashSet<_> = all.into_iter().filter_map(NotDone::words).collect();
         assert_eq!(words.len(), all.len());

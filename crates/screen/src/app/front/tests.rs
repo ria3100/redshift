@@ -8,13 +8,13 @@ use redshift_protocol::contract::{
 };
 use redshift_protocol::link::Heard;
 use redshift_protocol::machines::Machine;
-use redshift_protocol::message::{Answer, Menus, Refusal, Selected, Sight, Speaks};
+use redshift_protocol::message::{Answer, Menus, ProjectOption, Refusal, Selected, Sight, Speaks};
 
 use super::*;
 use crate::app::Event;
 use crate::connection;
 use crate::machine;
-use crate::menus::Command;
+use crate::menus::{Command, List, Row};
 use crate::put_away::{KeysAt, Pressed};
 use crate::sidebar::tests::entries;
 
@@ -37,6 +37,7 @@ struct Trial {
     /// The ID of what can be undone.
     put_away: Option<String>,
     copied: Vec<String>,
+    opened: Vec<String>,
     asked: Vec<(HostId, String)>,
     waits: Vec<(HostId, Look)>,
     own_number: u64,
@@ -120,6 +121,7 @@ impl Trial {
             says: Vec::new(),
             put_away: None,
             copied: Vec::new(),
+            opened: Vec::new(),
             asked: Vec::new(),
             waits: Vec::new(),
             own_number: 0,
@@ -271,6 +273,7 @@ impl Trial {
             Effect::Pass { from, message } => match *message {
                 ToScreen::Show { number, snapshots } => self.take_in(from, number, snapshots),
                 ToScreen::Copy { text } => self.copied.push(text),
+                ToScreen::OpenUrl { url } => self.opened.push(url),
                 _ => {}
             },
             Effect::ShowPutAway(shown) => self.put_away = shown.map(|it| it.notice.id),
@@ -1048,4 +1051,175 @@ fn a_chat_says_that_a_machine_is_away_only_while_it_is() {
     trial.lose("m");
     trial.connect_again("m");
     assert_eq!(trial.says.len(), 1, "that was something else");
+}
+
+fn begins() -> Action {
+    Action::NewSession {
+        project: Some("x".into()),
+        bot: None,
+        in_folder: false,
+    }
+}
+
+impl Trial {
+    /// The machine says which session the last action began, or one before that by `ago`.
+    fn began(&mut self, machine: &str, ago: u32, session: &str) {
+        let number = self.last_action(machine) - ago;
+        let session = session.into();
+        self.hear(machine, ToScreen::Began { number, session });
+    }
+}
+
+#[test]
+fn what_begins_on_another_machine_shows_once_it_has_it() {
+    let mut trial = Trial::new();
+    trial.act("m", begins());
+    assert_eq!(trial.told(), [format!("m: {:?}", begins())]);
+    assert_eq!(trial.selected(), (OWN.into(), "late".into()));
+    trial.began("m", 0, "new");
+    let told = ["m: select new", ": not front", "m: front"];
+    assert_eq!(trial.told(), told);
+    trial.hear("m", whole("new", &[]));
+    assert_eq!(trial.window, "m");
+    assert_eq!(trial.selected(), ("m".into(), "new".into()));
+
+    // One that nothing was said in yet is taken again, so its host shows nothing else.
+    trial.visit(OWN, "late");
+    trial.act("m", begins());
+    trial.began("m", 0, "new");
+    assert_eq!(trial.window, "m", "it was there already");
+
+    // To this Mac too.
+    trial.act(OWN, begins());
+    trial.began(OWN, 0, "new");
+    trial.hear(OWN, whole("new", &[]));
+    assert_eq!(trial.window, "own");
+}
+
+#[test]
+fn only_what_the_user_waits_for_takes_them_to_what_began() {
+    let mut trial = Trial::new();
+    let stays = |trial: &mut Trial, why: &str| {
+        assert!(!trial.told().contains(&"m: front".to_owned()), "{why}");
+        assert_eq!(trial.window, "own", "{why}");
+    };
+    trial.act(
+        "m",
+        Action::RenewConversation {
+            session: "late".into(),
+        },
+    );
+    trial.began("m", 0, "new");
+    stays(&mut trial, "the user began nothing");
+    trial.act("m", begins());
+    trial.act("n", begins());
+    trial.began("m", 0, "new");
+    stays(&mut trial, "the user began another since");
+    trial.act("m", begins());
+    trial.act("m", begins());
+    trial.began("m", 1, "new");
+    stays(&mut trial, "it is of the one before");
+    trial.act(OWN, selects("old"));
+    trial.began("m", 0, "new");
+    stays(&mut trial, "the user went elsewhere");
+    trial.act("m", begins());
+    let (number, why) = (trial.last_action("m"), Refusal::Busy);
+    trial.hear("m", ToScreen::Refused { number, why });
+    trial.began("m", 0, "new");
+    stays(&mut trial, "it was refused");
+    trial.act("m", begins());
+    trial.lose("m");
+    trial.connect_again("m");
+    trial.began("m", 0, "new");
+    stays(&mut trial, "that was another connection");
+    trial.lose("m");
+    trial.act("m", begins());
+    assert_eq!(trial.says.len(), 1, "the user reads that it is not done");
+    assert_eq!(trial.says[0].0, HostId::Own);
+}
+
+#[test]
+fn what_begins_while_another_is_on_its_way_shows_in_its_place() {
+    let mut trial = Trial::new();
+    trial.act("m", selects("old"));
+    trial.wait();
+    assert!(trial.window.starts_with("only"));
+    trial.act("m", begins());
+    trial.began("m", 0, "new");
+    trial.hear("m", whole("new", &[]));
+    assert_eq!(trial.window, "m");
+}
+
+#[test]
+fn another_machine_opens_only_pages_that_the_user_asked_it_for() {
+    let mut trial = Trial::new();
+    trial.visit("m", "late");
+    let page = |url: &str| ToScreen::OpenUrl { url: url.into() };
+    let asks = || Action::OpenPull {
+        session: "late".into(),
+    };
+    trial.hear("m", page("https://example.com/1"));
+    assert_eq!(trial.opened, [""; 0]);
+    trial.act("m", asks());
+    trial.hear("n", page("https://example.com/2"));
+    trial.hear("m", ToScreen::Copy { text: "a".into() });
+    trial.hear("m", page("https://example.com/3"));
+    trial.hear("m", page("https://example.com/4"));
+    assert_eq!(trial.opened, ["https://example.com/3"]);
+    assert_eq!(trial.copied, [""; 0]);
+    for url in [
+        "file:///etc/hosts",
+        "mailto:a@example.com",
+        "ssh://example.com",
+        "https://github.com@example.com",
+    ] {
+        trial.act("m", asks());
+        trial.hear("m", page(url));
+    }
+    assert_eq!(trial.opened.len(), 1);
+    assert_eq!(trial.says, []);
+    trial.act("m", asks());
+    trial.hear("m", page("http://localhost:3000"));
+    assert_eq!(trial.opened.len(), 1, "here it is another page");
+    assert_eq!(trial.says.len(), 1);
+    trial.act("m", asks());
+    trial.lose("m");
+    trial.connect_again("m");
+    trial.hear("m", page("https://example.com/5"));
+    assert_eq!(trial.opened.len(), 1, "that was another connection");
+    trial.hear(OWN, page("http://localhost:3000"));
+    assert_eq!(trial.opened.len(), 2);
+}
+
+#[test]
+fn a_project_is_removed_on_its_machine() {
+    let mut trial = Trial::new();
+    let option = ProjectOption {
+        id: "x".into(),
+        name: "x".into(),
+        path: "~/x".into(),
+        can_be_removed: true,
+    };
+    for machine in [OWN, "m"] {
+        let menus = Box::new(Menus {
+            projects: vec![option.clone()],
+            ..Menus::default()
+        });
+        trial.hear(machine, ToScreen::Menus { menus });
+    }
+    let rows = trial.app.rows(List::Projects);
+    let [Row::Item(_, own), Row::Item(title, other)] = &rows[..] else {
+        panic!("{rows:?}");
+    };
+    assert!(title.contains('m'), "{title}");
+    trial.told();
+    trial.choose(other);
+    let removes = Action::RemoveProject {
+        project: "x".into(),
+    };
+    assert_eq!(trial.told(), [format!("m: {removes:?}")]);
+    trial.lose("m");
+    let now = trial.now;
+    let mut can = |command| trial.app.menu_item(command, false, now).is_enabled;
+    assert_eq!([can(own), can(other)], [true, false]);
 }

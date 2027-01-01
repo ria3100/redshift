@@ -72,6 +72,8 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
 - **Going through the sessions** (⌘J, ⇧⌘[, ⇧⌘], ⌘1 to ⌘9, and the next one after one was put away) goes by the rows as they show, whatever
   machine they are of. Those of a machine without a connection are passed over, and their numbers cannot be chosen. The keys also lead
   away from a session whose machine is not connected.
+- **A session that is begun on another machine** shows once its host has it; until then the chat stays as it is. If the user goes
+  elsewhere meanwhile, they stay there. The menu for removing a project lists those of all machines, with the name of the machine.
 - **The same repository on several machines** is one heading in Projects, with the name and the icon of the copy on this Mac. The heading
   has no mark then, but each row of another machine has. Its tooltip lists where the copies are. Its plus asks for the machine
   (`PlusMenu`), and “…” has the menu of each copy under the name of its machine. “Show the same repository as one project” in the

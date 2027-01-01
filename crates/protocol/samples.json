@@ -1422,6 +1422,7 @@
     {"ids":["a"],"type":"standing"},
     {"type":"callUser"},
     {"number":7,"why":{"type":"unknown"},"type":"refused"},
+    {"number":7,"session":"a","type":"began"},
     {"menus":{"work":{"agents":7,"waiting":7,"runs":[],"stays":[],"shells":[],"hasOthers":true,"booked":7,"isUnsaved":true},"isShared":true,"projects":[],"showsSchedules":true,"selected":null,"agents":[],"putAway":null},"type":"menus"},
     {"report":{"screens":7,"work":{"agents":7,"waiting":7,"runs":[],"stays":[],"shells":[],"hasOthers":true,"booked":7,"isUnsaved":true},"sharing":null},"type":"report"},
     {"shell":"a","what":{"number":7,"what":{"snapshot":"YQ==","hasHistory":true,"type":"whole"},"type":"display"},"type":"shell"},

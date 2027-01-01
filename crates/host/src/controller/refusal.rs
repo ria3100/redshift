@@ -20,10 +20,13 @@ pub fn act(at: ScreenId, number: u32, action: Action, sent: Option<&Revision>) {
     if with(|state| state.allows(at, number, &action)) != Some(true) {
         return;
     }
-    match sent {
-        Some(sent) => send(at, action, sent),
-        None => perform(at, action),
+    if let Some(sent) = sent {
+        send(at, action, sent);
+        return;
     }
+    with(|state| state.acting = number);
+    perform(at, action);
+    with(|state| state.acting = 0);
 }
 
 /// [`give_back`], unless nobody here knows what the action sends.

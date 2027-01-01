@@ -16,6 +16,7 @@ use redshift_protocol::message::{
 };
 
 use crate::guard::{Guard, Target};
+use crate::hosts::HostId;
 use crate::put_away::can_undo;
 use crate::questions::{Asked, Current};
 
@@ -100,7 +101,7 @@ pub enum Command {
     /// Although its pull request was merged.
     KeepInList,
     /// One of a [`List`], by its ID.
-    RemoveProject(String),
+    RemoveProject(HostId, String),
     RunAgain(String),
     QuoteRun(String),
     ShowErrand(String),
@@ -202,6 +203,15 @@ pub enum Row {
     Item(String, Command),
 }
 
+/// What a host told of for the menus.
+#[derive(Clone, Copy)]
+pub struct OfHost<'a> {
+    pub host: &'a HostId,
+    /// The name of its machine, if it is another one.
+    pub machine: Option<&'a str>,
+    pub menus: &'a Menus,
+}
+
 /// What the menu of `list` has now.
 pub fn rows(list: List, menus: &Menus, asked: Asked<'_>) -> Vec<Row> {
     if list == List::Question {
@@ -239,9 +249,6 @@ fn question_rows(current: Current) -> Vec<Row> {
 
 /// The items of `list` now, by their titles.
 fn listed(list: List, menus: &Menus) -> Vec<(String, Command)> {
-    if list == List::Projects {
-        return projects(menus);
-    }
     let Some(selected) = &menus.selected else {
         return Vec::new();
     };
@@ -260,21 +267,37 @@ fn listed(list: List, menus: &Menus) -> Vec<(String, Command)> {
     }
 }
 
-/// Two of the same name have their folders with them, as nothing may be asked before one goes.
-fn projects(menus: &Menus) -> Vec<(String, Command)> {
+/// What the menu of [`List::Projects`] has now: those of all machines.
+pub fn project_rows(all: &[OfHost<'_>]) -> Vec<Row> {
+    all.iter().flat_map(projects).collect()
+}
+
+/// Two of the same name on a machine have their folders with them, as nothing may be asked before one
+/// goes.
+fn projects(of: &OfHost<'_>) -> Vec<Row> {
+    let projects = &of.menus.projects;
     let title = |project: &ProjectOption| {
-        let name = project.name.clone();
-        let same = menus.projects.iter().filter(|other| other.name == name);
-        if same.count() > 1 {
-            tr!("menu-project-at", name = name, path = project.path.clone())
-        } else {
-            tr!("menu-project", name = name)
+        let (name, path) = (&*project.name, &*project.path);
+        let has_twin = projects.iter().filter(|other| other.name == name).count() > 1;
+        match (of.machine, has_twin) {
+            (None, false) => tr!("menu-project", name = name),
+            (None, true) => tr!("menu-project-at", name = name, path = path),
+            (Some(machine), false) => tr!("menu-project-on", name = name, machine = machine),
+            (Some(machine), true) => {
+                tr!(
+                    "menu-project-on-at",
+                    name = name,
+                    machine = machine,
+                    path = path
+                )
+            }
         }
     };
-    let projects = menus.projects.iter();
-    projects
-        .map(|project| (title(project), Command::RemoveProject(project.id.clone())))
-        .collect()
+    let removes = |project: &ProjectOption| {
+        let command = Command::RemoveProject(of.host.clone(), project.id.clone());
+        Row::Item(title(project), command)
+    };
+    projects.iter().map(removes).collect()
 }
 
 /// Those after the first one of the same name have a number.
@@ -538,7 +561,7 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         }
         Command::DeclineWatch => selected.offers_watch,
         Command::KeepInList => selected.merged.is_some(),
-        Command::RemoveProject(id) => can_remove(menus, id),
+        Command::RemoveProject(_, id) => can_remove(menus, id),
         Command::RunAgain(id) => has(&selected.runs_again, id),
         Command::QuoteRun(id) => has(&selected.runs_to_quote, id),
         Command::ShowErrand(id) => has(&selected.errands, id),
@@ -759,7 +782,7 @@ impl Command {
                 | Self::EditBot
                 | Self::ShowMemory
                 | Self::Choose(Choice::StartBranch | Choice::StartGithub)
-                | Self::RemoveProject(_)
+                | Self::RemoveProject(..)
                 | Self::RunAgain(_)
                 | Self::QuoteRun(_)
                 | Self::ShowErrand(_)
@@ -779,7 +802,7 @@ impl Command {
             },
             Self::NewSessionFromGithub => Action::BeginFromGithub {},
             Self::AddProject => Action::AddProject,
-            Self::RemoveProject(project) => Action::RemoveProject {
+            Self::RemoveProject(_, project) => Action::RemoveProject {
                 project: project.clone(),
             },
             Self::NewSchedule => Action::EditSchedule { schedule: None },
@@ -884,7 +907,7 @@ impl Command {
             | Self::NewSessionInFolder
             | Self::NewSessionFromGithub
             | Self::AddProject
-            | Self::RemoveProject(_)
+            | Self::RemoveProject(..)
             | Self::NewSchedule
             | Self::FindInChat
             | Self::FindNext
@@ -2140,14 +2163,34 @@ mod tests {
         assert_eq!(acts(&last, &trial.menus), [again]);
 
         trial.menus.projects = projects();
-        assert_eq!(titles(&trial, List::Projects), ["one…", "two…"]);
+        let mini = HostId::Machine("m".into());
+        let listed = |menus: &Menus| {
+            let own = OfHost {
+                host: &HostId::Own,
+                machine: None,
+                menus,
+            };
+            let other = OfHost {
+                host: &mini,
+                machine: Some("Mini"),
+                menus,
+            };
+            let rows = project_rows(&[other, own]).into_iter();
+            let items = rows.filter_map(|row| match row {
+                Row::Item(title, command) => Some((title, command)),
+                _ => None,
+            });
+            items.collect::<(Vec<_>, Vec<_>)>()
+        };
+        let (titles, commands) = listed(&trial.menus);
+        assert_eq!(titles, ["one – Mini…", "two – Mini…", "one…", "two…"]);
+        let of_mini = Command::RemoveProject(mini.clone(), "one".into());
+        assert_eq!(commands[0], of_mini);
         trial.menus.projects[1].name = "one".into();
-        assert_eq!(
-            titles(&trial, List::Projects),
-            ["one (~/one)…", "one (~/two)…"]
-        );
+        let titles = listed(&trial.menus).0;
+        assert_eq!(titles[1..3], ["one – Mini (~/two)…", "one (~/one)…"]);
         trial.menus.selected = None;
-        let (_, last) = listed(List::Projects, &trial.menus).pop().unwrap();
+        let last = listed(&trial.menus).1.pop().unwrap();
         let removes = json!({ "type": "removeProject", "project": "two" });
         assert_eq!(
             acts(&last, &trial.menus),

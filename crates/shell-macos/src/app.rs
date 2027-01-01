@@ -878,6 +878,7 @@ pub(crate) fn carry_out(from: HostId, what: ToScreen<Shown>) {
         | ToScreen::Ask { .. }
         | ToScreen::Lost
         | ToScreen::Refused { .. }
+        | ToScreen::Began { .. }
         | ToScreen::Stopped
         | ToScreen::Parted
         | ToScreen::Report { .. }

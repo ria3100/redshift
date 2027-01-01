@@ -5,6 +5,7 @@
 //! Which addresses in what others wrote may be opened, and which of it means a file.
 
 use std::borrow::Cow;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::ops::Range;
 
 use crate::text::{visible, visible_in_one_line};
@@ -51,6 +52,36 @@ pub fn can_open(address: &str) -> bool {
 pub fn is_page(address: &str) -> bool {
     let scheme = address.split(':').next().unwrap_or_default();
     can_open(address) && !scheme.eq_ignore_ascii_case("mailto")
+}
+
+/// Whether the page at `address` is on the computer that opens it, or may be: then it is another page
+/// than where the address was written. What a browser could read otherwise counts too.
+pub fn is_of_this_computer(address: &str) -> bool {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if let Some(bracketed) = host.strip_prefix('[') {
+        let inner = bracketed.split(']').next().unwrap_or_default();
+        return inner.parse().map_or(true, |ip: Ipv6Addr| {
+            let old = ip.to_ipv4().map(is_own);
+            ip.is_loopback() || ip.is_unspecified() || old == Some(true)
+        });
+    }
+    let name = host.split(':').next().unwrap_or_default();
+    let name = name.strip_suffix('.').unwrap_or(name);
+    if let Ok(ip) = name.parse() {
+        return is_own(ip);
+    }
+    let last = name.rsplit('.').next().unwrap_or_default();
+    // Browsers also take `127.1` or `0x7f000001` for an address, and letters that look like others.
+    let is_number = last.starts_with(|c: char| c.is_ascii_digit());
+    let is_plain = name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-._".contains(c));
+    is_number || !is_plain || last.is_empty() || last.eq_ignore_ascii_case("localhost")
+}
+
+fn is_own(ip: Ipv4Addr) -> bool {
+    ip.is_loopback() || ip.octets()[0] == 0
 }
 
 /// Where in `text` the address of a page is that has the byte `at`, without the punctuation of the
@@ -337,6 +368,32 @@ mod tests {
             "a%FF",
         ] {
             assert_eq!(file_of_link(address), None, "{address}");
+        }
+    }
+
+    #[test]
+    fn a_page_of_this_computer_is_told_from_others() {
+        for host in [
+            "localhost",
+            "LOCALHOST:3000",
+            "localhost.",
+            "app.localhost",
+            "127.0.0.1:80",
+            "127.1",
+            "2130706433",
+            "0x7f000001",
+            "0.0.0.0",
+            "[::1]:3000",
+            "[::]",
+            "[::ffff:127.0.0.1]",
+            "ｌｏｃａｌｈｏｓｔ",
+            "local%68ost",
+            "",
+        ] {
+            assert!(is_of_this_computer(&format!("http://{host}/a")), "{host}");
+        }
+        for host in ["github.com", "a.b-c.dev:3000", "192.168.0.2", "[fd00::1]"] {
+            assert!(!is_of_this_computer(&format!("https://{host}/localhost")));
         }
     }
 
