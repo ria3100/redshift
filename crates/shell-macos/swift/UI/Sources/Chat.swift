@@ -1483,7 +1483,7 @@ private struct Composer: View {
     }
 
     private var input: some View {
-        MessageInput(text: $model.draft.text, mentions: $model.draft.mentions, label: placeholder, focus: model.snapshot.redo?.id ?? session.id, editor: model.editor, onSubmit: { send() }, onSubmitLater: sendLater) {
+        MessageInput(text: $model.draft.text, mentions: $model.draft.mentions, label: placeholder, focus: model.snapshot.redo?.id ?? session.id, editor: model.editor, onSubmit: { send() }, onSubmitLater: sendLater, onEditQueued: editLastQueued) {
             typed = $0
         } onKey: {
             press($0)
@@ -1555,6 +1555,13 @@ private struct Composer: View {
             if items[current].kind.bot == nil, model.editor.typedText == items[current].insert.trimmingCharacters(in: .whitespaces) { return false }
             take(items[current])
         }
+        return true
+    }
+
+    /// What is written stays, before what comes.
+    private func editLastQueued() -> Bool {
+        guard completions.isEmpty, model.snapshot.redo == nil, Connection.shared.isOpen, let last = model.snapshot.queue.last else { return false }
+        rust.send(.editQueued(session: session.id, id: last.id))
         return true
     }
 

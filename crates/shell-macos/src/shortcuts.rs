@@ -31,6 +31,8 @@ const SYMBOLS: [(NSEventModifierFlags, char); 4] = [
 ];
 
 const RETURN: &str = "\r";
+/// What AppKit has for ↑.
+const UP: &str = "\u{f700}";
 /// What Enter on the number pad types.
 const ENTER: &str = "\u{3}";
 
@@ -38,9 +40,11 @@ const ENTER: &str = "\u{3}";
 pub(crate) enum Does {
     Command(Command),
     Standard(Standard),
-    /// In the message field, as the next. Neither is in a menu.
+    /// In the message field, as the next two. None is in a menu.
     Send,
     SendLater,
+    /// Where the insertion point is before all of the text.
+    EditLastQueued,
 }
 
 /// What macOS answers itself.
@@ -131,7 +135,7 @@ const fn standard(standard: Standard, strokes: &'static [Stroke]) -> Shortcut {
 
 /// Not here on purpose: allowing and denying, as what is asked is to be read before, and the steps
 /// that make work public.
-static TABLE: [Shortcut; 32] = [
+static TABLE: [Shortcut; 33] = [
     command(Command::OpenSettings, &[on(",", COMMAND)]),
     command(Command::QuitAndStop, &[on("q", COMMAND_OPTION)]),
     command(Command::NewSession, &[on("n", COMMAND)]),
@@ -175,6 +179,10 @@ static TABLE: [Shortcut; 32] = [
         does: Does::SendLater,
         strokes: &[on(RETURN, COMMAND)],
     },
+    Shortcut {
+        does: Does::EditLastQueued,
+        strokes: &[on(UP, NSEventModifierFlags::Option)],
+    },
 ];
 
 /// Empty for what has no keys.
@@ -186,7 +194,7 @@ pub(crate) fn strokes(does: &Does) -> &'static [Stroke] {
 #[cfg(test)]
 pub(crate) fn of_menus() -> impl Iterator<Item = &'static Does> {
     let all = TABLE.iter().map(|shortcut| &shortcut.does);
-    all.filter(|does| !matches!(does, Does::Send | Does::SendLater))
+    all.filter(|does| !matches!(does, Does::Send | Does::SendLater | Does::EditLastQueued))
 }
 
 impl Stroke {
@@ -194,10 +202,10 @@ impl Stroke {
     fn text(self) -> String {
         let held = SYMBOLS.iter().filter(|(flag, _)| self.held.contains(*flag));
         let mut text: String = held.map(|(_, symbol)| symbol).collect();
-        if self.key == RETURN {
-            text.push('↩');
-        } else {
-            text.push_str(&self.key.to_uppercase());
+        match self.key {
+            RETURN => text.push('↩'),
+            UP => text.push('↑'),
+            key => text.push_str(&key.to_uppercase()),
         }
         text
     }
@@ -230,6 +238,7 @@ pub enum Named {
     RunFirst,
     Send,
     SendLater,
+    EditLastQueued,
 }
 
 impl Named {
@@ -248,6 +257,7 @@ impl Named {
             Self::RunFirst => Command::RunFirstOperation,
             Self::Send => return Does::Send,
             Self::SendLater => return Does::SendLater,
+            Self::EditLastQueued => return Does::EditLastQueued,
         })
     }
 
@@ -294,7 +304,7 @@ mod tests {
     use super::*;
     use crate::keys::{Meaning, meaning};
 
-    const NAMED: [(Named, &str); 13] = [
+    const NAMED: [(Named, &str); 14] = [
         (Named::Settings, "⌘,"),
         (Named::AddProject, "⌘O"),
         (Named::NewSession, "⌘N"),
@@ -308,6 +318,7 @@ mod tests {
         (Named::RunFirst, "⌘R"),
         (Named::Send, "↩"),
         (Named::SendLater, "⌘↩"),
+        (Named::EditLastQueued, "⌥↑"),
     ];
 
     #[test]
@@ -456,6 +467,14 @@ mod tests {
         assert!(!matches(Named::SendLater, &event(RETURN, COMMAND_SHIFT)));
         assert!(!matches(Named::Send, &event(RETURN, COMMAND)));
         assert!(matches(Named::Terminal, &event("`", CONTROL)));
+        // AppKit marks arrows with these two.
+        let of_arrows = NSEventModifierFlags::Function | NSEventModifierFlags::NumericPad;
+        let option = NSEventModifierFlags::Option;
+        assert!(matches(
+            Named::EditLastQueued,
+            &event(UP, of_arrows | option)
+        ));
+        assert!(!matches(Named::EditLastQueued, &event(UP, of_arrows)));
     }
 
     /// They would not follow the table.

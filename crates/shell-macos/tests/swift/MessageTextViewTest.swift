@@ -31,7 +31,47 @@ private enum Test {
         check("the field goes away", ["on", "text にほ", "off"]) { $0.removeFromSuperview() }
         check("what it is in goes away", ["on", "text にほ", "off"]) { $0.superview?.removeFromSuperview() }
         edges()
+        shortcuts()
         print("ok")
+    }
+
+    /// Keys come to the field first, but not while a text is composed.
+    static func shortcuts() {
+        let view = MessageTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 200))
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView!.addSubview(view)
+        window.makeFirstResponder(view)
+        var heard = 0
+        var takes = true
+        view.onShortcut = { _ in heard += 1; return takes }
+        let arrow = "\u{F700}"
+        let key = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.option, .function, .numericPad], timestamp: 0, windowNumber: 0,
+            context: nil, characters: arrow, charactersIgnoringModifiers: arrow, isARepeat: false, keyCode: 126
+        )!
+        func expect(_ place: Int, _ times: Int, _ what: String) {
+            guard view.selectedRange().location == place, heard == times else {
+                print("\(what): at \(view.selectedRange()), heard \(heard)")
+                exit(1)
+            }
+        }
+        view.string = "one\ntwo"
+        view.setSelectedRange(NSRange(location: 6, length: 0))
+        guard !view.isAtStart else { print("not at the start"); exit(1) }
+        view.keyDown(with: key)
+        expect(6, 1, "a key that was taken")
+        takes = false
+        view.keyDown(with: key)
+        expect(4, 2, "one that was not does what it does on a Mac")
+        view.setSelectedRange(NSRange(location: 0, length: 2))
+        guard !view.isAtStart else { print("something is selected"); exit(1) }
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        guard view.isAtStart else { print("at the start"); exit(1) }
+        view.setMarkedText("に", selectedRange: NSRange(location: 0, length: 0), replacementRange: nowhere)
+        guard !view.isAtStart else { print("composed at the start"); exit(1) }
+        view.keyDown(with: key)
+        guard heard == 2 else { print("heard while a text is composed"); exit(1) }
     }
 
     /// Where ↑ and ↓ would leave the text.

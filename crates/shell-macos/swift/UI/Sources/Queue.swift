@@ -77,7 +77,7 @@ struct QueueList: View {
             }
             Spacer(minLength: Spacing.standard)
             if state != .lost { IconButton(denies ? L10n.chatSendDeny : L10n.queueSendNow, symbol: "arrow.up") { sendNow(item) }.disabled(!canSend) }
-            IconButton(L10n.queueEdit, symbol: "pencil") { edit(item) }
+            IconButton(L10n.queueEdit, symbol: "pencil", tooltip: item.id == items.last?.id ? Shortcut.editLastQueued.after(L10n.queueEdit) : nil) { edit(item) }
             IconButton(L10n.queueRemove, symbol: "xmark") { remove(item) }
         }
         .frame(height: Sizing.row)

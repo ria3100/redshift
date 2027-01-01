@@ -332,7 +332,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   button, the menu item and ⌘. mean that too then. Nothing asks again.
 - **Queue** (`Queue.swift`): while the agent works, ⌘Return or the menu beside the send button sends the message when it
   is done. What waits stands over the text, one line each with Send Now, Edit (back into the field) and Remove; it
-  scrolls after four. Send Now is dimmed while the agent would not hear the message at once. On hold, it says so and has a Resume button, also in the Session menu. While a usage limit is not over,
+  scrolls after four. ⌥↑ before all of the text edits the last one; elsewhere it goes to the start of the paragraph, as
+  on any Mac. Send Now is dimmed while the agent would not hear the message at once. On hold, it says so and has a Resume button, also in the Session menu. While a usage limit is not over,
   the button is "Resume After Reset", the menu item is "Resume Queue After Reset", and then the list says that it is sent
   after the reset.
 - **Starting over** (`Rewind.swift`): a message the user can start over from has an arrow back beside it, always visible.

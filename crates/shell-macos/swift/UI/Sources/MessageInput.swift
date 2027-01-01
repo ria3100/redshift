@@ -27,6 +27,8 @@ struct MessageInput: NSViewRepresentable {
     let onSubmit: () -> Void
     /// ⌘Return.
     var onSubmitLater: (() -> Void)?
+    /// ⌥↑ before all of the text. Returns whether there was a message to bring back.
+    var onEditQueued: () -> Bool = { false }
     /// Gets what is being typed at the insertion point, if it can be completed.
     var onTyping: (Completing?) -> Void = { _ in }
     /// Returns whether it handled the key.
@@ -50,10 +52,15 @@ struct MessageInput: NSViewRepresentable {
         view.takesLostFocus = isChat
         if onFiles != nil { view.onFiles = { context.coordinator.parent.onFiles?($0) } }
         if onImage != nil { view.onImage = { context.coordinator.parent.onImage?($0) } }
-        view.onShortcut = { event in
-            guard Shortcut.sendLater.matches(event), let submit = context.coordinator.parent.onSubmitLater else { return false }
-            submit()
-            return true
+        view.onShortcut = { [weak view] event in
+            let input = context.coordinator.parent
+            if Shortcut.sendLater.matches(event), let submit = input.onSubmitLater {
+                submit()
+                return true
+            }
+            // Held down, it would take one after the other.
+            guard Shortcut.editLastQueued.matches(event), !event.isARepeat, view?.isAtStart == true else { return false }
+            return input.onEditQueued()
         }
         if onComposing != nil { view.onComposing = { context.coordinator.parent.onComposing?($0) } }
         view.updateDragTypeRegistration()

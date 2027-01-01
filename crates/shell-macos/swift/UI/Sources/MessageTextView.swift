@@ -8,7 +8,7 @@ import AppKit
 final class MessageTextView: NSTextView {
     var onFiles: (([String]) -> Void)?
     var onImage: ((Data) -> Void)?
-    /// Whether a key with ⌘ was for the field that has the keys, while nothing is composed.
+    /// Whether a key was for the field that has the keys, while nothing is composed.
     var onShortcut: ((NSEvent) -> Bool)?
     var onComposing: ((Bool) -> Void)?
     /// Takes the focus when the part that has it goes away and nobody or, behind a sheet, just the next part gets it.
@@ -111,6 +111,14 @@ final class MessageTextView: NSTextView {
         guard isOutermost else { return }
         isTaking = false
         isComposing = hasMarkedText()
+    }
+
+    /// Whether the insertion point is before all of the text.
+    var isAtStart: Bool { selectedRange() == NSRange(location: 0, length: 0) && !hasMarkedText() }
+
+    override func keyDown(with event: NSEvent) {
+        if let onShortcut, !hasMarkedText(), onShortcut(event) { return }
+        super.keyDown(with: event)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
