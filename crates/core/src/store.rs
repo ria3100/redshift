@@ -698,6 +698,7 @@ mod tests {
         let mut machines = vec![Machine::new("me@mac.example"), Machine::new("mini")];
         assert_eq!(machines[0].name, "mac.example");
         machines[0].key_name = Some("[mac.example]:2222".into());
+        machines[0].host = Some("h".into());
         store.save_machines(&machines).unwrap();
         assert_eq!(store.load_machines().unwrap(), machines);
         let about = std::fs::metadata(store.root.join(MACHINES_FILE)).unwrap();

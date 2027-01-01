@@ -213,9 +213,13 @@ fn a_new_machine_is_listed_once_its_key_was_compared() {
     let is_done = true;
     let does = trial.on(Event::Remembered { number, is_done });
     assert_eq!(does, ["connect mac"]);
-    assert_eq!(trial.tried(Ok(())), ["save mac"]);
+    // It may be one that is listed already.
+    assert_eq!(trial.tried(Ok(())), [""; 0]);
+    assert_eq!(trial.step(), Some(Step::Connecting));
+    assert_eq!(trial.machines.seen().count(), 0);
+    assert_eq!(trial.comes_in_from(Some("h"), None), ["save mac"]);
     assert_eq!(trial.step(), None);
-    assert_eq!(trial.status(), Status::Connecting);
+    assert_eq!(trial.status(), Status::Connected);
     let seen = trial.machines.seen().next().unwrap();
     assert_eq!(seen.machine.key_name.as_deref(), Some("key of mac"));
 }
@@ -271,17 +275,167 @@ fn adding_can_be_given_up_at_any_time() {
     assert_eq!(trial.machines.seen().count(), 0);
 }
 
-#[test]
-fn the_host_of_this_machine_is_not_used_whatever_its_address() {
-    for (own, is_used) in [(Some("own"), false), (Some("other"), true), (None, true)] {
-        let (mut trial, _) = Trial::with(&["mac"]);
-        let own = own.map(Into::into);
-        assert_eq!(trial.on(Event::Begins { own }), [""; 0]);
-        trial.comes_in_from(Some("own"), None);
-        assert_eq!(trial.status() == Status::Connected, is_used);
-        let same = Why::Told(Standing::SameMachine);
-        assert_eq!(trial.why(), (!is_used).then_some(same));
+impl Trial {
+    fn seen(&self) -> Vec<(String, Status, Option<Why>)> {
+        let seen = self.machines.seen();
+        let each = |it: Seen<'_>| (it.machine.id.clone(), it.status, it.why.cloned());
+        seen.map(each).collect()
     }
+
+    /// The machine at this place answers, whatever was tried last.
+    fn comes_in_at(&mut self, at: usize, host: &str) -> Vec<String> {
+        self.number = self.machines.listed[at].line.number;
+        self.comes_in_from(Some(host), None)
+    }
+}
+
+fn twin() -> Why {
+    Why::Twin("mac".into())
+}
+
+#[test]
+fn a_host_that_is_listed_by_another_address_is_not_added() {
+    for is_there in [true, false] {
+        let (mut trial, _) = Trial::with(&["mac"]);
+        trial.comes_in_at(0, "h");
+        if !is_there {
+            trial.closes();
+        }
+        let adds = || Event::Adds {
+            destination: "me@lan".into(),
+        };
+        assert_eq!(trial.on(adds()), ["connect me@lan"]);
+        assert_eq!(trial.comes_in_from(Some("h"), Some("Mini")), ["close"]);
+        assert_eq!(trial.step(), Some(Step::Failed(twin())));
+        assert_eq!(trial.seen().len(), 1);
+        let problem = || trial.machines.snapshot().adding.unwrap().problem;
+        assert_eq!(problem().unwrap(), "This is the same machine as mac.");
+        // Another one is added.
+        assert_eq!(trial.on(adds()), ["connect me@lan"]);
+        let does = trial.comes_in_from(Some("i"), Some("Mini"));
+        assert_eq!(does, ["save mac me@lan"]);
+        assert_eq!(trial.step(), None);
+    }
+}
+
+#[test]
+fn the_host_of_this_machine_is_not_added_whatever_its_address() {
+    let (mut trial, _) = Trial::with(&[]);
+    let own = Some("own".into());
+    assert_eq!(trial.on(Event::Begins { own }), [""; 0]);
+    trial.agrees();
+    let does = trial.comes_in_from(Some("own"), None);
+    assert_eq!(does, ["close", "forget key of mac"]);
+    let same = Why::Told(Standing::SameMachine);
+    assert_eq!(trial.step(), Some(Step::Failed(same)));
+    assert_eq!(trial.machines.seen().count(), 0);
+}
+
+#[test]
+fn who_does_not_tell_who_it_is_is_listed() {
+    let others: [fn(&mut Trial) -> Vec<String>; 4] = [
+        |trial| trial.comes_in_as(None),
+        |trial| trial.comes_in_from(Some(""), None),
+        |trial| {
+            trial.tried(Ok(()));
+            trial.closes()
+        },
+        |trial| {
+            trial.tried(Ok(()));
+            trial.on(Event::Heard {
+                number: trial.number,
+                what: Heard::Unreadable,
+            })
+        },
+    ];
+    for other in others {
+        let (mut trial, _) = Trial::with(&[]);
+        trial.adds();
+        assert!(other(&mut trial).contains(&"save mac".into()));
+        assert_eq!((trial.step(), trial.seen().len()), (None, 1));
+    }
+}
+
+#[test]
+fn hosts_that_do_not_tell_who_they_are_are_not_taken_for_one() {
+    for host in [String::new(), "x".repeat(LONGEST_ID + 1)] {
+        let (mut trial, _) = Trial::with(&["mac", "me@lan"]);
+        trial.comes_in_at(0, &host);
+        trial.comes_in_at(1, &host);
+        let mut seen = trial.seen().into_iter();
+        assert!(seen.all(|(_, status, _)| status == Status::Connected));
+    }
+}
+
+#[test]
+fn a_machine_that_did_not_tell_who_it_is_is_not_saved_with_others() {
+    let (mut trial, _) = Trial::with(&["mac"]);
+    let destination = "me@lan".into();
+    trial.on(Event::Adds { destination });
+    trial.tried(Ok(()));
+    let (id, name) = ("mac".into(), "Mini".into());
+    assert_eq!(trial.on(Event::Renames { id, name }), ["save mac"]);
+}
+
+#[test]
+fn a_machine_can_be_given_up_until_it_told_who_it_is() {
+    let (mut trial, _) = Trial::with(&[]);
+    trial.agrees();
+    trial.tried(Ok(()));
+    let does = trial.on(Event::StopsAdding);
+    assert_eq!(does, ["close", "forget key of mac"]);
+    assert_eq!(trial.step(), None);
+    assert!(trial.machines.listed.is_empty());
+    let greets = trial.hear(ToScreen::Greet { key: "k".into() });
+    assert_eq!(greets, [""; 0]);
+}
+
+#[test]
+fn of_two_addresses_of_one_host_only_the_first_is_used() {
+    // Whichever answers first.
+    for order in [[0, 1], [1, 0]] {
+        let (mut trial, _) = Trial::with(&["mac", "me@lan"]);
+        for at in order {
+            trial.comes_in_at(at, "h");
+        }
+        let expected = [
+            ("mac".into(), Status::Connected, None),
+            ("me@lan".into(), Status::Stopped, Some(twin())),
+        ];
+        assert_eq!(trial.seen(), expected);
+        let shown = trial.machines.snapshot().machines;
+        let detail = shown[1].detail.as_deref();
+        assert_eq!(detail, Some("This is the same machine as mac."));
+        // Nothing tries it again by itself.
+        assert_eq!(trial.on(Event::Wakes(Wake::Changed)), ["Ping"]);
+
+        let id = "mac".into();
+        let does = trial.on(Event::Removes { id });
+        let expected = ["close", "save me@lan", "connect me@lan"];
+        assert_eq!(does, expected);
+        trial.comes_in_from(Some("h"), None);
+        assert_eq!(trial.status(), Status::Connected);
+    }
+}
+
+#[test]
+fn the_second_address_is_used_once_the_first_is_another_host() {
+    let (mut trial, _) = Trial::with(&["mac", "me@lan"]);
+    trial.comes_in_at(0, "h");
+    trial.comes_in_at(1, "h");
+    trial.number = trial.machines.listed[0].line.number;
+    trial.closes();
+    trial.pass(Timer::Retry);
+    let does = trial.comes_in_from(Some("i"), None);
+    assert_eq!(does, ["save mac me@lan", "connect me@lan"]);
+}
+
+#[test]
+fn nobody_reads_by_what_a_host_is_known() {
+    let (mut trial, _) = Trial::with(&["mac"]);
+    trial.comes_in_at(0, "secret");
+    assert!(!trial.machines.debug().contains("secret"));
+    assert!(!format!("{:?}", trial.machines.snapshot()).contains("secret"));
 }
 
 #[test]

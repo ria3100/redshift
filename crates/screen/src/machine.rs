@@ -40,6 +40,8 @@ const SILENT: u32 = 15;
 
 /// Characters of the name of a machine.
 const LONGEST_NAME: usize = 64;
+/// Bytes of what a host is known by.
+const LONGEST_ID: usize = 64;
 
 mod shown;
 
@@ -50,6 +52,8 @@ pub enum Why {
     NoDestination,
     /// It is in the list already.
     Listed,
+    /// It is the one that is called this [`Machine::id`] in the list, by another address.
+    Twin(String),
     UnknownKey,
     ChangedKey,
     RevokedKey,
@@ -119,6 +123,7 @@ impl Why {
             self,
             Self::NoDestination
                 | Self::Listed
+                | Self::Twin(_)
                 | Self::UnknownKey
                 | Self::ChangedKey
                 | Self::RevokedKey
@@ -360,7 +365,17 @@ struct Entry {
     slot: u64,
     machine: Machine,
     line: Line,
+    /// It is being added, and is listed once its host told who it is.
+    joins: Option<Joins>,
 }
+
+struct Joins {
+    /// The user compared its key.
+    is_agreed: bool,
+}
+
+/// What takes the machine on that is being added once `ssh` is let in.
+static CONNECTING: Step = Step::Connecting;
 
 struct Added {
     entry: Entry,
@@ -425,8 +440,13 @@ impl Machines {
         }
     }
 
+    /// Without one that is being added.
+    fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.listed.iter().filter(|entry| entry.joins.is_none())
+    }
+
     pub fn seen(&self) -> impl Iterator<Item = Seen<'_>> {
-        self.listed.iter().map(|entry| Seen {
+        self.entries().map(|entry| Seen {
             machine: &entry.machine,
             status: entry.line.status(),
             why: entry.line.why.as_ref(),
@@ -434,8 +454,11 @@ impl Machines {
     }
 
     pub fn adding(&self) -> Option<(&Machine, &Step)> {
-        let added = self.added.as_ref()?;
-        Some((&added.entry.machine, &added.step))
+        let joins = || self.listed.iter().find(|entry| entry.joins.is_some());
+        match &self.added {
+            Some(added) => Some((&added.entry.machine, &added.step)),
+            None => joins().map(|entry| (&entry.machine, &CONNECTING)),
+        }
     }
 
     pub fn list(&self) -> List {
@@ -464,7 +487,7 @@ impl Machines {
             Event::Adds { destination } => self.add(destination.trim(), now, does),
             Event::Agrees { fingerprint } => self.agree(&fingerprint, does),
             Event::StopsAdding => self.stop_adding(does),
-            Event::Removes { id } => self.remove(&id, does),
+            Event::Removes { id } => self.remove(&id, now, does),
             Event::Renames { id, name } => self.rename(&id, &name, does),
             Event::Checks { id } => self.check(&id, does),
             Event::Examined { number, result } => self.examined(number, result, now, does),
@@ -505,6 +528,7 @@ impl Machines {
                 why: None,
                 ticket: None,
             },
+            joins: None,
         }
     }
 
@@ -523,7 +547,7 @@ impl Machines {
     }
 
     fn save(&self, does: &mut Vec<Order>) {
-        let machines = self.listed.iter().map(|entry| entry.machine.clone());
+        let machines = self.entries().map(|entry| entry.machine.clone());
         does.push(Order::Save(machines.collect()));
     }
 
@@ -601,6 +625,9 @@ impl Machines {
     }
 
     fn stop_adding(&mut self, does: &mut Vec<Order>) {
+        if let Some(at) = self.listed.iter().position(|entry| entry.joins.is_some()) {
+            self.stop_joining(at, does);
+        }
         let Some(added) = self.added.take() else {
             return;
         };
@@ -612,6 +639,16 @@ impl Machines {
                 self.forget(added.entry.machine.key_name, does);
             }
         }
+    }
+
+    /// The machine is not to be listed.
+    fn stop_joining(&mut self, at: usize, does: &mut Vec<Order>) -> Entry {
+        self.close(at, does);
+        let mut entry = self.listed.remove(at);
+        if entry.joins.take().is_some_and(|joins| joins.is_agreed) {
+            self.forget(entry.machine.key_name.take(), does);
+        }
+        entry
     }
 
     /// `None` if it is of something that was given up.
@@ -710,12 +747,18 @@ impl Machines {
                 return;
             }
         }
+        let at = self.listed.len();
+        let is_agreed = added.is_agreed;
         self.listed.push(added.entry);
-        self.save(does);
-        let at = self.listed.len() - 1;
         match result {
-            Ok(()) => self.opened(at, now, does),
-            Err(why) => self.failed(at, why, does),
+            Ok(()) => {
+                self.listed[at].joins = Some(Joins { is_agreed });
+                self.opened(at, now, does);
+            }
+            Err(why) => {
+                self.save(does);
+                self.failed(at, why, does);
+            }
         }
     }
 
@@ -814,7 +857,7 @@ impl Machines {
         }
     }
 
-    fn remove(&mut self, id: &str, does: &mut Vec<Order>) {
+    fn remove(&mut self, id: &str, now: Instant, does: &mut Vec<Order>) {
         let Some(at) = self.position(id) else {
             return;
         };
@@ -828,6 +871,18 @@ impl Machines {
         }
         self.save(does);
         self.forget(entry.machine.key_name, does);
+        self.free_twins(id, None, now, does);
+    }
+
+    /// Those that were only left alone because of the machine `id`, which is now known by `host`.
+    fn free_twins(&mut self, id: &str, host: Option<&str>, now: Instant, does: &mut Vec<Order>) {
+        for at in 0..self.listed.len() {
+            let Entry { machine, line, .. } = &self.listed[at];
+            let was_twin = matches!(&line.why, Some(Why::Twin(twin)) if twin == id);
+            if was_twin && machine.host.as_deref() != host && line.can_connect() {
+                self.try_to_open(at, now, does);
+            }
+        }
     }
 
     fn position(&self, id: &str) -> Option<usize> {
@@ -940,6 +995,7 @@ impl Machines {
             what: "keep the connection with another machine",
             fault: None,
         }));
+        self.enlist(at, does);
         let line = &mut self.listed[at].line;
         line.why = Some(Why::Lost);
         if now.duration_since(open.since) >= STEADY {
@@ -958,6 +1014,7 @@ impl Machines {
     fn refused(&mut self, at: usize, why: Why, does: &mut Vec<Order>) {
         if self.close(at, does).is_some() {
             self.listed[at].line.why = Some(why);
+            self.enlist(at, does);
         }
     }
 
@@ -985,14 +1042,18 @@ impl Machines {
                     does.extend(says.map(|message| Order::Send { number, message }));
                 }
                 Said::Ticket(ticket) => line.ticket = Some(ticket),
-                Said::Welcome { host, .. } if host.is_some() && host == self.own => {
-                    self.refused(at, Why::Told(Standing::SameMachine), does);
-                }
-                Said::Welcome { machine, .. } => {
+                Said::Welcome { machine, host, .. } => {
                     open.is_welcome = true;
                     (line.was_open, line.unclear, line.why) = (true, 0, None);
+                    let before = self.listed[at].machine.clone();
                     if let Some(name) = machine.as_deref().and_then(name_to_show) {
-                        self.named(at, name, does);
+                        self.named(at, name);
+                    }
+                    let host = host.filter(|host| !host.is_empty() && host.len() <= LONGEST_ID);
+                    if let Some(host) = host {
+                        self.identified(at, &host, &before, now, does);
+                    } else if self.listed[at].machine != before || self.listed[at].joins.is_some() {
+                        self.welcomed(at, does);
                     }
                 }
                 Said::OtherVersion { .. } => self.refused(at, Why::OtherVersion, does),
@@ -1009,13 +1070,89 @@ impl Machines {
         }
     }
 
-    /// The first name is what the machine calls itself.
-    fn named(&mut self, at: usize, name: String, does: &mut Vec<Order>) {
-        let machine = &mut self.listed[at].machine;
-        if !machine.is_named() && machine.name != name {
-            machine.name = name;
-            self.save(does);
+    /// It goes on without having said who it is.
+    fn enlist(&mut self, at: usize, does: &mut Vec<Order>) {
+        if self.listed[at].joins.is_some() {
+            self.welcomed(at, does);
         }
+    }
+
+    /// Keeps what it said, and lists it if it is new.
+    fn welcomed(&mut self, at: usize, does: &mut Vec<Order>) {
+        self.listed[at].joins = None;
+        self.save(does);
+    }
+
+    /// The first name is what the machine calls itself.
+    fn named(&mut self, at: usize, name: String) {
+        let machine = &mut self.listed[at].machine;
+        if !machine.is_named() {
+            machine.name = name;
+        }
+    }
+
+    /// The host is known by `host`. Of two addresses of one host, only the first in the list is used.
+    fn identified(
+        &mut self,
+        at: usize,
+        host: &str,
+        before: &Machine,
+        now: Instant,
+        does: &mut Vec<Order>,
+    ) {
+        let is_it = |entry: &Entry| entry.machine.host.as_deref() == Some(host);
+        let first = self.listed[..at].iter().find(|entry| is_it(entry));
+        let why = if self.own.as_deref() == Some(host) {
+            Some(Why::Told(Standing::SameMachine))
+        } else {
+            first.map(|first| Why::Twin(first.machine.id.clone()))
+        };
+        if let Some(why) = &why
+            && self.listed[at].joins.is_some()
+        {
+            let entry = self.stop_joining(at, does);
+            self.added = Some(Added {
+                entry,
+                step: Step::Failed(why.clone()),
+                is_agreed: false,
+            });
+            return;
+        }
+        let id = before.id.clone();
+        let is_other = before.host.as_deref() != Some(host);
+        self.listed[at].machine.host = Some(host.to_owned());
+        if self.listed[at].machine != *before || self.listed[at].joins.is_some() {
+            self.welcomed(at, does);
+        }
+        if let Some(why) = why {
+            self.refused(at, why, does);
+        } else {
+            for later in at + 1..self.listed.len() {
+                if self.listed[later].machine.host.as_deref() == Some(host) {
+                    self.leave_to(&id, later, does);
+                }
+            }
+        }
+        if is_other {
+            self.free_twins(&id, Some(host), now, does);
+        }
+    }
+
+    /// The machine `at` is the one with the ID `first`, which is used.
+    fn leave_to(&mut self, first: &str, at: usize, does: &mut Vec<Order>) {
+        let Entry { slot, line, .. } = &mut self.listed[at];
+        if matches!(line.phase, Phase::Stopped) {
+            return;
+        }
+        if matches!(line.phase, Phase::Tries | Phase::Open(_)) {
+            does.push(Order::Close {
+                number: line.number,
+            });
+        }
+        line.phase = Phase::Stopped;
+        line.why = Some(Why::Twin(first.to_owned()));
+        let slot = *slot;
+        self.drop_waits(slot);
     }
 
     fn wake(&mut self, wake: Wake, now: Instant, does: &mut Vec<Order>) {
@@ -1082,7 +1219,7 @@ impl Machines {
         let adding = self.adding();
         serde_json::json!({
             "listed": listed.iter().map(|seen| serde_json::json!({
-                "machine": seen.machine,
+                "machine": Machine { host: None, ..seen.machine.clone() },
                 "status": format!("{:?}", seen.status),
                 "why": seen.why.map(|why| format!("{why:?}")),
             })).collect::<Vec<_>>(),

@@ -19,6 +19,9 @@ pub struct Machine {
     /// What it is called in files of keys, once it was connected to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_name: Option<String>,
+    /// The [`Identity`] of its host, once it told that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// By which an app knows a host again.
@@ -45,6 +48,7 @@ impl Machine {
             name: address(&destination).to_owned(),
             destination,
             key_name: None,
+            host: None,
         }
     }
 

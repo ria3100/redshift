@@ -15,7 +15,7 @@ use super::{Check, Entry, Found, Line, List, Machines, Status, Step, Why};
 impl Machines {
     pub fn snapshot(&self) -> MachinesSnapshot {
         MachinesSnapshot {
-            machines: self.listed.iter().map(item).collect(),
+            machines: self.entries().map(|entry| self.item(entry)).collect(),
             can_add: self.list == List::Loaded,
             problem: match self.list {
                 List::Unreadable => Some(tr!("machines-unreadable")),
@@ -27,7 +27,7 @@ impl Machines {
                 let (fingerprint, problem) = match step {
                     Step::Connecting => (None, None),
                     Step::Asks { fingerprint } => (Some(fingerprint.clone()), None),
-                    Step::Failed(why) => (None, Some(reason(why, &address, &address))),
+                    Step::Failed(why) => (None, Some(self.reason(why, &address, &address))),
                 };
                 AddedMachine {
                     address,
@@ -83,32 +83,45 @@ impl Machines {
                 shown.can_connect = true;
             }
             Check::Failed(why) => {
-                shown.message = reason(why, name, &entry.machine.destination);
+                shown.message = self.reason(why, name, &entry.machine.destination);
             }
         }
         Some(shown)
     }
-}
 
-fn item(entry: &Entry) -> MachineItem {
-    let (machine, line) = (&entry.machine, &entry.line);
-    let status = status(line);
-    let name = machine.name.as_str();
-    let detail = match (&status, &line.why) {
-        (MachineStatus::Doubted, _) => Some(tr!("machines-not-safe")),
-        // The status says it all.
-        (MachineStatus::Resting, _) | (_, None) => None,
-        (_, Some(why)) => Some(reason(why, name, &machine.destination)),
-    };
-    MachineItem {
-        id: machine.id.clone(),
-        name: machine.name.clone(),
-        address: machine.destination.clone(),
-        state: state(&status, line, name),
-        status,
-        detail,
-        step: line.step(),
-        can_connect: line.can_connect(),
+    fn item(&self, entry: &Entry) -> MachineItem {
+        let (machine, line) = (&entry.machine, &entry.line);
+        let status = status(line);
+        let name = machine.name.as_str();
+        let detail = match (&status, &line.why) {
+            (MachineStatus::Doubted, _) => Some(tr!("machines-not-safe")),
+            // The status says it all.
+            (MachineStatus::Resting, _) | (_, None) => None,
+            (_, Some(why)) => Some(self.reason(why, name, &machine.destination)),
+        };
+        MachineItem {
+            id: machine.id.clone(),
+            name: machine.name.clone(),
+            address: machine.destination.clone(),
+            state: state(&status, line, name),
+            status,
+            detail,
+            step: line.step(),
+            can_connect: line.can_connect(),
+        }
+    }
+
+    /// What the user can do about it, or what is the matter.
+    fn reason(&self, why: &Why, name: &str, address: &str) -> String {
+        if let Why::Twin(id) = why
+            && let Some(at) = self.position(id)
+        {
+            return tr!(
+                "machines-twin",
+                name = self.listed[at].machine.name.as_str()
+            );
+        }
+        reason(why, name, address)
     }
 }
 
@@ -139,11 +152,10 @@ fn state(status: &MachineStatus, line: &Line, name: &str) -> String {
     }
 }
 
-/// What the user can do about it, or what is the matter.
 fn reason(why: &Why, name: &str, address: &str) -> String {
     match why {
         Why::NoDestination => tr!("machines-no-address"),
-        Why::Listed => tr!("machines-listed"),
+        Why::Listed | Why::Twin(_) => tr!("machines-listed"),
         Why::ChangedKey => tr!("machines-other-key"),
         Why::UnknownKey => tr!("machines-not-safe"),
         Why::RevokedKey => tr!("machines-revoked"),

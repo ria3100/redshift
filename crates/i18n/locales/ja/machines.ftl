@@ -21,6 +21,7 @@ machines-users-command = 前回の目印は、ターミナルの ssh と同じ�
 machines-users-no-command = 前回の目印は、ターミナルの ssh が使うファイルにあります。Redshift はこのファイルを変更しません。ターミナルで ssh を使って接続し、表示されるファイルと目印を確かめてください。
 machines-no-address = 接続先を確かめてください。
 machines-listed = このマシンは追加済みです。
+machines-twin = { $name } と同じマシンです。
 machines-other-key = 目印が前回と違うため、安全のため接続していません。ターミナルで ssh を使って接続し、確かめてください。
 machines-revoked = このマシンの鍵は、ssh の設定で信頼しないことになっています。
 machines-no-such-name = 「{ $address }」が見つかりません。

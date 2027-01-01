@@ -21,6 +21,7 @@ machines-users-command = The last fingerprint is in the file that ssh in Termina
 machines-users-no-command = The last fingerprint is in a file that ssh in Terminal uses, which Redshift does not change. Connect with ssh in Terminal to see which one, and check the fingerprint there.
 machines-no-address = Check the address.
 machines-listed = This machine is in the list already.
+machines-twin = This is the same machine as { $name }.
 machines-other-key = The fingerprint is not the one from last time. For safety, Redshift did not connect. Connect with ssh in Terminal to check it.
 machines-revoked = The settings of ssh say that the key of this machine must not be trusted any more.
 machines-no-such-name = “{ $address }” cannot be found.
