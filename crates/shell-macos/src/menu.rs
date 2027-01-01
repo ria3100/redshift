@@ -29,7 +29,7 @@ thread_local! {
 
 /// What the items are for, by the action that each sends. Without those of a [`List`], which have
 /// theirs with them.
-fn commands() -> [(Sel, Command); 69] {
+fn commands() -> [(Sel, Command); 70] {
     [
         (sel!(openSettings:), Command::OpenSettings),
         (sel!(quitAndStop:), Command::QuitAndStop),
@@ -41,7 +41,8 @@ fn commands() -> [(Sel, Command); 69] {
         (sel!(newSessionInFolder:), Command::NewSessionInFolder),
         (sel!(newSessionFromGithub:), Command::NewSessionFromGithub),
         (sel!(newSchedule:), Command::NewSchedule),
-        (sel!(showSessions:), Command::ShowSessions),
+        (sel!(showInbox:), Command::ShowInbox),
+        (sel!(showProjects:), Command::ShowProjects),
         (sel!(showSchedules:), Command::ShowSchedules),
         (sel!(addProject:), Command::AddProject),
         (sel!(nextWaiting:), Command::NextWaiting),
@@ -378,7 +379,8 @@ fn bar() -> Vec<Entry> {
             tr!("menu-view"),
             vec![
                 item(tr!("menu-toggle-sidebar"), sel!(toggleSessionSidebar:)),
-                item(tr!("sidebar-sessions"), sel!(showSessions:)),
+                item(tr!("sidebar-inbox"), sel!(showInbox:)),
+                item(tr!("sidebar-projects"), sel!(showProjects:)),
                 item(tr!("schedules-title"), sel!(showSchedules:)),
                 Entry::Line,
                 item(tr!("menu-toggle-changes"), sel!(toggleChanges:)),

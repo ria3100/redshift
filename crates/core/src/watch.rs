@@ -739,8 +739,13 @@ impl Rounds {
         let interval = INTERVAL.saturating_mul(1 << turn.failures.min(8));
         turn.next = now + interval.min(LONGEST_INTERVAL);
         if heard == Heard::Limit {
-            self.not_before = now + LIMIT_PAUSE;
+            self.pause(now);
         }
+    }
+
+    /// Asks nothing for a while, as GitHub was asked too much.
+    pub fn pause(&mut self, now: i64) {
+        self.not_before = now + LIMIT_PAUSE;
     }
 
     /// Looks at it as soon as possible.

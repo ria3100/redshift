@@ -9,7 +9,7 @@ use std::time::Instant;
 use redshift_i18n::tr;
 use redshift_protocol::contract::{
     Action, AgentMode, Decision, DelegationChoice, InquiryKey, LimitOffer, PickKind, QuestionSpot,
-    SessionPlace, SidebarPlace, SnoozeUntil, Step,
+    SessionPlace, SidebarPlace, SidebarTab, SnoozeUntil, Step,
 };
 use redshift_protocol::message::{
     ErrandToStop, Menus, Named, ProjectOption, RedoKind, Selected, Setup,
@@ -37,7 +37,8 @@ pub enum Command {
     FindNext,
     FindPrevious,
     ToggleSidebar,
-    ShowSessions,
+    ShowInbox,
+    ShowProjects,
     ShowSchedules,
     ToggleChanges,
     TogglePull,
@@ -479,8 +480,9 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         | Command::NewSessionInFolder
         | Command::NewSessionFromGithub
         | Command::NewSchedule => !menus.projects.is_empty(),
-        Command::ShowSessions => return Item::enabled(true).marked(!menus.shows_schedules),
-        Command::ShowSchedules => return Item::enabled(true).marked(menus.shows_schedules),
+        Command::ShowInbox | Command::ShowProjects | Command::ShowSchedules => {
+            return Item::enabled(true).marked(*command == shown_in_sidebar(menus));
+        }
         Command::NextWaiting => menus.others_wait,
         Command::PreviousSession | Command::NextSession => menus.has_beside,
         Command::Allow | Command::Deny => seen.answering.target.is_some(),
@@ -554,6 +556,16 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         }
     };
     Item::enabled(is_enabled)
+}
+
+fn shown_in_sidebar(menus: &Menus) -> Command {
+    if menus.shows_schedules {
+        Command::ShowSchedules
+    } else if menus.lists_projects {
+        Command::ShowProjects
+    } else {
+        Command::ShowInbox
+    }
 }
 
 fn can_choose_effort(selected: &Selected) -> bool {
@@ -662,7 +674,8 @@ impl Command {
                 | Self::FindInChat
                 | Self::FindNext
                 | Self::FindPrevious
-                | Self::ShowSessions
+                | Self::ShowInbox
+                | Self::ShowProjects
                 | Self::ShowSchedules
                 | Self::ToggleChanges
                 | Self::TogglePull
@@ -704,8 +717,11 @@ impl Command {
                 project: project.clone(),
             },
             Self::NewSchedule => Action::EditSchedule { schedule: None },
-            Self::ShowSessions => Action::ShowPlace {
-                place: SidebarPlace::Sessions,
+            Self::ShowInbox => Action::ArrangeSidebar {
+                tab: SidebarTab::Inbox,
+            },
+            Self::ShowProjects => Action::ArrangeSidebar {
+                tab: SidebarTab::Projects,
             },
             Self::ShowSchedules => Action::ShowPlace {
                 place: SidebarPlace::Schedules,
@@ -807,7 +823,8 @@ impl Command {
             | Self::FindNext
             | Self::FindPrevious
             | Self::ToggleSidebar
-            | Self::ShowSessions
+            | Self::ShowInbox
+            | Self::ShowProjects
             | Self::ShowSchedules
             | Self::ToggleChanges
             | Self::TogglePull
@@ -877,7 +894,7 @@ mod tests {
     use crate::drafts::Drafts;
     use crate::questions::{Inquiry, Questions};
 
-    fn all() -> [Command; 70] {
+    fn all() -> [Command; 71] {
         [
             Command::OpenLicenses,
             Command::OpenHelp,
@@ -894,7 +911,8 @@ mod tests {
             Command::FindNext,
             Command::FindPrevious,
             Command::ToggleSidebar,
-            Command::ShowSessions,
+            Command::ShowInbox,
+            Command::ShowProjects,
             Command::ShowSchedules,
             Command::ToggleChanges,
             Command::TogglePull,
@@ -961,7 +979,7 @@ mod tests {
     ];
 
     /// Those that can be chosen whenever there is a connection.
-    const ALWAYS: [Command; 13] = [
+    const ALWAYS: [Command; 14] = [
         Command::OpenLicenses,
         Command::OpenHelp,
         Command::ReportProblem,
@@ -970,7 +988,8 @@ mod tests {
         Command::QuitAndStop,
         Command::AddProject,
         Command::ToggleSidebar,
-        Command::ShowSessions,
+        Command::ShowInbox,
+        Command::ShowProjects,
         Command::ShowSchedules,
         Command::ToggleChanges,
         Command::TogglePull,
@@ -1121,7 +1140,7 @@ mod tests {
     #[test]
     fn what_the_window_shows_enables_these() {
         type Case = (fn(&mut Menus), &'static [Command]);
-        let cases: [Case; 5] = [
+        let cases: [Case; 6] = [
             (|_| {}, &[]),
             (
                 |it| it.projects = projects(),
@@ -1138,6 +1157,7 @@ mod tests {
                 &[Command::PreviousSession, Command::NextSession],
             ),
             (|it| it.shows_schedules = true, &[]),
+            (|it| it.lists_projects = true, &[]),
         ];
         for (index, (change, expected)) in cases.into_iter().enumerate() {
             let mut trial = Trial::default();
@@ -1289,22 +1309,25 @@ mod tests {
             }
             marks
         };
-        let marks = |sessions, schedules, watch, push| {
+        let marks = |shown: Command, watch, push| {
             [
-                (Command::ShowSessions, sessions),
-                (Command::ShowSchedules, schedules),
+                (Command::ShowInbox, shown == Command::ShowInbox),
+                (Command::ShowProjects, shown == Command::ShowProjects),
+                (Command::ShowSchedules, shown == Command::ShowSchedules),
                 (Command::WatchPull, watch),
                 (Command::PushAutomatically, push),
             ]
         };
         let mut trial = Trial::default();
-        assert_eq!(marked(&trial), marks(true, false, false, false));
+        assert_eq!(marked(&trial), marks(Command::ShowInbox, false, false));
+        trial.menus.lists_projects = true;
+        assert_eq!(marked(&trial), marks(Command::ShowProjects, false, false));
         trial.menus.shows_schedules = true;
-        assert_eq!(marked(&trial), marks(false, true, false, false));
+        assert_eq!(marked(&trial), marks(Command::ShowSchedules, false, false));
         let watched = Trial::with(|it| it.is_watched = true);
-        assert_eq!(marked(&watched), marks(true, false, true, false));
+        assert_eq!(marked(&watched), marks(Command::ShowInbox, true, false));
         let pushes = Trial::with(|it| it.pushes_itself = true);
-        assert_eq!(marked(&pushes), marks(true, false, false, true));
+        assert_eq!(marked(&pushes), marks(Command::ShowInbox, false, true));
     }
 
     #[test]
@@ -1595,7 +1618,8 @@ mod tests {
             Command::NewSessionFromGithub,
             Command::AddProject,
             Command::NewSchedule,
-            Command::ShowSessions,
+            Command::ShowInbox,
+            Command::ShowProjects,
             Command::ShowSchedules,
             Command::NextWaiting,
             Command::PreviousSession,

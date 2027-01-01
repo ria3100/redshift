@@ -4,7 +4,7 @@
 
 schedules-menu-new = New Schedule…
 schedules-title = Schedules
-schedules-only = Only those of { $bot }
+schedules-only = Only those of “{ $bot }”
 schedules-all = Show All
 schedules-open-trouble = Schedules: one of them cannot run
 schedules-of-bot = Schedules

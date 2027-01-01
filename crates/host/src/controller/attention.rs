@@ -9,15 +9,17 @@ use std::time::Instant;
 
 use redshift_core::attention::{Alert, Kind, Snooze};
 use redshift_core::put_away::PutAway;
+use redshift_core::sidebar::{Held, Section, View};
 use redshift_core::workspace::Session;
 use redshift_os::{after, time_offset};
 
 use super::notices::Notice;
 use super::put_away::One;
 use super::question::About;
-use super::screen::ScreenId;
+use super::screen::{Screen, ScreenId};
 use super::{State, now, refresh_soon, with};
 use crate::snapshot::activity_of;
+use crate::snapshot::sidebar::{heading_of, tab_of};
 use redshift_protocol::contract::{Action, PutAwayKind, SnoozeUntil};
 use redshift_protocol::message::{Question, Sight, ToScreen};
 
@@ -36,6 +38,19 @@ pub fn seen(at: ScreenId, sight: Sight) {
         }
         state.tell_what_was_missed(at);
     });
+}
+
+/// What takes the place of a session that is left, each where the sidebar lists it.
+pub(super) struct Onward {
+    screens: Vec<(ScreenId, Option<Held>)>,
+    /// For a new screen.
+    last: Option<Held>,
+}
+
+impl Onward {
+    pub(super) fn last(&self) -> Option<&str> {
+        self.last.as_ref().map(Held::session)
+    }
 }
 
 impl State {
@@ -79,6 +94,18 @@ impl State {
                     project.inactive_expanded = on;
                 }
             }
+            Action::SetGroupExpanded { group, on } => {
+                self.workspace.sidebar.open(heading_of(&group), on);
+            }
+            Action::ArrangeSidebar { tab } => {
+                let tab = tab_of(&tab);
+                if let Some(screen) = self.screens.get_mut(at) {
+                    screen.tab = tab;
+                }
+                self.workspace.sidebar.tab = tab;
+                self.show_sessions(at);
+                self.reveal_sidebar(at);
+            }
             Action::KeepSession { session, pull } => {
                 if let Some(session) = self.workspace.session_mut(&session) {
                     session.keep_after(pull);
@@ -111,9 +138,9 @@ impl State {
         let now = now();
         let put_away = PutAway::archives(entry, now);
         let was_selected = self.screens.selected(at) == Some(session);
-        let next = self.next_without(session);
-        self.workspace.archive(session, next.as_deref(), now);
-        self.leave(session, next.as_deref());
+        let onward = self.onward_from(session);
+        self.workspace.archive(session, onward.last(), now);
+        self.leave(onward);
         self.open_selected();
         let runs = self.stop_operations(session);
         let shells = self.close_shells(session);
@@ -210,6 +237,7 @@ impl State {
 
     /// Nothing in a selected session is new once the user sees it, but for what they marked as unread.
     pub(super) fn settle_selected(&mut self) {
+        self.hold_selected();
         for selected in self.screens.all_selected() {
             if self.sees(&selected)
                 && let Some(session) = self.workspace.session_mut(&selected)
@@ -238,27 +266,88 @@ impl State {
             .map(|session| session.id.clone())
     }
 
+    /// The sessions as the screen lists them.
+    pub(super) fn sections(&self, screen: &Screen) -> Vec<Section<'_>> {
+        self.workspace.sections(
+            screen.view(),
+            |session| activity_of(&self.lives, session),
+            |session| self.is_at_rest(session),
+        )
+    }
+
     /// The session after the one selected on the screen, or before it, in the sidebar's order.
     pub(super) fn beside(&self, at: ScreenId, forward: bool) -> Option<String> {
         let found = self.workspace.beside(
-            self.screens.selected(at),
+            self.screens.get(at)?.view(),
             forward,
-            now(),
             |session| activity_of(&self.lives, session),
             |session| self.is_at_rest(session),
         );
         found.map(|session| session.id.clone())
     }
 
-    /// The session that screens go on to when `left` is archived or deleted.
-    pub(super) fn next_without(&self, left: &str) -> Option<String> {
-        let found = self.workspace.next_without(
-            left,
-            now(),
-            |session| activity_of(&self.lives, session),
-            |session| self.is_at_rest(session),
-        );
-        found.map(|session| session.id.clone())
+    /// Where the sidebar lists the session now.
+    pub(super) fn hold(&self, session: &str) -> Option<Held> {
+        let entry = self.workspace.session(session)?;
+        let activity = activity_of(&self.lives, session);
+        Some(Held::new(entry, now(), activity, || {
+            self.is_at_rest(session)
+        }))
+    }
+
+    /// Has each screen keep the selected session where it is now, unless it does already.
+    pub(super) fn hold_selected(&mut self) {
+        for at in self.screens.ids() {
+            let held = self.screens.get(at).and_then(|screen| {
+                let session = self.workspace.session(screen.selected.as_deref()?)?;
+                let held = screen.held.as_ref().filter(|held| held.holds(session));
+                held.cloned().or_else(|| self.hold(&session.id))
+            });
+            if let Some(screen) = self.screens.get_mut(at) {
+                screen.held = held;
+            }
+        }
+    }
+
+    /// Where those go on to that have `left` before them, which is about to be archived or deleted:
+    /// each screen to the next one that its sidebar shows.
+    pub(super) fn onward_from(&self, left: &str) -> Onward {
+        let next = |view| {
+            let next = self.workspace.next_without(
+                view,
+                |session| activity_of(&self.lives, session),
+                |session| self.is_at_rest(session),
+            );
+            next.and_then(|session| self.hold(&session.id))
+        };
+        let screens = self.screens.iter().filter(|screen| screen.shows(left));
+        let screens: Vec<_> = screens
+            .map(|screen| (screen.id, next(screen.view())))
+            .collect();
+        let last = screens.first().map(|(_, next)| next.clone());
+        let last = last.unwrap_or_else(|| {
+            next(View {
+                tab: self.workspace.sidebar.tab,
+                selected: Some(left),
+                held: None,
+                now: now(),
+            })
+        });
+        Onward { screens, last }
+    }
+
+    pub(super) fn leave(&mut self, onward: Onward) {
+        for (at, next) in onward.screens {
+            if let Some(next) = &next
+                && let Some(next) = self.workspace.session_mut(next.session())
+            {
+                next.settle();
+            }
+            if let Some(screen) = self.screens.get_mut(at) {
+                screen.selected = next.as_ref().map(|next| next.session().to_owned());
+                screen.held = next;
+            }
+        }
     }
 
     /// The agent waits for the user. `alert` is `None` if it did already.

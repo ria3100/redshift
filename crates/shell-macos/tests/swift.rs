@@ -154,6 +154,18 @@ fn a_text_is_told_before_composing_ends() {
 }
 
 #[test]
+fn esc_goes_back_only_when_nothing_else_uses_it() {
+    let program = build(
+        "last-cancel-button",
+        "Sources/LastCancelButton.swift",
+        "LastCancelButtonTest.swift",
+    );
+    let output = Command::new(&program).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{said}");
+}
+
+#[test]
 fn a_part_of_a_text_tells_its_height() {
     let program = build(
         "message-height",

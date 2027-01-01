@@ -9,8 +9,8 @@
   divider is clear and only drags. Between the chat, the third column and the terminal the whole 8pt gap drags. At the
   sidebar only its edge does, since its scroll bar lies beside it.
 - The top bar is 40pt; its content is centered on the window's own buttons (16pt from the top), and leaves 80pt for them.
-- Sidebar 280–460pt wide (320 by default), 40 of which are the rail. ⌃⌘S and the button beside the window's buttons hide
-  both together.
+- Sidebar 240–460pt wide (300 by default). ⌃⌘S and the button beside the window's buttons hide it. The top bar above it
+  has nothing else.
 - The third column shows the changes or what a bot was asked, one at a time; closed at every launch, at least 320pt
   wide and 480 when it first opens. ⌘D and the button at the right end of the chat's top bar open and close the changes.
   What a bot was asked has no button there: its row in the chat opens it.
@@ -43,25 +43,37 @@
   Updates…” asks the same again. If only commands that never end run, they are named and Return updates; if changes
   cannot be saved, Return cancels. Either is one question.
 
-## 2. Sidebar (`Sidebar.swift`)
+## 2. Sidebar (`Sidebar.swift`, `SidebarHeadings.swift`, `SessionRow.swift`)
 
-- **The rail** (`Rail.swift`) is a column of symbols at the left, under the top bar, on the glass without a background or a
-  line. Sessions and Schedules choose what is beside it, the chosen one with the selected fill and the filled symbol;
-  Settings, at the bottom, opens the settings window and is never chosen. An item is one entry in `places` or `others`.
-- A dot in the blue of what waits for the user (`StatusColor.waiting`) says that there is something to look at: on Schedules while something keeps one from running, on Sessions
-  while a session needs attention and the schedules are shown. The label and the tooltip say it too.
-- Selecting or beginning a session, also by ⌘J or ⌘N, goes back to Sessions, and so does every launch. Both are in the
-  View menu; choosing one there shows a hidden sidebar.
+From the top: two tabs, the list of the chosen one, and a bar at the bottom. The host decides what stands where
+(`core/sidebar.rs`); the screen only draws it. Headings are plain, groups are set apart by spacing only, without lines.
 
-The sessions:
+- **Language**: the visible labels are in English in every language (tabs, headings, states, times as `3h`), with strings of
+  their own (`sidebar-…`) in both catalogs. Tooltips, menus, alerts and what VoiceOver reads are in the user's language.
+- **Tabs** (`SidebarTabs`): Inbox and Projects, also in the View menu, where choosing one shows a hidden sidebar. The
+  last one is kept. Changing it changes neither the open session nor what is being written. While Projects is shown, a blue dot
+  (`StatusColor.waiting`) on Inbox says that a session calls the user; its label says it too.
+- **Inbox** has the sessions of all projects: Needs You (asks, failed, was cut off, waits to be pushed), Done (not seen), Working,
+  Sessions, Inactive, Archived. An empty heading is not shown, but Sessions always is, with a plus that asks for the
+  project if there are several. What stands for the project is at the left of each row. ⌘J goes through Needs You and Done.
+- The selected session keeps its heading and its place until another one is selected.
+- **Projects** has a heading for each project, with its sessions, Inactive and Archived, and “Add Project” at the end. The
+  rows are not indented: they begin where the project's icon does.
+- No session is listed twice in a tab.
+- **Order**: projects and sessions by the last message of the user. Working agents move nothing.
+- **Headings** (`FoldHeading`) are 28pt: a chevron after the name, except for Inbox's Inactive and Archived, which have it in
+  the column of the icons. A click folds, and that is kept. The number shows while folded, for Inactive and Archived always. The
+  plus is always there; “…” shows with the pointer or the keyboard, and has the same menu as a right click (`MoreMenu`).
+- **The bar at the bottom** (`SidebarBar`) stays while the list scrolls: Settings and Schedules, each in the middle of its half,
+  32pt with a symbol of 16, without names, background or line. A blue dot on the clock, set off from it, says that something keeps a schedule
+  from running; label and tooltip say it too.
+- **Schedules** take the place of tabs and list. The bar is then “← Back”, and Esc does the same where nothing else has a use for it
+  (`LastCancelButton`). Selecting or beginning a session, also by ⌘J or ⌘N, goes back too, and so does every launch.
 
-It follows the sidebar of Noctis: plain headers, rows set apart by spacing only, no lines, one quiet row to add.
-
-- From the top: Bots, Needs Attention, then the projects, 24pt apart. All of it scrolls under the top bar.
-- **Bots** are cards with symbol and name, the description in the tooltip. A click starts a session with that bot in the
-  current project; editing, its memory, showing it in the Finder and deleting are in the context menu. Bots have
+- **Bots** are at the end of both tabs, a row each with symbol and name, the description in the tooltip. A click starts a session with that bot in the
+  current project; editing, its memory, its schedules, showing it in the Finder and deleting are in its menu. Bots have
   no color of their own; the symbol tells them apart.
-- **Bots of the project** come first, with a small folder in the corner; they hide one of the user's own with the same
+- **Bots of the project** come first, with a small folder after the name; they hide one of the user's own with the same
   name. A bot whose folder cannot be used is gray with a warning triangle, and its tooltip says why.
 - **Agreement** (`BotAgreement`): before a project's bot is used for the first time, and when one of its files has
   changed, a sheet lists `SOUL.md` and every file of its skills and shows the chosen one as plain text, with hidden
@@ -76,31 +88,23 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Memory** (`MemoryEditor`, on the chat, which is always there): the notes as text, a line each, and a menu for the
   topics when there are any. A topic is deleted when the sheet is saved, and until then that can be undone. What a
   session remembers meanwhile is kept.
-- **Needs Attention** lists sessions of all projects with the same rows, which also stay in their projects: first those
-  that ask something, then failed or interrupted by the end of the app, done and not seen, and back from a snooze. Without any, there is no header.
-  ⌘J goes through it in its order.
 - **A project whose folder is gone** has "Choose Folder Again…" in its menu in the place of "Show in Finder". Showing or
   copying that folder says that it was moved or deleted, with the same button. The card of the last turn has it too, if that could not begin.
   It opens the panel for a folder; what is refused has a dialog with the reason, and a folder that nothing is known to compare with is asked about, as is one
   that would cut worktrees off, with the names of their sessions. Cancel is the default.
-- ⇧⌘[ and ⇧⌘] go to the previous and the next session that the list of projects shows, from top to bottom and round again
-  (`Workspace::beside`), past what is folded. Needs Attention does not count, as its sessions are in their projects too.
+- ⇧⌘[ and ⇧⌘] go to the previous and the next session that the chosen tab shows, from top to bottom and round again
+  (`Workspace::beside`), past what is folded.
 - **Rename…** in the same menus asks for a name in a dialog, with the present one selected. The given name stands
   everywhere before the automatic one, which goes on by itself and comes back when the field is left empty
   (`Session::name`). It is off until something was sent. The branch and the folder keep their names.
 - A session's menu, and the Session menu, copy the path of its folder and show it in the Finder. Both are off while its
   worktree is not made yet or was deleted (`Workspace::folder_to_show`); on another Mac only the path can be copied.
-- **Inactive** is a folded list after a project's other sessions and before New Session, there only if it has sessions:
-  those whose age is a day or more and where nothing goes on, waits, is new or is unsent (`Workspace::listed`). The
-  selected session is never hidden: while the list is closed it stands in its usual place, while it is open in the list.
-  The number is what the list has or would show. The project's own number counts them too. The one where something
-  happened last comes first, while the sessions above keep their places.
-- **Archived** is a folded list at the end of a project, there only if it has sessions. The selected session is not hidden
-  here either: while the list is closed it stands in its usual place. The last one archived comes first, and the time in a
-  row is when it was archived.
-- Both lists have the same header (`FoldHeader`), start closed and stay as the user leaves them. VoiceOver says how many
-  sessions there are and whether the list is expanded.
-- **Snoozed** sessions stay where they are, with a moon and the time in place of branch and age. The time can be chosen
+- **Inactive** has the sessions whose age is a day or more and where nothing goes on, waits, is new or is unsent. The one where something
+  happened last comes first.
+- **Archived** has the last one archived first, and the time in a row is when it was archived.
+- Both are there only if they have sessions, start folded and stay as the user leaves them. The selected session is not hidden by them
+  when it gets there. VoiceOver says how many sessions there are and whether the list is expanded.
+- **Snoozed** sessions stay where they are, with a moon and how long it still takes in place of the age; the tooltip has the time. The time can be chosen
   in an alert with a date field.
 - **Mark as Unread** is in the same two menus, before Archive. It gives a row its Done or Failed back, also while the
   session is on the screen; a click on the row takes it away. It is off unless the last request ended by itself, and
@@ -109,30 +113,30 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   selected session selects the next one that the sidebar shows, round again, as deleting does; never one in a closed
   list, an archived or a snoozed one. While commands run there, the
   item is called Archive and Stop Commands, and so is the button after a merge.
-- **Project headers** are 28pt, body text in the secondary color with a chevron after the name; a click collapses. The
-  number of sessions shows only while collapsed. Full path as the tooltip.
-  A small spinner after the chevron, "Checking worktrees", stands there while the question about removing the project takes
+- **Project headers** have the full path as the tooltip, and count the inactive sessions too while folded.
+  A small spinner before the plus, "Checking worktrees", stands there while the question about removing the project takes
   longer than usual; Remove Project… and the project in File > Remove Project are off meanwhile. A schedule whose sessions are to be deleted shows the same after its
   bot's name and in its editor.
 - **What stands for a project** is `ProjectIcon(id:monogram:)`: its icon, or two letters (`Monogram`) without one, 18pt with
   a corner radius of 4pt in both cases. VoiceOver skips it, as the name is beside it.
-- **Session rows** have two lines: the project's monogram, the title (14pt) and a dot for the state; then its word, the branch, the
-  age and, at the right, the bot or the agent that works in it. Claude Code is the usual one and is not named, nor in the
-  tooltip, so the branch has the room. While an approval or a question waits, what it asks replaces the branch. The title is semibold while there is something to look at.
-  Names that do not fit end in "…"; the times and the marks always show, and the tooltip has the whole of each name. No text
+- **Session rows** have two lines. The title (14pt) has the first for itself. In the second are the branch with its symbol, small and
+  in the secondary color, then the marks of commands, workers and the pull request, and at the right end the state or the age. A session in the project's
+  folder has the branch of that folder; without Git the place stays empty, and the row as high. What is asked for, the bot and the agent (Claude Code is not named)
+  are in the tooltip and read by VoiceOver. The title is semibold while the session calls the user (`needs_user`).
+  A title that does not fit ends in "…", a branch has it in the middle; state, times and marks always show, and the tooltip has the whole of each name. No text
   in a row has a fixed size that it could outgrow: one row that is too wide moves the whole sidebar out of view.
   It is the start of the first message until the agent that names the branch gives a better one; a session without a
   worktree of its own keeps it.
-- **State** (`States.swift`): a dot of 7pt at the end of the first line and a short word at the start of the second, both in the
+- **State** (`States.swift`): a short word and a dot of 7pt at the right end of the second line, both in the
   color of what the state means (`StatusColor`). The host says what it means (`StateMeaning`); the screen has the words and the colors. The dot has
   no other shapes or sizes. It blinks while the agent works, but not with Reduce Motion. The whole of what the word says is its tooltip and what
-  VoiceOver reads, once. An idle or snoozed session has neither. When there is no room, the word stays and the branch or what is asked gives way.
+  VoiceOver reads, once. An idle or snoozed session has neither. When there is no room, the word stays and the branch gives way.
 
   | Meaning | Color | Words |
   |---|---|---|
   | failed | red | Failed, Not fixed (the watch gave up) |
   | done | green | Done (and not seen yet) |
-  | waits for the user | blue | Needs approval, Question, Cut off, Resume?, To push, Watch paused, Unfinished (starting over), Snooze over |
+  | waits for the user | blue | Approval, Question, Waiting, Cut off, Resume?, To push, Paused (the watch), Unfinished (starting over), Snooze over |
   | works | yellow | Working, Stopping |
   | only told | secondary | Until reset, PR ended |
 - **Commands**: a small terminal symbol before the state mark while one runs, red and filled after one failed unseen. It
@@ -322,7 +326,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Run controls** (`Commands.swift`) stand first among the buttons of the top bar: the project's first command as one
   button, and a menu with all of them, stopping, the terminal and Edit Commands…. While the first one runs, its button shows
   the terminal. The name is left out in a bar below 640pt; below 380pt only the menu is left, which then has the changes
-  too, and the monogram goes. Without commands there is only an outlined play symbol that opens the editor. When nothing
+  too, and the project's icon goes. Without commands there is only an outlined play symbol that opens the editor. When nothing
   can run, the tooltip and the menu say why. The Run menu has the same: ⌘R, ⌥⌘R stops.
 - **The command editor** is one sheet with the commands in their order, setup and cleanup. If they were changed on another
   screen since it was opened, saving keeps it open with a warning above the buttons, as in the schedule editor. The same
@@ -388,7 +392,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   switch, what the watch does or waits for and when it last looked, with Resume or Try Again beside it, why pushing
   automatically failed, the switch for that, what was not solved, and the comments that are only shown, each with a button that opens it in the browser. Both switches and
   both buttons are in the Session menu too, without keys. In the sidebar, "To push" means that fixes wait to be pushed, "Not fixed" that something was not
-  solved, "Watch paused" that it is because the session started over, "PR ended" that the pull request is merged or closed.
+  solved, "Paused" that the watch is because the session started over, "PR ended" that the pull request is merged or closed.
 - **Completions**: a `FloatingList` over the composer while a file (`@`) or a command (`/` at the start) is typed. ↑ ↓
   move, Return and Tab take, Esc closes it until something else is typed; Return sends when the command is written out.
   While it is closed, Tab goes to the next part. Shift-Tab always goes to the one before, and Option-Tab types a tab.

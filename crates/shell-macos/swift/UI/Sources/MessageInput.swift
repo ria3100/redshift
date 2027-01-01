@@ -220,7 +220,7 @@ final class MessageEditor {
 
     /// An input method composes a text, which nothing may take the place of.
     static var isComposing: Bool {
-        NSApp.windows.contains { ($0.firstResponder as? NSTextView)?.hasMarkedText() == true }
+        NSApp.isComposing
     }
 
     /// Puts what differs in `draft` in the place of what is there, if the view shows `focus`. What

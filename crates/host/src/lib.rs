@@ -58,6 +58,7 @@ mod places;
 mod process;
 mod publish;
 mod pull;
+mod pulls;
 mod quote;
 mod remote_login;
 mod rewind;

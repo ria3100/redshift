@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use redshift_agent::{Guide, Health, Standing};
+use redshift_core::watch::Heard;
 use serde_json::Value;
 
 use crate::login_path::login_path;
@@ -28,6 +29,8 @@ pub(crate) const GUIDE: Guide = Guide {
 const LIMIT: Duration = Duration::from_secs(20);
 /// GitHub can take long for a merge, and what came of it is not known if `gh` is ended.
 const WRITE_LIMIT: Duration = Duration::from_mins(1);
+/// Requests of the hour that are left to the user's own commands.
+pub(crate) const RESERVE: u64 = 500;
 /// Bytes of what `gh` says about an error that are kept.
 const MOST_ERROR: u64 = 64 * 1024;
 const POLL: Duration = Duration::from_millis(50);
@@ -50,6 +53,15 @@ impl Trouble {
     /// GitHub was asked too much.
     pub(crate) fn is_limit(&self) -> bool {
         matches!(self, Self::NoAnswer(said) if said.to_lowercase().contains("rate limit"))
+    }
+
+    /// What it means for the next question.
+    pub(crate) fn heard(&self) -> Heard {
+        if self.is_limit() {
+            Heard::Limit
+        } else {
+            Heard::Failure
+        }
     }
 
     /// GitHub answered that there is no such thing, or none that the user may see.
@@ -109,6 +121,12 @@ impl Output {
             None => Ok(serde_json::from_slice(&self.answer()?)?),
         }
     }
+}
+
+/// Whether an answer with `rateLimit { remaining }` says that no more is to be asked for a while.
+pub(crate) fn nears_limit(answer: &Value) -> bool {
+    let left = answer["data"]["rateLimit"]["remaining"].as_u64();
+    left.is_some_and(|left| left < RESERVE)
 }
 
 /// Runs `gh` in `folder`. An answer of more than `most` bytes is an error.

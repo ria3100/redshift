@@ -188,6 +188,7 @@ mod tests {
     use super::super::testing::with_sessions;
     use super::super::{From, ScreenId};
     use super::*;
+    use crate::snapshot::sidebar::row;
     use redshift_protocol::contract::{ChatRow, Interruption, SessionProgress, SessionStatus};
 
     /// The session "a" works, and does not hear anything: it has no agent.
@@ -225,7 +226,7 @@ mod tests {
         let menus = state.menus(screen).selected.unwrap();
         (
             chat.progress,
-            sidebar.projects[0].sessions[0].status.clone(),
+            row(&sidebar, "a").status.clone(),
             [menus.is_working, menus.is_stopping, menus.can_force_stop],
         )
     }

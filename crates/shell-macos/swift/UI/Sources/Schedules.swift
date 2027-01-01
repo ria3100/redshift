@@ -19,11 +19,12 @@ struct ScheduleRows: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.small) {
                 HStack(spacing: Spacing.small) {
-                    SidebarHeading(L10n.schedulesTitle)
+                    SidebarHeading(L10n.sidebarSchedules).accessibilityLabel(L10n.schedulesTitle)
                     HelpButton(Help(label: L10n.schedulesHelpLabel, text: L10n.schedulesHelp)).materialInk()
                     Spacer()
                     IconButton(L10n.schedulesAdd, symbol: "plus", action: add).disabled(!hasProjects).materialInk()
                 }
+                .padding(.trailing, Spacing.small)
                 if let bot = list.onlyBot { filter(bot) }
                 if list.isLost {
                     Problem(L10n.schedulesLostTitle + "\n" + L10n.schedulesLost, onGlass: true).padding(.horizontal, rowLeading)

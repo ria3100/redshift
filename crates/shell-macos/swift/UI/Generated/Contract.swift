@@ -144,15 +144,18 @@ nonisolated public struct BotSaved: Codable, Hashable, Sendable {
 
 nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var id: String
+    public var project: String
     public var title: String
     public var status: SessionStatus
     public var meaning: StateMeaning?
+    public var needsUser: Bool
     public var canMarkUnread: Bool
     public var canArchive: Bool
     public var canSnooze: Bool
     public var waitingFor: String?
     public var question: String?
     public var branch: String?
+    public var pull: PullMark?
     public var changedAt: Double
     public var snoozedUntil: Double?
     public var agent: String?
@@ -166,17 +169,20 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var hasFolder: Bool
     public var canReveal: Bool
 
-    public init(id: String, title: String, status: SessionStatus, meaning: StateMeaning?, canMarkUnread: Bool, canArchive: Bool, canSnooze: Bool, waitingFor: String?, question: String?, branch: String?, changedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, canDelete: Bool, archiveStops: Bool, canRename: Bool, hasFolder: Bool, canReveal: Bool) {
+    public init(id: String, project: String, title: String, status: SessionStatus, meaning: StateMeaning?, needsUser: Bool, canMarkUnread: Bool, canArchive: Bool, canSnooze: Bool, waitingFor: String?, question: String?, branch: String?, pull: PullMark?, changedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, canDelete: Bool, archiveStops: Bool, canRename: Bool, hasFolder: Bool, canReveal: Bool) {
         self.id = id
+        self.project = project
         self.title = title
         self.status = status
         self.meaning = meaning
+        self.needsUser = needsUser
         self.canMarkUnread = canMarkUnread
         self.canArchive = canArchive
         self.canSnooze = canSnooze
         self.waitingFor = waitingFor
         self.question = question
         self.branch = branch
+        self.pull = pull
         self.changedAt = changedAt
         self.snoozedUntil = snoozedUntil
         self.agent = agent
@@ -209,16 +215,14 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
     public var icon: String?
     public var path: String
     public var expanded: Bool
-    public var sessions: [SessionItem]
-    public var inactive: [SessionItem]
-    public var inactiveExpanded: Bool
-    public var archived: [SessionItem]
-    public var archiveExpanded: Bool
+    public var sessions: SessionList
+    public var inactive: SessionList
+    public var archived: SessionList
     public var checksWorktrees: Bool
     public var canRemove: Bool
     public var isMissing: Bool
 
-    public init(id: String, name: String, monogram: String, icon: String?, path: String, expanded: Bool, sessions: [SessionItem], inactive: [SessionItem], inactiveExpanded: Bool, archived: [SessionItem], archiveExpanded: Bool, checksWorktrees: Bool, canRemove: Bool, isMissing: Bool) {
+    public init(id: String, name: String, monogram: String, icon: String?, path: String, expanded: Bool, sessions: SessionList, inactive: SessionList, archived: SessionList, checksWorktrees: Bool, canRemove: Bool, isMissing: Bool) {
         self.id = id
         self.name = name
         self.monogram = monogram
@@ -227,12 +231,32 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
         self.expanded = expanded
         self.sessions = sessions
         self.inactive = inactive
-        self.inactiveExpanded = inactiveExpanded
         self.archived = archived
-        self.archiveExpanded = archiveExpanded
         self.checksWorktrees = checksWorktrees
         self.canRemove = canRemove
         self.isMissing = isMissing
+    }
+}
+
+nonisolated public struct SessionList: Codable, Hashable, Sendable {
+    public var expanded: Bool
+    public var count: UInt32
+    public var rows: [SessionItem]
+
+    public init(expanded: Bool, count: UInt32, rows: [SessionItem]) {
+        self.expanded = expanded
+        self.count = count
+        self.rows = rows
+    }
+}
+
+nonisolated public struct InboxList: Codable, Hashable, Sendable {
+    public var group: SidebarGroup
+    public var list: SessionList
+
+    public init(group: SidebarGroup, list: SessionList) {
+        self.group = group
+        self.list = list
     }
 }
 
@@ -255,6 +279,10 @@ nonisolated public struct IconImage: Codable, Hashable, Sendable {
 }
 
 nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
+    public var tab: SidebarTab
+    public var othersWait: Bool
+    public var inbox: [InboxList]
+    public var botsExpanded: Bool
     public var bots: [BotEntry]
     public var botsFolder: String
     public var project: String?
@@ -267,11 +295,14 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var scheduleSheet: ScheduleSheet?
     public var scheduleHistory: ScheduleHistory?
     public var projects: [ProjectItem]
-    public var attention: [String]
     public var selected: String?
     public var putAway: PutAwayNotice?
 
-    public init(bots: [BotEntry], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, botAgents: [BotAgentItem], place: SidebarPlace, scheduleTrouble: Bool, schedules: ScheduleList?, scheduleSheet: ScheduleSheet?, scheduleHistory: ScheduleHistory?, projects: [ProjectItem], attention: [String], selected: String?, putAway: PutAwayNotice?) {
+    public init(tab: SidebarTab, othersWait: Bool, inbox: [InboxList], botsExpanded: Bool, bots: [BotEntry], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, botAgents: [BotAgentItem], place: SidebarPlace, scheduleTrouble: Bool, schedules: ScheduleList?, scheduleSheet: ScheduleSheet?, scheduleHistory: ScheduleHistory?, projects: [ProjectItem], selected: String?, putAway: PutAwayNotice?) {
+        self.tab = tab
+        self.othersWait = othersWait
+        self.inbox = inbox
+        self.botsExpanded = botsExpanded
         self.bots = bots
         self.botsFolder = botsFolder
         self.project = project
@@ -284,7 +315,6 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
         self.scheduleSheet = scheduleSheet
         self.scheduleHistory = scheduleHistory
         self.projects = projects
-        self.attention = attention
         self.selected = selected
         self.putAway = putAway
     }
@@ -752,6 +782,18 @@ nonisolated public struct PullComment: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct PullMark: Codable, Hashable, Sendable {
+    public var number: UInt32
+    public var title: String
+    public var state: PullState
+
+    public init(number: UInt32, title: String, state: PullState) {
+        self.number = number
+        self.title = title
+        self.state = state
+    }
+}
+
 nonisolated public struct PullItem: Codable, Hashable, Sendable {
     public var number: UInt32
     public var title: String
@@ -822,6 +864,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var project: String
     public var projectId: String
     public var monogram: String
+    public var icon: String?
     public var path: String
     public var branch: String?
     public var place: SessionPlace
@@ -860,12 +903,13 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var limit: LimitItem?
     public var isLost: Bool
 
-    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, latestMain: String?, startsAt: String?, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], accepts: AcceptedWork, delegation: DelegationChoice?, canChooseDelegation: Bool, model: String?, modelName: String, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, watchedPull: UInt32?, offersWatch: UInt32?, archived: Bool, archiveStops: Bool, worktreeNote: WorktreeNote?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, context: ContextItem?, limit: LimitItem?, isLost: Bool) {
+    public init(id: String, title: String, project: String, projectId: String, monogram: String, icon: String?, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, latestMain: String?, startsAt: String?, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], accepts: AcceptedWork, delegation: DelegationChoice?, canChooseDelegation: Bool, model: String?, modelName: String, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, watchedPull: UInt32?, offersWatch: UInt32?, archived: Bool, archiveStops: Bool, worktreeNote: WorktreeNote?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, context: ContextItem?, limit: LimitItem?, isLost: Bool) {
         self.id = id
         self.title = title
         self.project = project
         self.projectId = projectId
         self.monogram = monogram
+        self.icon = icon
         self.path = path
         self.branch = branch
         self.place = place
@@ -2494,6 +2538,93 @@ nonisolated public enum SidebarPlace: Codable, Hashable, Sendable {
             try container.encode("sessions", forKey: .type)
         case .schedules:
             try container.encode("schedules", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum SidebarTab: Codable, Hashable, Sendable {
+    case inbox
+    case projects
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "inbox":
+            self = .inbox
+        case "projects":
+            self = .projects
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .inbox:
+            try container.encode("inbox", forKey: .type)
+        case .projects:
+            try container.encode("projects", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum SidebarGroup: Codable, Hashable, Sendable {
+    case needsYou
+    case done
+    case working
+    case sessions
+    case inactive
+    case archived
+    case bots
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "needsYou":
+            self = .needsYou
+        case "done":
+            self = .done
+        case "working":
+            self = .working
+        case "sessions":
+            self = .sessions
+        case "inactive":
+            self = .inactive
+        case "archived":
+            self = .archived
+        case "bots":
+            self = .bots
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .needsYou:
+            try container.encode("needsYou", forKey: .type)
+        case .done:
+            try container.encode("done", forKey: .type)
+        case .working:
+            try container.encode("working", forKey: .type)
+        case .sessions:
+            try container.encode("sessions", forKey: .type)
+        case .inactive:
+            try container.encode("inactive", forKey: .type)
+        case .archived:
+            try container.encode("archived", forKey: .type)
+        case .bots:
+            try container.encode("bots", forKey: .type)
         }
     }
 }
@@ -5813,6 +5944,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setArchived(session: String, on: Bool)
     case setArchiveExpanded(project: String, on: Bool)
     case setInactiveExpanded(project: String, on: Bool)
+    case setGroupExpanded(group: SidebarGroup, on: Bool)
     case keepSession(session: String, pull: UInt32)
     case snooze(session: String, until: SnoozeUntil)
     case endSnooze(session: String)
@@ -5943,6 +6075,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case selectBeside(forward: Bool)
     case toggleSidebar
     case showPlace(place: SidebarPlace)
+    case arrangeSidebar(tab: SidebarTab)
     case openSettings(agent: String?)
     case checkAgent(agent: String)
     case setDefaultAgent(agent: String)
@@ -5981,7 +6114,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case unknown
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, at, body, bot, choice, cleanup, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, fingerprint, first, forward, full, id, inFolder, inView, inquiry, kind, last, machine, mark, mentions, method, mode, model, name, near, number, of, on, opens, operation, operations, own, page, pages, path, paths, place, project, pull, query, quote, redo, remark, repository, resolved, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, talk, text, to, toStart, tool, until, writing
+        case type, address, agent, answers, approval, at, body, bot, choice, cleanup, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, fingerprint, first, forward, full, group, id, inFolder, inView, inquiry, kind, last, machine, mark, mentions, method, mode, model, name, near, number, of, on, opens, operation, operations, own, page, pages, path, paths, place, project, pull, query, quote, redo, remark, repository, resolved, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, talk, text, to, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -6017,6 +6150,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setArchiveExpanded(project: try container.decode(String.self, forKey: .project), on: try container.decode(Bool.self, forKey: .on))
         case "setInactiveExpanded":
             self = .setInactiveExpanded(project: try container.decode(String.self, forKey: .project), on: try container.decode(Bool.self, forKey: .on))
+        case "setGroupExpanded":
+            self = .setGroupExpanded(group: try container.decode(SidebarGroup.self, forKey: .group), on: try container.decode(Bool.self, forKey: .on))
         case "keepSession":
             self = .keepSession(session: try container.decode(String.self, forKey: .session), pull: try container.decode(UInt32.self, forKey: .pull))
         case "snooze":
@@ -6277,6 +6412,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .toggleSidebar
         case "showPlace":
             self = .showPlace(place: try container.decode(SidebarPlace.self, forKey: .place))
+        case "arrangeSidebar":
+            self = .arrangeSidebar(tab: try container.decode(SidebarTab.self, forKey: .tab))
         case "openSettings":
             self = .openSettings(agent: try container.decodeIfPresent(String.self, forKey: .agent))
         case "checkAgent":
@@ -6404,6 +6541,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .setInactiveExpanded(project, on):
             try container.encode("setInactiveExpanded", forKey: .type)
             try container.encode(project, forKey: .project)
+            try container.encode(on, forKey: .on)
+        case let .setGroupExpanded(group, on):
+            try container.encode("setGroupExpanded", forKey: .type)
+            try container.encode(group, forKey: .group)
             try container.encode(on, forKey: .on)
         case let .keepSession(session, pull):
             try container.encode("keepSession", forKey: .type)
@@ -6913,6 +7054,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .showPlace(place):
             try container.encode("showPlace", forKey: .type)
             try container.encode(place, forKey: .place)
+        case let .arrangeSidebar(tab):
+            try container.encode("arrangeSidebar", forKey: .type)
+            try container.encode(tab, forKey: .tab)
         case let .openSettings(agent):
             try container.encode("openSettings", forKey: .type)
             try container.encodeIfPresent(agent, forKey: .agent)

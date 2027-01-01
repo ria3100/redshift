@@ -161,6 +161,12 @@ mod tests {
             expected,
             "one that is gone does not count"
         );
+        let session = state.workspace.sessions[0].id.clone();
+        let screen = state.screens.get_mut(AT).unwrap();
+        let before = screen.selected.replace(session);
+        let chat = state.chat(state.screens.get(AT).unwrap());
+        assert_eq!(chat.session.unwrap().icon.as_deref(), Some("i"));
+        state.screens.get_mut(AT).unwrap().selected = before;
         state.found_icons(found);
         assert_eq!(sent(&mut state).0, [""; 0]);
         state.workspace.projects[0].expanded ^= true;

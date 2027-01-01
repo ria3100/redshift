@@ -567,6 +567,7 @@ impl State {
                 live.rewind = Some(record);
             }
             let again = self.change_drafts(session, |drafts| drafts.end_again_with(&said));
+            self.note_said(session);
             self.say_as_user(session, said, again, &[]);
             self.save_drafts(session);
         } else {

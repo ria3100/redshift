@@ -4,7 +4,7 @@
 
 schedules-menu-new = 新しい予定…
 schedules-title = 予定
-schedules-only = { $bot }の予定のみ
+schedules-only = 「{ $bot }」の予定のみ
 schedules-all = すべて表示
 schedules-open-trouble = 予定: 実行できないものあり
 schedules-of-bot = 予定

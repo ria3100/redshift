@@ -14,7 +14,9 @@ use redshift_core::attention::Alert;
 use redshift_core::log;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Reason};
-use redshift_core::watch::{Input, Local, Remark, Rounds, Seen, Turn, TurnResult, Wait, Watch};
+use redshift_core::watch::{
+    Heard, Input, Local, Remark, Rounds, Seen, Turn, TurnResult, Wait, Watch,
+};
 use redshift_core::workspace::{Activity, Outcome, Place, Session};
 use redshift_os::{after, on_main};
 
@@ -53,16 +55,20 @@ pub(crate) struct View {
 
 #[derive(Default)]
 pub(crate) struct Watching {
-    rounds: Rounds,
+    pub(super) rounds: Rounds,
     looks: bool,
     permissions: Permissions,
     pub(crate) views: HashMap<String, View>,
 }
 
-/// Looks at one pull request after the other as long as the app runs.
+/// Looks at one watched pull request after the other, and asks how the others are, as long as the
+/// app runs.
 pub(super) fn start() {
     after(tick(), || {
-        with(State::look_next);
+        with(|state| {
+            state.look_next();
+            state.read_pulls();
+        });
         start();
     });
 }
@@ -213,6 +219,9 @@ impl State {
     fn looked(&mut self, session: &str, pull: u32, stirs: u64, looked: Looked) {
         self.watching.looks = false;
         self.watching.permissions = looked.permissions;
+        if looked.heard == Heard::Limit {
+            self.marks.rounds.pause(now());
+        }
         let unchanged = self.stirs(session) == stirs;
         // Turned off meanwhile, or turned on for another one.
         let Some(watch) = self.watch_mut(session).filter(|watch| watch.pull == pull) else {

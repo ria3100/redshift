@@ -169,6 +169,8 @@ redshift_shape::contract! {
             is_shared: bool,
             projects: Vec<ProjectOption>,
             shows_schedules: bool,
+            /// That tab is chosen, and not the inbox. The schedules may be in its place.
+            lists_projects: bool,
             /// Another session than the selected one waits for the user.
             others_wait: bool,
             /// The sidebar shows another session than the selected one.

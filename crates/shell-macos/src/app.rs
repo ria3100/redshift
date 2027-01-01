@@ -48,11 +48,9 @@ const HELP: &str = "https://github.com/ria3100/redshift#readme";
 
 const WINDOW_SIZE: NSSize = NSSize::new(1180.0, 780.0);
 const WINDOW_MIN_SIZE: NSSize = NSSize::new(760.0, 480.0);
-/// The column of symbols at the sidebar's left; `Sizing.rail` in Swift.
-const RAIL_WIDTH: f64 = 40.0;
-const SIDEBAR_WIDTH: f64 = RAIL_WIDTH + 280.0;
-const SIDEBAR_MIN_WIDTH: f64 = RAIL_WIDTH + 240.0;
-const SIDEBAR_MAX_WIDTH: f64 = RAIL_WIDTH + 420.0;
+const SIDEBAR_WIDTH: f64 = 300.0;
+const SIDEBAR_MIN_WIDTH: f64 = 240.0;
+const SIDEBAR_MAX_WIDTH: f64 = 460.0;
 const CHAT_MIN_WIDTH: f64 = 400.0;
 const PANEL_WIDTH: f64 = 480.0;
 const PANEL_MIN_WIDTH: f64 = 320.0;
@@ -77,11 +75,10 @@ const WINDOW_AUTOSAVE: &str = "main";
 const SIDEBAR_AUTOSAVE: &str = "main-sidebar";
 const COLUMNS_AUTOSAVE: &str = "main-chat-and-panel";
 const TERMINAL_AUTOSAVE: &str = "main-terminal";
-/// Where the width of the sidebar may be saved from when all columns were in one split view, and
-/// how much of the sidebar that is without.
-const EARLIER_SIDEBARS: [(&str, f64); 2] = [
-    ("NSSplitView Subview Frames main-columns-with-rail", 0.0),
-    ("NSSplitView Subview Frames main-columns", RAIL_WIDTH),
+/// Where the width of the sidebar may be saved from when all columns were in one split view.
+const EARLIER_SIDEBARS: [&str; 2] = [
+    "NSSplitView Subview Frames main-columns-with-rail",
+    "NSSplitView Subview Frames main-columns",
 ];
 
 thread_local! {
@@ -285,8 +282,13 @@ define_class!(
             choose(self.mtm(), item);
         }
 
-        #[unsafe(method(showSessions:))]
-        fn show_sessions(&self, item: Option<&AnyObject>) {
+        #[unsafe(method(showInbox:))]
+        fn show_inbox(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
+        #[unsafe(method(showProjects:))]
+        fn show_projects(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);
         }
 
@@ -1024,11 +1026,11 @@ fn open_licenses() {
 /// The width of the sidebar as saved when all columns were in one split view.
 fn earlier_sidebar_width() -> Option<f64> {
     let defaults = NSUserDefaults::standardUserDefaults();
-    EARLIER_SIDEBARS.iter().find_map(|(key, missing)| {
+    EARLIER_SIDEBARS.iter().find_map(|key| {
         let frames = defaults.stringArrayForKey(&NSString::from_str(key))?;
         let frame = frames.firstObject()?.to_string();
         let width: f64 = frame.split(", ").nth(2)?.parse().ok()?;
-        (width + missing >= SIDEBAR_MIN_WIDTH).then_some(width + missing)
+        (width >= SIDEBAR_MIN_WIDTH).then_some(width)
     })
 }
 

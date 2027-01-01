@@ -112,6 +112,9 @@ pub fn open_screen(at: ScreenId, language: &str) {
 pub fn add_screen() -> Option<ScreenId> {
     with(|state| {
         let at = state.screens.add(state.workspace.selected.clone());
+        if let Some(screen) = state.screens.get_mut(at) {
+            screen.tab = state.workspace.sidebar.tab;
+        }
         state.open_selected();
         state.follow_selection();
         at
@@ -421,6 +424,7 @@ impl State {
 
     /// Sends the screens what changed.
     pub(super) fn refresh(&mut self) {
+        self.hold_selected();
         self.withdraw_notifications();
         self.follow_errands();
         self.keep_awake();
@@ -759,6 +763,7 @@ mod tests {
     use super::super::testing::{open, shows, take, with_sessions};
     use super::super::{Activity, STATE};
     use super::*;
+    use crate::snapshot::sidebar::rows_of;
     use redshift_protocol::contract::{Action, Decision, Interruption};
     use redshift_protocol::link::Readable as _;
     use redshift_protocol::message::{Part, Question, Refusal, Shown};
@@ -1263,7 +1268,7 @@ mod tests {
         let mut titles = Vec::new();
         for snapshot in snapshots(sent) {
             if let Snapshot::Sidebar { body: sidebar } = snapshot {
-                titles.push(&*sidebar.projects[0].sessions[0].title);
+                titles.push(&*rows_of(sidebar).next().unwrap().title);
             }
         }
         titles

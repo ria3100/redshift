@@ -5,6 +5,7 @@
 //! Builds what the screens show from the app's state.
 
 pub(crate) mod pull;
+pub(crate) mod sidebar;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use redshift_core::completion::rank;
 use redshift_core::delegation::Delegation;
 use redshift_core::detail::{Detail, Excerpt, PatchHunk};
 use redshift_core::errand::{self, Errand, Given, Helper, Mention};
+use redshift_core::pull as known_pull;
 use redshift_core::queue::{self, Queued};
 use redshift_core::quote::Quote;
 use redshift_core::rewind::{Commits, Halfway, Stage};
@@ -35,12 +37,12 @@ use redshift_core::workspace::{
 };
 use redshift_git::{Altered, Change, FileDiff, LineKind};
 
-use crate::bots::{FOLDER, Found as FoundBot};
+use crate::bots::Found as FoundBot;
 use crate::changes::Changes;
 use crate::checks::{Outcome, one_line};
 use crate::controller::Live;
 use crate::controller::agents::{Agents, Found, can_be_bot, can_choose_agent};
-use crate::controller::bots::{Bots, Remembered, Sheet, look_of, own_look};
+use crate::controller::bots::{Bots, Remembered, look_of, own_look};
 use crate::controller::delegation::can_have_workers;
 use crate::controller::github::Github;
 use crate::controller::rewind::{Purpose, Redo};
@@ -57,12 +59,11 @@ use redshift_protocol::contract::{
     CompletionList, DefaultModel, DelegationChoice, EffortItem, ErrandItem, ErrandState, Failure,
     FileChange, FileItem, GithubTrouble, GivenFile, GivenItem, HunkItem, InquiryItem, Interruption,
     LineChange, LineItem, LineSide, ModelItem, NotificationSettings, PointedBot, ProgramItem,
-    ProgramState, ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueueState,
-    QueuedItem, QuoteItem, RedoFile, RedoItem, RedoState, RemarkItem, Remedy, RunResult, RunState,
-    SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot,
-    SetupKind, SetupStep, ShellStage, SidebarPlace, SidebarSnapshot, StateMeaning, StepItem,
-    TokenCounts, TroubleKind, Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult,
-    WorkStatus, WorkerModel, WorktreeNote,
+    ProgramState, PublishItem, PullItem, PullMark, PullState, QuestionItem, QueueState, QueuedItem,
+    QuoteItem, RedoFile, RedoItem, RedoState, RemarkItem, Remedy, RunResult, RunState,
+    SessionHeader, SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot, SetupKind,
+    SetupStep, ShellStage, StateMeaning, StepItem, TokenCounts, TroubleKind, Unfinished, WatchItem,
+    WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel, WorktreeNote,
 };
 use redshift_protocol::message::{AgentOption, Setup};
 
@@ -81,102 +82,6 @@ const REMARK_LENGTH: usize = 200;
 
 /// The branch of each folder that sessions work in, if it has one.
 pub(crate) type Branches = HashMap<PathBuf, String>;
-
-pub(crate) fn sidebar(
-    workspace: &Workspace,
-    screen: &Screen,
-    lives: &HashMap<String, Live>,
-    branches: &Branches,
-    bots: &Bots,
-    now: i64,
-    is_at_rest: impl Fn(&str) -> bool,
-) -> SidebarSnapshot {
-    let selected = screen.selected.as_deref();
-    let project = workspace.current_project(selected);
-    let session_item = |session: &Session| {
-        let live = lives.get(&session.id);
-        let activity = live.map_or_default(Live::activity);
-        let has_folder = workspace.folder_to_show(session).is_some();
-        let status = status_of(session, live, activity);
-        SessionItem {
-            id: session.id.clone(),
-            title: session.name().to_owned(),
-            meaning: meaning(&status),
-            status,
-            can_mark_unread: session.can_be_marked_unread(activity),
-            can_archive: session.can_be_archived(activity),
-            can_snooze: session.can_be_snoozed(activity),
-            waiting_for: live.and_then(|live| asks_to_do(live, workspace.folder_of(session))),
-            question: live.and_then(asked_in),
-            branch: branch_of(workspace, session, branches),
-            changed_at: seconds(session.changed_at()),
-            snoozed_until: session.snoozed_until.map(seconds),
-            agent: (session.agent != AgentId::ClaudeCode).then(|| agent_name(&session.agent)),
-            bot: bot_of(workspace, bots, session),
-            operation: None,
-            workers: count(live.map_or(0, Live::workers)),
-            archived: session.archived,
-            can_delete: true,
-            archive_stops: false,
-            can_rename: session.can_be_renamed(),
-            has_folder,
-            can_reveal: has_folder && !screen.id.is_far(),
-        }
-    };
-    let project_item = |project: &Project| {
-        let listed = workspace.listed(
-            project,
-            selected,
-            now,
-            |id| activity_of(lives, id),
-            &is_at_rest,
-        );
-        let items = |sessions: Vec<&Session>| sessions.into_iter().map(session_item).collect();
-        ProjectItem {
-            id: project.id.clone(),
-            name: project.name.clone(),
-            monogram: monogram(&project.name),
-            icon: None,
-            path: with_tilde(&project.path),
-            expanded: project.expanded,
-            sessions: items(listed.active),
-            inactive: items(listed.inactive),
-            inactive_expanded: project.inactive_expanded,
-            archived: items(listed.archived),
-            archive_expanded: project.archive_expanded,
-            checks_worktrees: false,
-            can_remove: true,
-            is_missing: false,
-        }
-    };
-    SidebarSnapshot {
-        bots: bot_entries(workspace, project, bots),
-        bots_folder: FOLDER.to_owned(),
-        project: project.map(|project| project.id.clone()),
-        bot_sheet: screen.bot_sheet.as_ref().map(Sheet::item),
-        bot_saved: screen.bot_saved.clone(),
-        bot_agents: Vec::new(),
-        place: SidebarPlace::Sessions,
-        schedule_trouble: false,
-        schedules: None,
-        schedule_sheet: None,
-        schedule_history: None,
-        projects: workspace.projects.iter().map(project_item).collect(),
-        attention: workspace
-            .attention(|id| activity_of(lives, id))
-            .iter()
-            .map(|session| session.id.clone())
-            .collect(),
-        selected: screen.selected.clone(),
-        put_away: None,
-    }
-}
-
-fn asks_to_do(live: &Live, folder: Option<&Path>) -> Option<String> {
-    let mut talks = live.exchanges();
-    let approval = talks.find_map(|(_, talk)| talk.approvals.first())?;
-    Some(headline(approval, folder))
-}
 
 /// `guides` is the agent whose steps the user asked for.
 pub(crate) fn settings(
@@ -609,7 +514,11 @@ fn change(change: Change) -> FileChange {
     }
 }
 
-fn branch_of(workspace: &Workspace, session: &Session, branches: &Branches) -> Option<String> {
+pub(crate) fn branch_of(
+    workspace: &Workspace,
+    session: &Session,
+    branches: &Branches,
+) -> Option<String> {
     match &session.place {
         Place::Cleared(cleared) => Some(shown(&cleared.branch)),
         _ => branches
@@ -778,6 +687,7 @@ fn header(
         project: project.name.clone(),
         project_id: project.id.clone(),
         monogram: monogram(&project.name),
+        icon: None,
         path: with_tilde(workspace.path_of(session)?),
         branch: branch_of(workspace, session, branches),
         place: setup.place,
@@ -832,7 +742,7 @@ pub(crate) fn merged_pull(session: &Session, live: Option<&Live>) -> Option<u32>
         .filter(|live| session.can_be_archived(live.activity()))
         .filter(|live| live.publish.has_no_open_pull())?;
     let pull = live.publish.pull.as_ref();
-    let merged = pull.filter(|pull| pull.state == publish::PullState::Merged);
+    let merged = pull.filter(|pull| pull.state == known_pull::PullState::Merged);
     session.merged(merged.map(|pull| pull.number))
 }
 
@@ -1062,13 +972,27 @@ pub(crate) fn publish_item(
     })
 }
 
+fn pull_state(state: known_pull::PullState) -> PullState {
+    match state {
+        known_pull::PullState::Draft => PullState::Draft,
+        known_pull::PullState::Open => PullState::Open,
+        known_pull::PullState::Merged => PullState::Merged,
+        known_pull::PullState::Closed => PullState::Closed,
+    }
+}
+
+fn pull_mark(session: &Session, branch: &str) -> Option<PullMark> {
+    let (pull, seen) = session.pulls.last_seen_on(branch)?;
+    let seen = seen?;
+    Some(PullMark {
+        number: pull.number,
+        title: visible(&seen.title).into_owned(),
+        state: pull_state(seen.state),
+    })
+}
+
 fn pull_item(pull: &publish::Pull) -> PullItem {
-    let state = match pull.state {
-        publish::PullState::Draft => PullState::Draft,
-        publish::PullState::Open => PullState::Open,
-        publish::PullState::Merged => PullState::Merged,
-        publish::PullState::Closed => PullState::Closed,
-    };
+    let state = pull_state(pull.state);
     let checks = checks_state(pull.checks);
     PullItem {
         number: pull.number,

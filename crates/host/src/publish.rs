@@ -8,7 +8,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use redshift_core::pull::{PullRef, Pulls};
+use redshift_core::pull::{LastSeen, PullRef, PullState, Pulls};
 use redshift_core::queue::{Asks, Goal};
 use redshift_core::timeline::NotAsked;
 use redshift_core::watch::Watch;
@@ -24,14 +24,6 @@ const PULL_FIELDS: &str = "number,title,url,state,isDraft,mergeable,mergeStateSt
     statusCheckRollup";
 /// Answers that have to fail to come before that is shown: the network is often gone for a moment.
 const FAILURES: u32 = 2;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PullState {
-    Draft,
-    Open,
-    Merged,
-    Closed,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pull {
@@ -54,7 +46,7 @@ pub(crate) struct Pull {
 
 impl Pull {
     pub(crate) fn is_open(&self) -> bool {
-        matches!(self.state, PullState::Draft | PullState::Open)
+        self.state.is_open()
     }
 
     /// Of two of one branch the greater one counts.
@@ -302,10 +294,20 @@ impl Publish {
         pull_branch(&local.branch, pull)
     }
 
-    /// The pull request as it is remembered.
+    /// The pull request that shows, with the branch it is for.
     pub(crate) fn pull_ref(&self) -> Option<PullRef> {
         let (local, pull) = (self.local.as_ref()?, self.pull.as_ref()?);
         pull.pull_ref(&local.branch)
+    }
+
+    /// The pull request as it is remembered.
+    pub(crate) fn to_remember(&self) -> Option<(PullRef, LastSeen)> {
+        let (local, pull) = (self.local.as_ref()?, self.pull.as_ref()?);
+        let seen = LastSeen {
+            title: pull.title.clone(),
+            state: pull.state,
+        };
+        Some((pull.pull_ref(&local.branch)?, seen))
     }
 
     /// A watch over the pull request, if it is open.
@@ -441,7 +443,7 @@ pub(crate) fn ask(folder: &Path, lookup: Lookup, gh: Gh<'_>, tell: &dyn Fn(Readi
     });
 }
 
-type Gh<'a> = &'a dyn Fn(&[&str]) -> Result<Output, Trouble>;
+pub(crate) type Gh<'a> = &'a dyn Fn(&[&str]) -> Result<Output, Trouble>;
 
 /// The pull request that `remembered` tells, or the one that took its place. If it cannot be read,
 /// only an open one is an answer: that there is none would not be certain.
@@ -533,23 +535,31 @@ fn pull(output: Result<Output, Trouble>) -> Result<Option<Pull>, Trouble> {
     }
 }
 
+/// `value` has the `title`, `state` and `isDraft` of a pull request.
+pub(crate) fn last_seen(value: &Value) -> Option<LastSeen> {
+    Some(LastSeen {
+        title: value["title"].as_str()?.to_owned(),
+        state: match value["state"].as_str()? {
+            "MERGED" => PullState::Merged,
+            "CLOSED" => PullState::Closed,
+            _ if value["isDraft"] == true => PullState::Draft,
+            _ => PullState::Open,
+        },
+    })
+}
+
 fn parse(value: &Value) -> Option<Pull> {
     let text = |key: &str| value[key].as_str().map(str::to_owned);
-    let state = match value["state"].as_str()? {
-        "MERGED" => PullState::Merged,
-        "CLOSED" => PullState::Closed,
-        _ if value["isDraft"] == true => PullState::Draft,
-        _ => PullState::Open,
-    };
+    let seen = last_seen(value)?;
     let checks = value["statusCheckRollup"].as_array().into_iter().flatten();
     let checks = checks::read(checks, |check| {
         check["workflowName"].as_str().unwrap_or_default()
     });
     Some(Pull {
         number: u32::try_from(value["number"].as_u64()?).ok()?,
-        title: text("title")?,
+        title: seen.title,
         url: text("url").filter(|url| url.starts_with("https://"))?,
-        state,
+        state: seen.state,
         base: text("baseRefName")?,
         head: text("headRefName")?,
         commit: text("headRefOid")?,
@@ -829,7 +839,7 @@ pub(crate) mod tests {
         publish.heard(folder, on_branch("a"));
         publish.heard(folder, on_branch("b"));
         let again = publish.heard(folder, answered("a", Some(pull(""))));
-        assert!(again && publish.pull_ref().is_none());
+        assert!(again && publish.to_remember().is_none());
         assert!(!publish.has_no_open_pull(), "it was not asked about");
     }
 

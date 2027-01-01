@@ -428,7 +428,7 @@ struct ChatScreen: View {
                 .materialInk()
             }
             if let session = model.snapshot.session {
-                if !isTight { Monogram(text: session.monogram) }
+                if !isTight { ProjectIcon(id: session.icon, monogram: session.monogram) }
                 title(of: session)
             }
             Spacer(minLength: 0)

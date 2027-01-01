@@ -25,6 +25,7 @@ use crate::rewind::{Cut, Halfway};
 use crate::said::Said;
 use crate::schedule::BotRef;
 use crate::settings::Defaults;
+use crate::sidebar::Layout;
 use crate::start::{Issue, PullStart};
 use crate::watch::{News, Watch};
 
@@ -284,6 +285,10 @@ pub struct Session {
     pub last: Option<String>,
     /// Seconds since 1970.
     pub updated_at: i64,
+    /// When the user sent something there last, in seconds since 1970. `None` if they never did, or
+    /// that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<i64>,
     /// How the last turn ended, until the user looks at it.
     pub unseen: Option<Outcome>,
     /// The user marked it as unread, so it stays that while a screen goes on showing it.
@@ -538,6 +543,7 @@ impl Session {
             cut: None,
             last: None,
             updated_at: now,
+            said_at: None,
             unseen: None,
             marked_unread: false,
             ended: None,
@@ -677,6 +683,8 @@ pub struct Workspace {
     pub selected: Option<String>,
     #[serde(default, skip_serializing_if = "Said::is_empty")]
     pub said: Said,
+    #[serde(default)]
+    pub sidebar: Layout,
 }
 
 impl Workspace {

@@ -100,11 +100,14 @@ redshift_shape::contract! {
 
     struct SessionItem {
         id: String,
+        project: String,
         /// Empty until the first message.
         title: String,
         status: SessionStatus,
         /// `None` if the row says nothing of the state.
         meaning: Option<StateMeaning>,
+        /// The user has something to do about it.
+        needs_user: bool,
         can_mark_unread: bool,
         can_archive: bool,
         can_snooze: bool,
@@ -113,6 +116,8 @@ redshift_shape::contract! {
         /// What the agent asks the user, while it waits.
         question: Option<String>,
         branch: Option<String>,
+        /// That of the branch, as it was the last time that GitHub was asked.
+        pull: Option<PullMark>,
         /// When it was archived, or else when something happened there last, in seconds since 1970.
         changed_at: f64,
         /// Seconds since 1970.
@@ -151,18 +156,30 @@ redshift_shape::contract! {
         /// Abbreviated with a tilde.
         path: String,
         expanded: bool,
-        sessions: Vec<SessionItem>,
+        /// These three lists have rows only in the tab of the projects, and only while they show.
+        sessions: SessionList,
         /// Those where nothing happened for long, which are not in `sessions`.
-        inactive: Vec<SessionItem>,
-        inactive_expanded: bool,
-        archived: Vec<SessionItem>,
-        archive_expanded: bool,
+        inactive: SessionList,
+        archived: SessionList,
         /// Its worktrees are looked at before the user is asked whether to remove it, which takes long.
         checks_worktrees: bool,
         /// All of its sessions can be deleted.
         can_remove: bool,
         /// Its folder is not there, so the user can choose it again.
         is_missing: bool,
+    }
+
+    struct SessionList {
+        /// The user opened it. It does not show in a closed project.
+        expanded: bool,
+        /// Of all in it, also while it does not show.
+        count: u32,
+        rows: Vec<SessionItem>,
+    }
+
+    struct InboxList {
+        group: SidebarGroup,
+        list: SessionList,
     }
 
     /// The icons of projects. They are apart from the list, which changes often.
@@ -178,6 +195,12 @@ redshift_shape::contract! {
     }
 
     struct SidebarSnapshot {
+        tab: SidebarTab,
+        /// A session outside of what is selected calls the user.
+        others_wait: bool,
+        /// From top to bottom, also the empty ones. None in the other tab.
+        inbox: Vec<InboxList>,
+        bots_expanded: bool,
         bots: Vec<BotEntry>,
         /// Where a project keeps its own, in its folder.
         bots_folder: String,
@@ -187,7 +210,7 @@ redshift_shape::contract! {
         bot_saved: Option<BotSaved>,
         /// For the editor of a bot.
         bot_agents: Vec<BotAgentItem>,
-        /// What is shown beside the rail.
+        /// The schedules take the place of all else there.
         place: SidebarPlace,
         /// Something keeps a schedule from running.
         schedule_trouble: bool,
@@ -195,9 +218,8 @@ redshift_shape::contract! {
         schedules: Option<ScheduleList>,
         schedule_sheet: Option<ScheduleSheet>,
         schedule_history: Option<ScheduleHistory>,
+        /// The one where the user said something last comes first.
         projects: Vec<ProjectItem>,
-        /// The sessions the user has something to do about, by ID; they are in `projects` too.
-        attention: Vec<String>,
         selected: Option<String>,
         /// For some seconds after the user archived or snoozed something on this screen.
         put_away: Option<PutAwayNotice>,
@@ -528,6 +550,12 @@ redshift_shape::contract! {
         has_page: bool,
     }
 
+    struct PullMark {
+        number: u32,
+        title: String,
+        state: PullState,
+    }
+
     struct PullItem {
         number: u32,
         title: String,
@@ -577,6 +605,8 @@ redshift_shape::contract! {
         project: String,
         project_id: String,
         monogram: String,
+        /// As that of the [`ProjectItem`].
+        icon: Option<String>,
         path: String,
         branch: Option<String>,
         place: SessionPlace,
@@ -1595,6 +1625,11 @@ redshift_shape::contract! {
 
     enum SidebarPlace { Sessions, Schedules }
 
+    /// How the sessions are arranged.
+    enum SidebarTab { Inbox, Projects }
+
+    enum SidebarGroup { NeedsYou, Done, Working, Sessions, Inactive, Archived, Bots }
+
     enum SessionStatus { NeedsApproval, Working, Stopping, Halfway, Failed, CutOff, Stuck, AwaitsPush, Rewound, Done, Returned, PullEnded, Snoozed, Booked, AsksToResume, Idle }
 
     /// What a state is for the user, whatever it is the state of.
@@ -2141,6 +2176,8 @@ redshift_shape::contract! {
         SetArchived { session: String, on: bool },
         SetArchiveExpanded { project: String, on: bool },
         SetInactiveExpanded { project: String, on: bool },
+        /// Of the inbox, and of the bots in both tabs.
+        SetGroupExpanded { group: SidebarGroup, on: bool },
         /// Keeps the session in the list although its pull request is merged.
         KeepSession { session: String, pull: u32 },
         Snooze { session: String, until: SnoozeUntil },
@@ -2370,6 +2407,8 @@ redshift_shape::contract! {
         SelectBeside { forward: bool },
         ToggleSidebar,
         ShowPlace { place: SidebarPlace },
+        /// Takes the place of the schedules too.
+        ArrangeSidebar { tab: SidebarTab },
         /// With what to do about `agent`.
         OpenSettings { agent: Option<String> },
         CheckAgent { agent: String },

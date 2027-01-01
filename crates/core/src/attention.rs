@@ -3,13 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Which sessions the user has something to do about, which are put away: archived, or snoozed
-//! until a time, and which are listed apart because nothing happens there.
+//! until a time, and where nothing happens any more.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use crate::watch::{News, Watch};
-use crate::workspace::{Activity, Outcome, Project, Session, Status, Workspace};
+use crate::workspace::{Activity, Outcome, Session, Status, Workspace};
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
@@ -50,6 +50,30 @@ impl Alert {
             Self::Done => Kind::Done,
             Self::Failed | Self::Limit | Self::Stuck | Self::Operation => Kind::Failure,
         }
+    }
+}
+
+/// Why a session calls the user, the most urgent first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Call {
+    Approval,
+    /// Nothing goes on there before it is decided.
+    Halfway,
+    Failed,
+    /// It stands still until the user says how it goes on.
+    Stuck,
+    Push,
+    Operation,
+    /// A snooze is over.
+    Returned,
+    Done,
+    PullEnded,
+}
+
+impl Call {
+    /// The user only has to look, as it went well.
+    pub fn is_news(self) -> bool {
+        matches!(self, Self::Done | Self::PullEnded)
     }
 }
 
@@ -110,9 +134,29 @@ impl Session {
         self.marked_unread = self.unseen.is_some();
     }
 
+    /// Why the user has something to do about it, if they have.
+    pub fn call(&self, activity: Activity) -> Option<Call> {
+        Some(match self.status(activity) {
+            Status::NeedsApproval => Call::Approval,
+            Status::Halfway => Call::Halfway,
+            Status::Failed | Status::CutOff => Call::Failed,
+            Status::Stuck | Status::AsksToResume => Call::Stuck,
+            Status::AwaitsPush | Status::Rewound => Call::Push,
+            Status::Returned => Call::Returned,
+            Status::Done | Status::PullEnded | Status::Working | Status::Booked | Status::Idle
+                if self.operation_failed && !self.archived =>
+            {
+                Call::Operation
+            }
+            Status::Done => Call::Done,
+            Status::PullEnded => Call::PullEnded,
+            Status::Working | Status::Snoozed | Status::Booked | Status::Idle => return None,
+        })
+    }
+
     /// Nothing happened there for a day, and nothing goes on, waits or is new, as far as it itself
     /// tells.
-    fn is_inactive(&self, activity: Activity, now: i64) -> bool {
+    pub(crate) fn is_inactive(&self, activity: Activity, now: i64) -> bool {
         !self.archived
             && now - self.updated_at >= LULL
             && self.status(activity) == Status::Idle
@@ -216,142 +260,15 @@ impl Session {
     }
 }
 
-/// The sessions of a project as they are listed. The active ones keep the places they were given when
-/// they began; of the others, the last that changed comes first.
-#[derive(Debug, Default)]
-pub struct Listed<'a> {
-    pub active: Vec<&'a Session>,
-    pub inactive: Vec<&'a Session>,
-    pub archived: Vec<&'a Session>,
-}
-
 impl Workspace {
-    /// `is_at_rest` tells whether nothing goes on or is prepared in a session besides its agent. The
-    /// selected session is never hidden: it is among the inactive or the archived only while their
-    /// list is open.
-    pub fn listed(
-        &self,
-        project: &Project,
-        selected: Option<&str>,
-        now: i64,
-        activity: impl Fn(&str) -> Activity,
-        is_at_rest: impl Fn(&str) -> bool,
-    ) -> Listed<'_> {
-        let mut listed = Listed::default();
-        for session in self
-            .sessions
-            .iter()
-            .filter(|session| session.project == project.id)
-        {
-            let id = session.id.as_str();
-            let is_selected = selected == Some(id);
-            let list = if session.archived && (project.archive_expanded || !is_selected) {
-                &mut listed.archived
-            } else if (project.inactive_expanded || !is_selected)
-                && session.is_inactive(activity(id), now)
-                && is_at_rest(id)
-            {
-                &mut listed.inactive
-            } else {
-                &mut listed.active
-            };
-            list.push(session);
-        }
-        for list in [&mut listed.inactive, &mut listed.archived] {
-            list.sort_by_key(|session| Reverse(session.changed_at()));
-        }
-        listed
-    }
-
-    /// The session after the selected one, or before it, of those that the sidebar shows, from top to
-    /// bottom and round again. `None` if it shows no other.
-    pub fn beside(
-        &self,
-        selected: Option<&str>,
-        forward: bool,
-        now: i64,
-        activity: impl Fn(&str) -> Activity,
-        is_at_rest: impl Fn(&str) -> bool,
-    ) -> Option<&Session> {
-        let shown = self.shown_after(selected, now, activity, is_at_rest);
-        if forward { shown.first() } else { shown.last() }.copied()
-    }
-
-    /// The session that a screen goes on to when `left` is archived or deleted: the next one that the
-    /// sidebar shows, round again, which is neither archived nor snoozed.
-    pub fn next_without(
-        &self,
-        left: &str,
-        now: i64,
-        activity: impl Fn(&str) -> Activity,
-        is_at_rest: impl Fn(&str) -> bool,
-    ) -> Option<&Session> {
-        self.shown_after(Some(left), now, activity, is_at_rest)
-            .into_iter()
-            .find(|session| !session.archived && session.snoozed_until.is_none())
-    }
-
-    /// The other sessions that the sidebar shows, in its order: those below the selected one, then
-    /// those from the top down to it.
-    fn shown_after(
-        &self,
-        selected: Option<&str>,
-        now: i64,
-        activity: impl Fn(&str) -> Activity,
-        is_at_rest: impl Fn(&str) -> bool,
-    ) -> Vec<&Session> {
-        let mut all = Vec::new();
-        for project in &self.projects {
-            let listed = self.listed(project, selected, now, &activity, &is_at_rest);
-            for (list, is_open) in [
-                (listed.active, true),
-                (listed.inactive, project.inactive_expanded),
-                (listed.archived, project.archive_expanded),
-            ] {
-                let is_shown = project.expanded && is_open;
-                all.extend(list.into_iter().map(|session| (session, is_shown)));
-            }
-        }
-        let is_selected = |session: &Session| selected == Some(&*session.id);
-        // One in a closed list still has its place.
-        let start = all.iter().position(|(session, _)| is_selected(session));
-        all.rotate_left(start.unwrap_or(0));
-        all.into_iter()
-            .filter(|(session, is_shown)| *is_shown && !is_selected(session))
-            .map(|(session, _)| session)
-            .collect()
-    }
-
     /// The sessions the user has something to do about, the most urgent first and of those the
     /// latest.
     pub fn attention(&self, activity: impl Fn(&str) -> Activity) -> Vec<&Session> {
-        let mut found: Vec<(u8, &Session)> = self
-            .sessions
-            .iter()
-            .filter_map(|session| {
-                let rank = match session.status(activity(&session.id)) {
-                    Status::NeedsApproval => 0,
-                    // Nothing goes on there before it is decided.
-                    Status::Halfway => 1,
-                    Status::Failed | Status::CutOff => 2,
-                    Status::Stuck | Status::AsksToResume => 3,
-                    Status::AwaitsPush | Status::Rewound => 4,
-                    Status::Done => 5,
-                    Status::Returned => 6,
-                    Status::PullEnded => 7,
-                    Status::Working | Status::Booked | Status::Idle
-                        if session.operation_failed && !session.archived =>
-                    {
-                        5
-                    }
-                    Status::Working | Status::Snoozed | Status::Booked | Status::Idle => {
-                        return None;
-                    }
-                };
-                Some((rank, session))
-            })
+        let sessions = self.sessions.iter();
+        let mut found: Vec<(Call, &Session)> = sessions
+            .filter_map(|session| Some((session.call(activity(&session.id))?, session)))
             .collect();
-        found.sort_by_key(|(rank, session)| (*rank, Reverse(session.updated_at)));
+        found.sort_by_key(|(call, session)| (*call, Reverse(session.updated_at)));
         found.into_iter().map(|(_, session)| session).collect()
     }
 
@@ -776,176 +693,12 @@ mod tests {
         assert!(!session.can_be_archived(Activity::Idle), "blank");
     }
 
-    /// The IDs of the sessions of the only project that are listed as active and as inactive.
-    fn listed(
-        workspace: &Workspace,
-        now: i64,
-        activity: Activity,
-        is_at_rest: bool,
-    ) -> [Vec<&str>; 2] {
-        let project = &workspace.projects[0];
-        let listed = workspace.listed(
-            project,
-            workspace.selected.as_deref(),
-            now,
-            |_| activity,
-            |_| is_at_rest,
-        );
-        [listed.active, listed.inactive]
-            .map(|list| list.iter().map(|session| session.id.as_str()).collect())
-    }
-
-    #[test]
-    fn sessions_are_inactive_after_a_day_the_latest_first() {
-        let mut workspace = workspace(&["c", "b", "a"]);
-        workspace.session_mut("b").unwrap().updated_at = 5;
-        let at = |now| listed(&workspace, now, Activity::Idle, true);
-        let none: [&str; 0] = [];
-        assert_eq!(at(DAY - 1), [vec!["c", "b", "a"], none.to_vec()]);
-        assert_eq!(at(DAY), [vec!["c", "b"], vec!["a"]]);
-        assert_eq!(at(DAY + 4), [vec!["b"], vec!["c", "a"]]);
-        assert_eq!(at(DAY + 5), [none.to_vec(), vec!["b", "c", "a"]]);
-        workspace.session_mut("b").unwrap().archive(0);
-        let project = &workspace.projects[0];
-        let all = workspace.listed(project, None, 2 * DAY, |_| Activity::Idle, |_| true);
-        assert_eq!((all.inactive.len(), all.archived.len()), (2, 1));
-    }
-
-    #[test]
-    fn only_what_is_put_away_goes_by_its_time() {
-        let mut workspace = workspace(&["d", "c", "b", "a", "z", "y", "x"]);
-        for (id, at) in [("d", 1), ("c", 3), ("b", 3), ("a", 4)] {
-            workspace.session_mut(id).unwrap().updated_at = at;
-        }
-        for (id, updated, archived) in [("z", 9, 10), ("y", 1, 12), ("x", 5, 11)] {
-            let session = workspace.session_mut(id).unwrap();
-            session.updated_at = updated;
-            session.archive(archived);
-        }
-        let project = &mut workspace.projects[0];
-        (project.inactive_expanded, project.archive_expanded) = (true, true);
-        let lists = |workspace: &Workspace, now, works: &[&str]| {
-            let activity = |id: &str| {
-                if works.contains(&id) {
-                    Activity::Working
-                } else {
-                    Activity::Idle
-                }
-            };
-            let all = workspace.listed(&workspace.projects[0], None, now, activity, |_| true);
-            let lists = [all.active, all.inactive, all.archived]
-                .map(|list| list.iter().map(|it| &*it.id).collect::<Vec<_>>().join(" "));
-            let shown = lists.join(" ");
-            let shown: Vec<_> = shown.split_whitespace().collect();
-            for (index, id) in shown.iter().enumerate() {
-                let next = shown[(index + 1) % shown.len()];
-                let beside = |from, forward| {
-                    let found = workspace.beside(Some(from), forward, now, activity, |_| true);
-                    found.unwrap().id.clone()
-                };
-                assert_eq!(beside(id, true), next, "as it looks");
-                assert_eq!(beside(next, false), *id);
-            }
-            lists
-        };
-        assert_eq!(lists(&workspace, 20, &[]), ["d c b a", "", "y x z"]);
-        let later = 2 * DAY;
-        assert_eq!(lists(&workspace, later, &[]), ["", "a c b d", "y x z"]);
-        assert_eq!(
-            lists(&workspace, later, &["d", "b"]),
-            ["d b", "a c", "y x z"],
-            "what goes on keeps its place"
-        );
-        workspace.session_mut("b").unwrap().updated_at = later;
-        assert_eq!(lists(&workspace, later, &["d"]), ["d b", "a c", "y x z"]);
-        workspace.session_mut("x").unwrap().bring_back();
-        assert_eq!(lists(&workspace, later, &["x"]), ["b x", "a c d", "y z"]);
-    }
-
-    #[test]
-    fn the_one_beside_goes_by_what_the_sidebar_shows() {
-        let mut workspace = workspace(&["a", "b", "old", "gone"]);
-        for id in ["a", "b"] {
-            workspace.session_mut(id).unwrap().updated_at = 2 * DAY;
-        }
-        workspace.session_mut("gone").unwrap().archive(0);
-        let first = workspace.projects[0].id.clone();
-        let second = workspace.add_project(std::path::Path::new("/second"));
-        let mut other = workspace.sessions[0].clone();
-        other.id = "c".into();
-        other.project.clone_from(&second);
-        workspace.sessions.insert(0, other);
-        let beside = |workspace: &Workspace, from: Option<&str>| {
-            [true, false].map(|forward| {
-                workspace
-                    .beside(from, forward, 2 * DAY, |_| Activity::Idle, |_| true)
-                    .map_or_default(|session| session.id.clone())
-            })
-        };
-        assert_eq!(beside(&workspace, None), ["a", "c"]);
-        assert_eq!(beside(&workspace, Some("a")), ["b", "c"]);
-        assert_eq!(beside(&workspace, Some("b")), ["c", "a"], "closed lists");
-        assert_eq!(beside(&workspace, Some("c")), ["a", "b"]);
-        assert_eq!(beside(&workspace, Some("old")), ["c", "b"]);
-
-        let project = workspace.project_mut(&first).unwrap();
-        (project.inactive_expanded, project.archive_expanded) = (true, true);
-        assert_eq!(beside(&workspace, Some("b")), ["old", "a"]);
-        assert_eq!(beside(&workspace, Some("old")), ["gone", "b"]);
-        assert_eq!(beside(&workspace, Some("gone")), ["c", "old"]);
-
-        workspace.project_mut(&first).unwrap().expanded = false;
-        assert_eq!(
-            beside(&workspace, Some("b")),
-            ["c", "c"],
-            "a closed project"
-        );
-        assert_eq!(beside(&workspace, Some("c")), ["", ""]);
-    }
-
-    #[test]
-    fn what_is_left_leads_to_the_next_that_the_sidebar_shows() {
-        let mut workspace = workspace(&["c", "b", "old", "a", "older", "gone"]);
-        for id in ["a", "b", "c"] {
-            workspace.session_mut(id).unwrap().updated_at = 2 * DAY;
-        }
-        workspace.session_mut("old").unwrap().updated_at = 1;
-        workspace.session_mut("gone").unwrap().archive(0);
-        let next = |workspace: &Workspace, left: &str| {
-            workspace
-                .next_without(left, 2 * DAY, |_| Activity::Idle, |_| true)
-                .map_or_default(|session| session.id.clone())
-        };
-        assert_eq!(next(&workspace, "c"), "b");
-        assert_eq!(next(&workspace, "b"), "a", "not into a closed list");
-        assert_eq!(next(&workspace, "a"), "c", "round again");
-        assert_eq!(next(&workspace, "old"), "a", "from its usual place");
-
-        let project = &mut workspace.projects[0];
-        (project.inactive_expanded, project.archive_expanded) = (true, true);
-        assert_eq!(next(&workspace, "a"), "old", "an open list counts");
-        assert_eq!(next(&workspace, "older"), "c", "never an archived one");
-        workspace.session_mut("b").unwrap().snoozed_until = Some(9 * DAY);
-        assert_eq!(next(&workspace, "c"), "a", "nor a snoozed one");
-
-        let second = workspace.add_project(std::path::Path::new("/second"));
-        let mut other = workspace.session("a").unwrap().clone();
-        other.id = "d".into();
-        other.project.clone_from(&second);
-        workspace.sessions.insert(0, other);
-        assert_eq!(next(&workspace, "older"), "d", "as it is shown");
-        workspace.projects[0].expanded = false;
-        assert_eq!(next(&workspace, "c"), "d");
-        workspace.projects[1].expanded = false;
-        assert_eq!(next(&workspace, "c"), "", "none is shown");
-    }
-
     #[test]
     fn a_session_where_something_waits_or_goes_on_is_not_inactive() {
         let is_inactive = |change: Change<'_>| {
             let mut workspace = workspace(&["a"]);
             change(workspace.session_mut("a").unwrap());
-            !listed(&workspace, 2 * DAY, Activity::Idle, true)[1].is_empty()
+            workspace.sessions[0].is_inactive(Activity::Idle, 2 * DAY)
         };
         let watch = |change: fn(&mut Watch)| {
             move |session: &mut Session| {
@@ -1020,47 +773,8 @@ mod tests {
             assert!(is_inactive(change), "{name}");
         }
         let workspace = workspace(&["a"]);
-        for (activity, is_at_rest) in [
-            (Activity::Working, true),
-            (Activity::NeedsApproval, true),
-            (Activity::Idle, false),
-        ] {
-            let [active, _] = listed(&workspace, 2 * DAY, activity, is_at_rest);
-            assert_eq!(active, ["a"], "{activity:?}, at rest: {is_at_rest}");
+        for activity in [Activity::Working, Activity::NeedsApproval] {
+            assert!(!workspace.sessions[0].is_inactive(activity, 2 * DAY));
         }
-    }
-
-    #[test]
-    fn the_selected_session_is_among_the_inactive_only_while_they_are_shown() {
-        let mut workspace = workspace(&["b", "a"]);
-        let at = |workspace: &Workspace| {
-            listed(workspace, 2 * DAY, Activity::Idle, true).map(|list| list.join(" "))
-        };
-        workspace.select("a");
-        assert_eq!(at(&workspace), ["a", "b"]);
-        workspace.select("b");
-        assert_eq!(at(&workspace), ["b", "a"], "the other is left");
-        workspace.projects[0].inactive_expanded = true;
-        assert_eq!(at(&workspace), ["", "b a"]);
-        workspace.projects[0].inactive_expanded = false;
-        assert_eq!(at(&workspace), ["b", "a"]);
-    }
-
-    #[test]
-    fn the_selected_session_is_among_the_archived_only_while_they_are_shown() {
-        let mut workspace = workspace(&["b", "a"]);
-        workspace.session_mut("a").unwrap().archive(0);
-        workspace.select("a");
-        let archived = |workspace: &Workspace| {
-            let (project, selected) = (&workspace.projects[0], workspace.selected.as_deref());
-            let all = workspace.listed(project, selected, 1, |_| Activity::Idle, |_| true);
-            (all.active.len(), all.archived.len())
-        };
-        assert_eq!(archived(&workspace), (2, 0), "it stands in its place");
-        workspace.projects[0].archive_expanded = true;
-        assert_eq!(archived(&workspace), (1, 1));
-        workspace.projects[0].archive_expanded = false;
-        workspace.select("b");
-        assert_eq!(archived(&workspace), (1, 1), "the other is left");
     }
 }

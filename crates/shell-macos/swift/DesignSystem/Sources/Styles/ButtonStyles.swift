@@ -100,27 +100,24 @@ private struct TextButtonBody: View {
 struct IconButtonStyle: PrimitiveButtonStyle {
     let isOn: Bool
     let side: CGFloat
-    let area: CGFloat
 
     func makeBody(configuration: Configuration) -> some View {
-        Button(configuration).buttonStyle(IconButtonLook(isOn: isOn, side: side, area: area)).modifier(FocusReader())
+        Button(configuration).buttonStyle(IconButtonLook(isOn: isOn, side: side)).modifier(FocusReader())
     }
 }
 
 private struct IconButtonLook: ButtonStyle {
     let isOn: Bool
     let side: CGFloat
-    let area: CGFloat
 
     func makeBody(configuration: Configuration) -> some View {
-        IconButtonBody(isOn: isOn, side: side, area: area, configuration: configuration)
+        IconButtonBody(isOn: isOn, side: side, configuration: configuration)
     }
 }
 
 private struct IconButtonBody: View {
     let isOn: Bool
     let side: CGFloat
-    let area: CGFloat
     let configuration: ButtonStyleConfiguration
     @State private var hovered = false
     @Environment(\.isEnabled) private var enabled
@@ -142,8 +139,7 @@ private struct IconButtonBody: View {
                 }
             }
             .focusRing(state.focused, in: shape, .inside)
-            .frame(width: area, height: area)
-            .contentShape(area > side ? AnyShape(Rectangle()) : AnyShape(shape))
+            .contentShape(shape)
             .disabledLook(state.enabled)
             .onHover { hovered = $0 }
             .animation(.hover, value: state.hovered)

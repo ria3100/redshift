@@ -48,6 +48,32 @@ extension SessionItem {
     }
 }
 
+extension SessionItem {
+    /// As the sidebar says it: the short word in English, and the user's language for the rest.
+    var rowState: StateText? {
+        guard let text = stateText else { return nil }
+        let word: String? = switch status {
+        case .needsApproval:
+            waitingFor != nil ? L10n.sidebarStateApproval : question != nil ? L10n.sidebarStateQuestion : L10n.sidebarStateWaiting
+        case .working: L10n.sidebarStateWorking
+        case .stopping: L10n.sidebarStateStopping
+        case .halfway: L10n.sidebarStateUnfinished
+        case .failed: L10n.sidebarStateFailed
+        case .cutOff: L10n.sidebarStateCutOff
+        case .stuck: L10n.sidebarStateStuck
+        case .awaitsPush: L10n.sidebarStatePush
+        case .rewound: L10n.sidebarStatePaused
+        case .done: L10n.sidebarStateDone
+        case .returned: L10n.sidebarStateReturned
+        case .pullEnded: L10n.sidebarStatePullEnded
+        case .booked: L10n.sidebarStateReset
+        case .asksToResume: L10n.sidebarStateResume
+        case .snoozed, .idle: nil
+        }
+        return word.map { StateText($0, full: text.full) }
+    }
+}
+
 extension ScheduleRun {
     var stateText: StateText {
         switch result {

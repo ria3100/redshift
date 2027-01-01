@@ -39,6 +39,7 @@ pub mod said;
 pub mod saving;
 pub mod schedule;
 pub mod settings;
+pub mod sidebar;
 pub mod spent;
 pub mod start;
 pub mod store;

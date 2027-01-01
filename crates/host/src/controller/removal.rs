@@ -746,7 +746,7 @@ fn drop_project(at: ScreenId, project: &str, goes: &[String]) {
             if let Some(folder) = folder.clone() {
                 crate::rewind::release(folder, session.clone(), true);
             }
-            state.leave(&session, None);
+            state.screens.deselect(&session);
             state.screens.forget(&session);
             state.forget(&session);
         }
@@ -861,6 +861,7 @@ mod tests {
     use super::super::testing::with_sessions;
     use super::*;
     use crate::operation::Run;
+    use crate::snapshot::sidebar::rows_of;
     use redshift_protocol::message::Answer;
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -1097,8 +1098,9 @@ mod tests {
         let can = || {
             on(|state| {
                 let screen = state.screens.get(AT).unwrap();
-                let project = &state.sidebar(screen).projects[0];
-                let sessions: Vec<_> = project.sessions.iter().map(|it| it.can_delete).collect();
+                let sidebar = state.sidebar(screen);
+                let sessions: Vec<_> = rows_of(&sidebar).map(|it| it.can_delete).collect();
+                let project = &sidebar.projects[0];
                 let menus = state.menus(screen);
                 assert_eq!(menus.projects[0].can_be_removed, project.can_remove);
                 let selected = menus.selected.unwrap().can_delete;

@@ -33,6 +33,7 @@ mod notices;
 pub(crate) mod operation;
 mod picture;
 mod pull;
+mod pulls;
 mod put_away;
 pub mod question;
 mod quote;
@@ -101,6 +102,7 @@ use self::icons::Pictures;
 use self::notices::Notices;
 use self::operation::Operations;
 pub use self::picture::ask_picture;
+use self::pulls::Marks;
 use self::question::About;
 pub use self::refusal::{act, take_back};
 use self::removal::Removal;
@@ -358,6 +360,7 @@ struct State {
     awaits_snooze: bool,
     watching: Watching,
     pull_views: Views,
+    marks: Marks,
     github: Github,
     allowances: Allowances,
     /// Counts the waits for a limit or an allowance; the last one counts.
@@ -461,6 +464,9 @@ pub fn load(carry_out: CarryOut) {
     let drafts = Drafting::load(&store, &workspace.sessions);
     let mut state = State::new(store, workspace, agents, bots, scheduling);
     state.drafts = drafts;
+    for screen in state.screens.iter_mut() {
+        screen.tab = state.workspace.sidebar.tab;
+    }
     state.find_cut_off();
     state.end_snoozes();
     state.open_selected();
@@ -799,6 +805,7 @@ impl State {
             awaits_snooze: false,
             watching: Watching::default(),
             pull_views: Views::default(),
+            marks: Marks::default(),
             github: Github::default(),
             allowances: Allowances::default(),
             clock: 0,
@@ -1164,6 +1171,8 @@ impl State {
             | Action::SetExpanded { .. }
             | Action::SetArchiveExpanded { .. }
             | Action::SetInactiveExpanded { .. }
+            | Action::SetGroupExpanded { .. }
+            | Action::ArrangeSidebar { .. }
             | Action::KeepSession { .. }
             | Action::Snooze { .. }
             | Action::EndSnooze { .. }
@@ -1406,14 +1415,16 @@ impl State {
     }
 
     fn select(&mut self, at: ScreenId, session: &str) {
-        if self.workspace.session(session).is_some() {
+        // Before it counts as seen.
+        if let Some(held) = self.hold(session) {
             if self.screens.selected(at) != Some(session) {
                 self.leave_pull(at);
+                if let Some(screen) = self.screens.get_mut(at) {
+                    screen.selected = Some(session.to_owned());
+                    screen.held = Some(held);
+                }
             }
             self.workspace.select(session);
-            if let Some(screen) = self.screens.get_mut(at) {
-                screen.selected = Some(session.to_owned());
-            }
         }
         self.show_sessions(at);
         self.open_selected();
@@ -1537,20 +1548,10 @@ impl State {
 
     /// Removes the session from the list. Screens that show it go on to the next.
     fn remove_session(&mut self, session: &str) {
-        let next = self.next_without(session);
-        self.workspace.remove_session(session, next.as_deref());
-        self.leave(session, next.as_deref());
+        let onward = self.onward_from(session);
+        self.workspace.remove_session(session, onward.last());
+        self.leave(onward);
         self.screens.forget(session);
-    }
-
-    /// Screens that show the session go on to `next`.
-    fn leave(&mut self, session: &str, next: Option<&str>) {
-        if self.screens.leave(session, next)
-            && let Some(next) = next
-            && let Some(next) = self.workspace.session_mut(next)
-        {
-            next.settle();
-        }
     }
 
     /// Ends a removed session's agent and removes its data.
@@ -1577,6 +1578,7 @@ impl State {
             .is_some_and(|live| live.activity() == Activity::Idle)
             && self.can_hear(session)
         {
+            self.note_said(session);
             self.say_as_user(session, Said::new(text, Vec::new()), Vec::new(), &[]);
         }
     }
@@ -1603,6 +1605,7 @@ impl State {
                 attachments: Vec::new(),
                 asks: Some(Asks { goal, branch }),
             });
+            entry.said_at = Some(now());
             self.save_workspace();
         }
     }
@@ -1846,12 +1849,13 @@ impl State {
             live.publish.expects_new = false;
         }
         // What is old may be from before the user chose another one. It is read again.
-        let found = live.publish.pull_ref().filter(|_| !old);
+        let found = live.publish.to_remember().filter(|_| !old);
         let entry = self.workspace.session_mut(session);
-        if let (Some(entry), Some(found)) = (entry, found)
-            && entry.pulls.remember(found)
-        {
-            self.save_workspace();
+        if let (Some(entry), Some((found, seen))) = (entry, found) {
+            let is_new = entry.pulls.remember(found.clone());
+            if entry.pulls.see(&found, &seen) || is_new {
+                self.save_workspace();
+            }
         }
     }
 
@@ -1916,6 +1920,7 @@ impl State {
         if text.is_empty() && attachments.is_empty() {
             return true;
         }
+        entry.said_at = Some(now());
         match when {
             When::Now(denies) if hears => {
                 self.say_as_user(session, Said { text, mentions }, attachments, &denies);
@@ -2270,6 +2275,13 @@ impl State {
         let entry = self.workspace.session(session)?;
         let project = self.workspace.project(&entry.project)?;
         Some((entry.agent.clone(), project.path.clone()))
+    }
+
+    /// The user sends something now, whenever the agent hears of it.
+    fn note_said(&mut self, session: &str) {
+        if let Some(entry) = self.workspace.session_mut(session) {
+            entry.said_at = Some(now());
+        }
     }
 
     /// The agent takes it into account at once when it works. Afterwards denies and closes what `denies` names.
@@ -3251,20 +3263,17 @@ impl State {
     }
 
     fn sidebar(&self, screen: &Screen) -> SidebarSnapshot {
-        let mut sidebar = snapshot::sidebar(
-            &self.workspace,
-            screen,
-            &self.lives,
-            &self.branches,
-            &self.bots,
-            now(),
-            |session| self.is_at_rest(session),
-        );
-        // Commands run in none that is inactive.
-        let projects = sidebar.projects.iter_mut();
-        for item in projects.flat_map(|item| item.sessions.iter_mut().chain(&mut item.archived)) {
-            item.operation = self.operation_mark(&item.id);
-            item.archive_stops = self.archive_stops(&item.id);
+        let source = snapshot::sidebar::Source {
+            workspace: &self.workspace,
+            lives: &self.lives,
+            branches: &self.branches,
+            bots: &self.bots,
+        };
+        let mut sidebar = source.sidebar(screen, &self.sections(screen));
+        for row in snapshot::sidebar::rows(&mut sidebar) {
+            row.operation = self.operation_mark(&row.id);
+            row.archive_stops = self.archive_stops(&row.id);
+            row.can_delete = self.can_delete(&row.id);
         }
         for item in &mut sidebar.projects {
             let group = looking::Group::Project(item.id.clone());
@@ -3272,12 +3281,9 @@ impl State {
             item.checks_worktrees = self.looking.is_told(&group);
             item.can_remove = self.can_remove(&item.id);
             item.is_missing = self.can_choose_folder(screen.id, &item.id);
-            let sessions = item.sessions.iter_mut().chain(&mut item.inactive);
-            for session in sessions.chain(&mut item.archived) {
-                session.can_delete = self.can_delete(&session.id);
-            }
         }
         sidebar.put_away = self.put_away_notice(screen);
+        sidebar.others_wait = self.next_waiting(screen.id).is_some();
         sidebar.place = screen.place.clone();
         sidebar.schedule_trouble = self.has_schedule_trouble();
         sidebar.bot_agents = self.bot_agents();
@@ -3299,6 +3305,7 @@ impl State {
         );
         chat.unsaved = self.saving.problem();
         if let Some(session) = &mut chat.session {
+            session.icon = self.icons.of(&session.project_id);
             (session.operations, session.cannot_run) = self.operation_items(&session.id);
             session.publish = self.publish_item(&session.id);
             session.stops = self.stops(&session.id);

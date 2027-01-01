@@ -26,6 +26,9 @@
           "inquiry": "text",
           "session": "text"
         },
+        "arrangeSidebar": {
+          "tab": "SidebarTab"
+        },
         "askToRename": {
           "session": "text"
         },
@@ -465,6 +468,10 @@
         "setExpanded": {
           "on": "bool",
           "project": "text"
+        },
+        "setGroupExpanded": {
+          "group": "SidebarGroup",
+          "on": "bool"
         },
         "setInactiveExpanded": {
           "on": "bool",
@@ -1504,6 +1511,12 @@
         "icons": "[IconImage]"
       }
     },
+    "InboxList": {
+      "fields": {
+        "group": "SidebarGroup",
+        "list": "SessionList"
+      }
+    },
     "Input": {
       "oneOf": {
         "answer": {
@@ -1695,6 +1708,7 @@
         "agents": "[FoundAgent]",
         "hasBeside": "bool",
         "isShared": "bool",
+        "listsProjects": "bool",
         "othersWait": "bool",
         "projects": "[ProjectOption]",
         "selected": "Selected?",
@@ -1980,20 +1994,18 @@
     },
     "ProjectItem": {
       "fields": {
-        "archiveExpanded": "bool",
-        "archived": "[SessionItem]",
+        "archived": "SessionList",
         "canRemove": "bool",
         "checksWorktrees": "bool",
         "expanded": "bool",
         "icon": "text?",
         "id": "text",
-        "inactive": "[SessionItem]",
-        "inactiveExpanded": "bool",
+        "inactive": "SessionList",
         "isMissing": "bool",
         "monogram": "text",
         "name": "text",
         "path": "text",
-        "sessions": "[SessionItem]"
+        "sessions": "SessionList"
       }
     },
     "ProjectOption": {
@@ -2064,6 +2076,13 @@
           "text": "text"
         },
         "reading": {}
+      }
+    },
+    "PullMark": {
+      "fields": {
+        "number": "u32",
+        "state": "PullState",
+        "title": "text"
       }
     },
     "PullMerging": {
@@ -2678,6 +2697,7 @@
         "delegation": "DelegationChoice?",
         "effort": "text?",
         "efforts": "[EffortItem]",
+        "icon": "text?",
         "id": "text",
         "isLost": "bool",
         "latestMain": "text?",
@@ -2723,13 +2743,23 @@
         "hasFolder": "bool",
         "id": "text",
         "meaning": "StateMeaning?",
+        "needsUser": "bool",
         "operation": "OperationMark?",
+        "project": "text",
+        "pull": "PullMark?",
         "question": "text?",
         "snoozedUntil": "f64?",
         "status": "SessionStatus",
         "title": "text",
         "waitingFor": "text?",
         "workers": "u32"
+      }
+    },
+    "SessionList": {
+      "fields": {
+        "count": "u32",
+        "expanded": "bool",
+        "rows": "[SessionItem]"
       }
     },
     "SessionPlace": {
@@ -2861,6 +2891,17 @@
         "pull": {}
       }
     },
+    "SidebarGroup": {
+      "oneOf": {
+        "archived": {},
+        "bots": {},
+        "done": {},
+        "inactive": {},
+        "needsYou": {},
+        "sessions": {},
+        "working": {}
+      }
+    },
     "SidebarPlace": {
       "oneOf": {
         "schedules": {},
@@ -2869,12 +2910,14 @@
     },
     "SidebarSnapshot": {
       "fields": {
-        "attention": "[text]",
         "botAgents": "[BotAgentItem]",
         "botSaved": "BotSaved?",
         "botSheet": "BotSheet?",
         "bots": "[BotEntry]",
+        "botsExpanded": "bool",
         "botsFolder": "text",
+        "inbox": "[InboxList]",
+        "othersWait": "bool",
         "place": "SidebarPlace",
         "project": "text?",
         "projects": "[ProjectItem]",
@@ -2883,7 +2926,14 @@
         "scheduleSheet": "ScheduleSheet?",
         "scheduleTrouble": "bool",
         "schedules": "ScheduleList?",
-        "selected": "text?"
+        "selected": "text?",
+        "tab": "SidebarTab"
+      }
+    },
+    "SidebarTab": {
+      "oneOf": {
+        "inbox": {},
+        "projects": {}
       }
     },
     "Sight": {

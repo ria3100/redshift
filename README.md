@@ -27,8 +27,8 @@ scripts/update.sh                  # puts the last commit of main into /Applicat
 
 ## What works
 
-- Bots at the top of the sidebar, your own and those in the project's `.agents/bots`: a folder each, with a `SOUL.md`, skills, and what the bot remembers on this Mac
-- Below them, projects and their sessions with branch, state and age
+- A sidebar with two tabs: Inbox has the sessions of all projects by what needs you, is done or is at work, and Projects has them by project; each with its branch, state and age
+- Bots at the bottom of the sidebar, your own and those in the project's `.agents/bots`: a folder each, with a `SOUL.md`, skills, and what the bot remembers on this Mac
 - Watching a pull request: the agent fixes failed checks, conflicts and what reviewers ask, and you push the fixes, or let Redshift push them
 - What needs you across all projects in one list, with macOS notifications; sessions can be snoozed or archived
 - Several sessions working at once; a session that waits for approval or an answer is marked, and ⌘J goes to the next one; the choices of a question can be taken with ⌃1 to ⌃9 and sent with Return

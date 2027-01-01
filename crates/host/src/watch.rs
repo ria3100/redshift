@@ -21,7 +21,7 @@ use redshift_git::{Destination, Known, PullBranch, Repository};
 use serde_json::Value;
 
 use crate::checks::{self, Outcome, one_line};
-use crate::github::{Trouble, gh};
+use crate::github::{Trouble, gh, nears_limit};
 use crate::pull::reply::found_among;
 use crate::pull::{Ask, Words};
 
@@ -31,8 +31,6 @@ pub(crate) const MOST_BYTES: u64 = 8 * 1024 * 1024;
 const MOST_PEOPLE: usize = 20;
 /// How long an answer about a person's permission holds.
 const PERMISSION_HOLDS: Duration = Duration::from_mins(10);
-/// Requests of the hour that are left to the user's own commands.
-pub(crate) const RESERVE: u64 = 500;
 
 const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
   rateLimit { remaining }
@@ -119,10 +117,7 @@ pub(crate) fn look(
     let mut heard = Heard::Answer;
     let result = ask(folder, watch)
         .and_then(|answer| {
-            if answer["data"]["rateLimit"]["remaining"]
-                .as_u64()
-                .is_some_and(|left| left < RESERVE)
-            {
+            if nears_limit(&answer) {
                 heard = Heard::Limit;
             }
             let pull = &answer["data"]["repository"]["pullRequest"];
@@ -143,11 +138,7 @@ pub(crate) fn look(
             Ok(Look { seen, own, local })
         })
         .inspect_err(|trouble| {
-            heard = if trouble.is_limit() {
-                Heard::Limit
-            } else {
-                Heard::Failure
-            };
+            heard = trouble.heard();
         });
     Looked {
         result,

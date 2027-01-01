@@ -49,9 +49,38 @@ pub enum ReplyTo {
     Thread(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PullState {
+    Draft,
+    Open,
+    Merged,
+    Closed,
+}
+
+impl PullState {
+    pub fn is_open(self) -> bool {
+        matches!(self, Self::Draft | Self::Open)
+    }
+}
+
+/// What GitHub said of a pull request the last time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastSeen {
+    pub title: String,
+    pub state: PullState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Remembered {
+    #[serde(flatten)]
+    pull: PullRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_seen: Option<LastSeen>,
+}
+
 /// One for each branch, the last found at the end.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Pulls(Vec<PullRef>);
+pub struct Pulls(Vec<Remembered>);
 
 impl Pulls {
     pub fn is_empty(&self) -> bool {
@@ -59,13 +88,19 @@ impl Pulls {
     }
 
     pub fn on(&self, branch: &str) -> Option<&PullRef> {
-        self.0.iter().find(|pull| pull.branch == branch)
+        self.last_seen_on(branch).map(|(pull, _)| pull)
+    }
+
+    /// The one of `branch`, and how it was, if that is known.
+    pub fn last_seen_on(&self, branch: &str) -> Option<(&PullRef, Option<&LastSeen>)> {
+        let found = self.0.iter().find(|known| known.pull.branch == branch)?;
+        Some((&found.pull, found.last_seen.as_ref()))
     }
 
     pub fn has(&self, host: &str, repository: &str, number: u32) -> bool {
-        self.0
-            .iter()
-            .any(|pull| pull.host == host && pull.repository == repository && pull.number == number)
+        self.0.iter().any(|Remembered { pull, .. }| {
+            pull.host == host && pull.repository == repository && pull.number == number
+        })
     }
 
     /// `pull` takes the place of what its branch had. Returns whether that is new.
@@ -73,11 +108,41 @@ impl Pulls {
         if self.on(&pull.branch) == Some(&pull) {
             return false;
         }
-        self.0.retain(|other| other.branch != pull.branch);
-        self.0.push(pull);
+        self.0.retain(|other| other.pull.branch != pull.branch);
+        self.0.push(Remembered {
+            pull,
+            last_seen: None,
+        });
         let surplus = self.0.len().saturating_sub(MOST);
         self.0.drain(..surplus);
         true
+    }
+
+    /// Keeps how `pull` is, wherever it is remembered. Returns whether that is new.
+    pub fn see(&mut self, pull: &PullRef, now: &LastSeen) -> bool {
+        self.see_if(pull, now, |_| true)
+    }
+
+    /// The same, but only where it was `before` until now: what was heard meanwhile is newer.
+    pub fn see_after(&mut self, pull: &PullRef, before: Option<&LastSeen>, now: &LastSeen) -> bool {
+        self.see_if(pull, now, |seen| seen == before)
+    }
+
+    fn see_if(
+        &mut self,
+        pull: &PullRef,
+        now: &LastSeen,
+        may: impl Fn(Option<&LastSeen>) -> bool,
+    ) -> bool {
+        let mut is_new = false;
+        for known in &mut self.0 {
+            let seen = known.last_seen.as_ref();
+            if known.pull.is_same(pull) && seen != Some(now) && may(seen) {
+                known.last_seen = Some(now.clone());
+                is_new = true;
+            }
+        }
+        is_new
     }
 }
 
@@ -421,5 +486,31 @@ mod tests {
             assert_eq!(methods.allowed, allowed);
             assert_eq!(methods.preferred, first);
         }
+    }
+
+    #[test]
+    fn how_it_was_is_kept_with_it() {
+        let saved = r#"[{"host":"github.com","repository":"o/r","number":1,"branch":"a"}]"#;
+        let mut pulls: Pulls = serde_json::from_str(saved).unwrap();
+        assert_eq!(pulls.last_seen_on("a"), Some((&pull(1, "a"), None)));
+        assert_eq!(serde_json::to_string(&pulls).unwrap(), saved);
+        let now = LastSeen {
+            title: "Add zip".to_owned(),
+            state: PullState::Merged,
+        };
+        assert!(pulls.see(&pull(1, "a"), &now));
+        assert!(!pulls.see(&pull(1, "a"), &now), "it is known");
+        assert!(!pulls.see(&pull(2, "a"), &now), "it is another one");
+        let old = LastSeen {
+            state: PullState::Open,
+            ..now.clone()
+        };
+        assert!(!pulls.see_after(&pull(1, "b"), None, &old), "asked before");
+        assert!(pulls.see_after(&pull(1, "b"), Some(&now), &old));
+        assert!(pulls.see(&pull(1, "a"), &now));
+        assert!(!pulls.remember(pull(1, "a")));
+        let saved = serde_json::to_string(&pulls).unwrap();
+        let pulls: Pulls = serde_json::from_str(&saved).unwrap();
+        assert_eq!(pulls.last_seen_on("a"), Some((&pull(1, "a"), Some(&now))));
     }
 }

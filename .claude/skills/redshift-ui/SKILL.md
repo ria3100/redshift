@@ -75,9 +75,9 @@ For calls that objc2 marks unsafe but whose preconditions are guaranteed by the 
 
 | Japanese | English | Used for |
 |---|---|---|
-| 対応待ち | Needs Attention | The whole group in the sidebar: also what failed, is done or waits to be pushed |
+| 対応待ち | Needs Attention | What the sidebar shows as Needs You: also what failed or waits to be pushed. Its visible labels are in English in every language |
 | 確認待ち | Waiting for you | One errand or run whose agent waits for an answer, whatever it asks |
-| 許可待ち / 質問あり / 再開の確認 | Needs approval / Question / Resume? | The same in a session's row, which says what it waits for |
+| 許可待ち / 質問あり / 再開の確認 | Needs approval / Question / Resume? | What VoiceOver and the tooltip say of a session; its row has Approval, Question, Resume? |
 | 許可 / 拒否 | Allow / Deny | Letting an agent do what it asks for (never 「承認」) |
 | 質問 / 回答 | Question / Answer | What an agent asks / what the user says to it |
 | 停止 | Stop, Stopped | The user stops something, and what comes of it (never 「止める」 as a choice) |

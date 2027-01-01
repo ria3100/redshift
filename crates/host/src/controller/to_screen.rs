@@ -39,6 +39,7 @@ mod tests {
     use super::super::testing::{open, take, with_sessions};
     use super::*;
     use crate::controller::question::About;
+    use crate::snapshot::sidebar::row;
     use redshift_protocol::contract::{Action, ChangesScope, SidePanel};
     use redshift_protocol::message::{Question, Sight};
 
@@ -103,14 +104,16 @@ mod tests {
         };
         let has_folder = |state: &State| {
             let screen = state.screens.get(ScreenId::WINDOW).unwrap();
-            let item = &state.sidebar(screen).projects[0].sessions[0];
+            let sidebar = state.sidebar(screen);
+            let item = row(&sidebar, "a");
             let menus = state.menus(screen).selected.unwrap();
             assert_eq!(
                 (menus.has_folder, menus.can_reveal),
                 (item.has_folder, item.can_reveal)
             );
             let far = state.screens.get(other).unwrap();
-            let there = &state.sidebar(far).projects[0].sessions[0];
+            let sidebar = state.sidebar(far);
+            let there = row(&sidebar, "a");
             assert!(!there.can_reveal && there.has_folder == item.has_folder);
             assert_eq!(item.can_reveal, item.has_folder);
             item.has_folder

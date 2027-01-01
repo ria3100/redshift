@@ -263,8 +263,7 @@ mod tests {
         let text = "It begins at work⟨U+202E⟩".into();
         assert_eq!(header.worktree_note, Some(WorktreeNote::Told { text }));
         let sidebar = state.sidebar(screen);
-        let mut items = sidebar.projects[0].sessions.iter();
-        let item = items.find(|item| item.id == "a").unwrap();
+        let item = crate::snapshot::sidebar::row(&sidebar, "a");
         assert_eq!(item.branch.as_deref(), Some("work⟨U+202E⟩"));
         std::fs::remove_dir_all(&data).unwrap();
     }

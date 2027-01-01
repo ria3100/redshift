@@ -19,8 +19,8 @@ use redshift_core::watch::Ended;
 use serde_json::Value;
 
 use crate::checks::{self, Check, Outcome, one_line};
-use crate::github::{Output, Trouble};
-use crate::watch::{RESERVE, invalid, is_cut, nodes, text};
+use crate::github::{Output, RESERVE, Trouble};
+use crate::watch::{invalid, is_cut, nodes, text};
 
 pub(crate) mod log;
 pub(crate) mod merge;

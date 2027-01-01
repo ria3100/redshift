@@ -5,16 +5,10 @@
 import DesignSystem
 import SwiftUI
 
-private let botCellMin: CGFloat = 68
-private let botSymbolSize: CGFloat = 20
-private let originSize: CGFloat = 9
 /// Where icons and names start in every row.
 let rowLeading: CGFloat = 10
-private let headerHeight: CGFloat = 28
-private let newSessionRowHeight: CGFloat = 24
-private let chevronSize: CGFloat = 9
-private let plusSize: CGFloat = 11
-private let statusSize: CGFloat = 16
+private let simpleRowHeight: CGFloat = 28
+private let originSize: CGFloat = 9
 
 @Observable
 final class SidebarModel {
@@ -28,16 +22,6 @@ final class SidebarModel {
 
     /// The bot that waits for the user to agree.
     var agreement: BotSheet? { snapshot.botSheet.flatMap { $0.purpose == .edit ? nil : $0 } }
-
-    /// Sessions of all projects with their project's monogram.
-    var attention: [(session: SessionItem, monogram: String)] {
-        snapshot.attention.compactMap { id in
-            for project in snapshot.projects {
-                if let session = project.sessions.first(where: { $0.id == id }) { return (session, project.monogram) }
-            }
-            return nil
-        }
-    }
 }
 
 struct SidebarScreen: View {
@@ -47,15 +31,14 @@ struct SidebarScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            HStack(alignment: .top, spacing: 0) {
-                Rail(snapshot: model.snapshot) { rust.send($0) }
-                ZStack(alignment: .top) {
-                    sessions
-                    if let list = model.snapshot.schedules {
-                        ScheduleRows(list: list, hasProjects: !model.snapshot.projects.isEmpty) { rust.send($0) }
-                    }
+            ZStack(alignment: .top) {
+                sessions
+                if let list = model.snapshot.schedules {
+                    ScheduleRows(list: list, hasProjects: !model.snapshot.projects.isEmpty) { rust.send($0) }
                 }
             }
+            .frame(maxHeight: .infinity, alignment: .top)
+            SidebarBar(snapshot: model.snapshot) { rust.send($0) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea()
@@ -81,13 +64,11 @@ struct SidebarScreen: View {
     /// Stays while something else is shown, to keep where it was scrolled to.
     private var sessions: some View {
         let isShown = model.snapshot.place == .sessions
-        return ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.section) {
-                bots
-                attention
-                projects
-            }
-            .sidebarContent()
+        return VStack(spacing: Spacing.standard) {
+            SidebarTabs(tab: model.snapshot.tab, othersWait: model.snapshot.othersWait) { rust.send($0) }
+                .padding(.horizontal, Spacing.standard)
+            ScrollView { SidebarList(model: model, rust: rust).sidebarContent() }
+                .id(model.snapshot.tab)
         }
         .focusSection()
         .opacity(isShown ? 1 : 0)
@@ -123,82 +104,355 @@ struct SidebarScreen: View {
             }
             .materialInk()
             Spacer()
-            IconButton(L10n.sidebarAddProject, symbol: "folder.badge.plus", size: .toolbar, tooltip: Shortcut.addProject.after(L10n.sidebarAddProject)) {
-                rust.send(.addProject)
-            }
-            .materialInk()
-            IconButton(L10n.sidebarNewSession, symbol: "square.and.pencil", size: .toolbar, tooltip: Shortcut.newSession.after(L10n.sidebarNewSession)) {
-                rust.send(.newSession(project: nil, bot: nil, inFolder: false))
-            }
-            .disabled(model.snapshot.projects.isEmpty)
-            .materialInk()
         }
         .padding(.leading, windowButtonsWidth)
         .padding(.trailing, Spacing.standard)
         .topBar()
     }
+}
 
-    private var bots: some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            HStack {
-                SidebarHeading(L10n.botsTitle)
-                Spacer()
-                IconButton(L10n.botsAdd, symbol: "plus") { model.editor = BotDraft() }.materialInk()
+/// All rows and headings of a tab in one list, so that a row that moves between them keeps the
+/// keyboard, and only those in view are made.
+private struct SidebarList: View {
+    let model: SidebarModel
+    let rust: RustBridge
+
+    private enum Entry: Identifiable {
+        case group(InboxList)
+        case project(ProjectItem)
+        case inactive(ProjectItem)
+        case archived(ProjectItem)
+        case session(SessionItem, of: ProjectItem?)
+        case addProject
+        case noProjects
+        case bots
+        case bot(BotEntry)
+
+        var id: String {
+            switch self {
+            case let .group(group): "group \(group.group)"
+            case let .project(project): "project \(project.id)"
+            case let .inactive(project): "inactive \(project.id)"
+            case let .archived(project): "archived \(project.id)"
+            case let .session(session, _): "session \(session.id)"
+            case .addProject: "add project"
+            case .noProjects: "no projects"
+            case .bots: "bots"
+            case let .bot(bot): "bot \(bot.id)"
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: botCellMin), spacing: Spacing.small)], spacing: Spacing.small) {
-                ForEach(model.snapshot.bots, id: \.id) { cell($0) }
+        }
+
+        /// Set apart from what is above it.
+        var beginsGroup: Bool {
+            switch self {
+            case let .group(group): !group.group.isAside
+            case .project, .addProject, .bots: true
+            case .inactive, .archived, .session, .noProjects, .bot: false
             }
         }
     }
 
-    private func cell(_ entry: BotEntry) -> some View {
-        let (project, bot) = (entry.project, entry.bot.id)
-        return BotCell(entry: entry) {
-            if let project {
-                rust.send(.useProjectBot(project: project, bot: bot))
-            } else {
-                rust.send(.newSession(project: nil, bot: bot, inFolder: false))
+    private var snapshot: SidebarSnapshot { model.snapshot }
+
+    var body: some View {
+        let entries = entries
+        let first = entries.first?.id
+        LazyVStack(alignment: .leading, spacing: Spacing.tight) {
+            ForEach(entries) { entry in
+                view(entry).padding(.top, entry.beginsGroup && entry.id != first ? Spacing.medium : 0)
             }
         }
-        .disabled(model.snapshot.projects.isEmpty)
-        .contextMenu {
-            if entry.problem == nil {
-                Button(L10n.botsEdit) { rust.send(.editBot(project: project, bot: bot)) }
-                Button(L10n.botsMemory) { rust.send(.showMemory(project: project, bot: bot)) }
-                Button(L10n.schedulesOfBot) { rust.send(.showSchedules(project: project, bot: bot)) }
-            }
-            Button(L10n.sidebarReveal) { rust.send(.revealBot(project: project, bot: bot)) }
-            if entry.problem == nil {
-                Divider()
-                Button(L10n.botsDelete, role: .destructive) { rust.send(.deleteBot(project: project, bot: bot)) }
-            }
-        }
+        .animation(.slide, value: entries.count)
     }
 
-    @ViewBuilder
-    private var attention: some View {
-        let found = model.attention
-        if !found.isEmpty {
-            VStack(alignment: .leading, spacing: Spacing.small) {
-                SidebarHeading(L10n.attentionTitle)
-                ForEach(found, id: \.session.id) { item in
-                    SessionRow(session: item.session, monogram: item.monogram, isSelected: item.session.id == model.snapshot.selected) {
-                        rust.send(.selectSession(session: item.session.id))
-                    }
-                    .contextMenu { SessionMenu(session: item.session, rust: rust) }
+    private var entries: [Entry] {
+        var entries: [Entry] = []
+        if snapshot.projects.isEmpty {
+            entries += [.noProjects, .addProject]
+        } else if snapshot.tab == .inbox {
+            let projects = Dictionary(snapshot.projects.map { ($0.id, $0) }) { first, _ in first }
+            for group in snapshot.inbox where group.list.count > 0 || group.group == .sessions {
+                entries.append(.group(group))
+                entries += group.list.rows.map { .session($0, of: projects[$0.project]) }
+            }
+        } else {
+            for project in snapshot.projects {
+                entries.append(.project(project))
+                guard project.expanded else { continue }
+                entries += project.sessions.rows.map { .session($0, of: nil) }
+                if project.inactive.count > 0 {
+                    entries.append(.inactive(project))
+                    entries += project.inactive.rows.map { .session($0, of: nil) }
+                }
+                if project.archived.count > 0 {
+                    entries.append(.archived(project))
+                    entries += project.archived.rows.map { .session($0, of: nil) }
                 }
             }
+            entries.append(.addProject)
         }
+        entries.append(.bots)
+        if snapshot.botsExpanded { entries += snapshot.bots.map(Entry.bot) }
+        return entries
     }
 
     @ViewBuilder
-    private var projects: some View {
-        if model.snapshot.projects.isEmpty {
-            SidebarNote(L10n.sidebarNoProjects)
+    private func view(_ entry: Entry) -> some View {
+        switch entry {
+        case let .group(group): heading(group)
+        case let .project(project): heading(project)
+        case let .inactive(project):
+            fold(L10n.sidebarInactive, L10n.sidebarInactiveAll, project.inactive) { .setInactiveExpanded(project: project.id, on: $0) }
+        case let .archived(project):
+            fold(L10n.sidebarArchived, L10n.attentionArchived, project.archived) { .setArchiveExpanded(project: project.id, on: $0) }
+        case let .session(session, project):
+            SessionRow(session: session, project: project, isSelected: session.id == snapshot.selected) {
+                rust.send(.selectSession(session: session.id))
+            }
+            .contextMenu { SessionMenu(session: session, rust: rust) }
+        case .addProject:
+            SimpleRow(L10n.sidebarAddProjectRow, symbol: "plus") { rust.send(.addProject) }
+                .help(Shortcut.addProject.after(L10n.sidebarAddProject))
+                .accessibilityLabel(L10n.sidebarAddProject)
+        case .noProjects: SidebarNote(L10n.sidebarNoProjects)
+        case .bots: botsHeading
+        case let .bot(bot): BotRow(entry: bot, isEnabled: !snapshot.projects.isEmpty, rust: rust)
         }
-        ForEach(model.snapshot.projects, id: \.id) { project in
-            ProjectGroup(project: project, selected: model.snapshot.selected, rust: rust)
+    }
+
+    private func heading(_ group: InboxList) -> some View {
+        let (kind, list) = (group.group, group.list)
+        return FoldHeading(
+            title: kind.title, label: kind.label, count: Int(list.count), isOpen: list.expanded,
+            showsCount: kind.isAside, hasChevronFirst: kind.isAside, hasControls: kind == .sessions
+        ) {
+            rust.send(.setGroupExpanded(group: kind, on: !list.expanded))
+        } controls: { _ in
+            if kind == .sessions { newSession }
         }
+    }
+
+    /// Asks for the project if there are several.
+    @ViewBuilder
+    private var newSession: some View {
+        if let project = snapshot.projects.first, snapshot.projects.count == 1 {
+            IconButton(L10n.sidebarNewSession, symbol: "plus", tooltip: Shortcut.newSession.after(L10n.sidebarNewSession)) {
+                rust.send(.newSession(project: project.id, bot: nil, inFolder: false))
+            }
+            .materialInk()
+        } else {
+            Menu {
+                Section(L10n.sidebarNewSessionWhere) {
+                    ForEach(snapshot.projects, id: \.id) { project in
+                        Button { rust.send(.newSession(project: project.id, bot: nil, inFolder: false)) } label: {
+                            Text(verbatim: project.name)
+                            if snapshot.projects.contains(where: { $0.name == project.name && $0.id != project.id }) { Text(verbatim: project.path) }
+                        }
+                    }
+                }
+                Divider()
+                Button(L10n.sidebarAddProject) { rust.send(.addProject) }
+            } label: {
+                Image(systemName: "plus")
+                    .textRole(.body, weight: .medium)
+                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                    .materialInk()
+                    .frame(width: Sizing.iconButton, height: Sizing.iconButton)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.bare(ring: .around))
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(L10n.sidebarNewSession)
+            .accessibilityLabel(L10n.sidebarNewSession)
+        }
+    }
+
+    private func heading(_ project: ProjectItem) -> some View {
+        let count = Int(project.sessions.count + project.inactive.count)
+        return FoldHeading(title: project.name, label: project.name, help: project.path, count: count, isOpen: project.expanded, isName: true) {
+            rust.send(.setExpanded(project: project.id, on: !project.expanded))
+        } mark: {
+            ProjectIcon(id: project.icon, monogram: project.monogram)
+        } controls: { isNear in
+            if project.checksWorktrees { ChecksWorktrees() }
+            MoreMenu(label: L10n.sidebarProjectMenu(project: project.name), isShown: isNear) { ProjectMenu(project: project, rust: rust) }
+            IconButton(L10n.sidebarNewSessionIn(project: project.name), symbol: "plus") {
+                rust.send(.newSession(project: project.id, bot: nil, inFolder: false))
+            }
+            .materialInk()
+        }
+        .contextMenu { ProjectMenu(project: project, rust: rust) }
+    }
+
+    private func fold(_ title: String, _ label: String, _ list: SessionList, _ action: @escaping (Bool) -> Action) -> some View {
+        FoldHeading(title: title, label: label, count: Int(list.count), isOpen: list.expanded, showsCount: true, hasControls: false) {
+            rust.send(action(!list.expanded))
+        } controls: { _ in EmptyView() }
+    }
+
+    private var botsHeading: some View {
+        FoldHeading(title: L10n.sidebarBots, label: L10n.botsTitle, count: snapshot.bots.count, isOpen: snapshot.botsExpanded) {
+            rust.send(.setGroupExpanded(group: .bots, on: !snapshot.botsExpanded))
+        } controls: { _ in
+            IconButton(L10n.botsAdd, symbol: "plus") { model.editor = BotDraft() }.materialInk()
+        }
+    }
+}
+
+extension SidebarGroup {
+    /// Its sessions are put away.
+    fileprivate var isAside: Bool { self == .inactive || self == .archived }
+
+    fileprivate var title: String {
+        switch self {
+        case .needsYou: L10n.sidebarNeedsYou
+        case .done: L10n.sidebarDone
+        case .working: L10n.sidebarWorking
+        case .sessions: L10n.sidebarSessions
+        case .inactive: L10n.sidebarInactive
+        case .archived: L10n.sidebarArchived
+        case .bots: L10n.sidebarBots
+        }
+    }
+
+    /// For VoiceOver, in the user's language.
+    fileprivate var label: String {
+        switch self {
+        case .needsYou: L10n.attentionTitle
+        case .done: L10n.stateDone
+        case .working: L10n.stateWorking
+        case .sessions: L10n.sidebarSessionsAll
+        case .inactive: L10n.sidebarInactiveAll
+        case .archived: L10n.attentionArchived
+        case .bots: L10n.botsTitle
+        }
+    }
+}
+
+/// What can be done about a project.
+private struct ProjectMenu: View {
+    let project: ProjectItem
+    let rust: RustBridge
+
+    var body: some View {
+        Button(L10n.sidebarNewSession) { rust.send(.newSession(project: project.id, bot: nil, inFolder: false)) }
+        Button(L10n.menuNewSessionInFolder) { rust.send(.newSession(project: project.id, bot: nil, inFolder: true)) }
+        Divider()
+        Button(L10n.operationEdit) { rust.send(.editCommands(project: project.id)) }
+        if project.isMissing {
+            Button(L10n.dialogMovedChoose) { rust.send(.chooseProjectFolder(project: project.id)) }
+        } else {
+            Button(L10n.sidebarReveal) { rust.send(.revealProject(project: project.id)) }
+        }
+        Divider()
+        Button(L10n.sidebarRemoveProject, role: .destructive) { rust.send(.removeProject(project: project.id)) }
+            .disabled(project.checksWorktrees || !project.canRemove)
+    }
+}
+
+/// What can be done about a bot.
+private struct BotMenu: View {
+    let entry: BotEntry
+    let rust: RustBridge
+
+    var body: some View {
+        let (project, bot) = (entry.project, entry.bot.id)
+        if entry.problem == nil {
+            Button(L10n.botsEdit) { rust.send(.editBot(project: project, bot: bot)) }
+            Button(L10n.botsMemory) { rust.send(.showMemory(project: project, bot: bot)) }
+            Button(L10n.schedulesOfBot) { rust.send(.showSchedules(project: project, bot: bot)) }
+        }
+        Button(L10n.sidebarReveal) { rust.send(.revealBot(project: project, bot: bot)) }
+        if entry.problem == nil {
+            Divider()
+            Button(L10n.botsDelete, role: .destructive) { rust.send(.deleteBot(project: project, bot: bot)) }
+        }
+    }
+}
+
+/// Begins a session with the bot.
+private struct BotRow: View {
+    let entry: BotEntry
+    let isEnabled: Bool
+    let rust: RustBridge
+    @State private var hovered = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let isUsable = entry.problem == nil
+        SimpleRow(entry.bot.name, symbol: isUsable ? entry.bot.symbol.name : "exclamationmark.triangle", isName: true, action: start) {
+            if entry.project != nil {
+                Image(systemName: "folder")
+                    .font(.system(size: originSize))
+                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                    .materialInk()
+                    .accessibilityHidden(true)
+            }
+        }
+        .disabled(!isUsable || !isEnabled)
+        .help(entry.description.isEmpty ? label : label + "\n" + entry.description)
+        .accessibilityLabel(label)
+        .overlay(alignment: .trailing) {
+            MoreMenu(label: L10n.sidebarBotMenu(name: entry.bot.name), isShown: hovered || focused) { BotMenu(entry: entry, rust: rust) }
+                .padding(.trailing, Spacing.small)
+        }
+        .focused($focused)
+        .onHover { hovered = $0 }
+        .contextMenu { BotMenu(entry: entry, rust: rust) }
+    }
+
+    private func start() {
+        if let project = entry.project {
+            rust.send(.useProjectBot(project: project, bot: entry.bot.id))
+        } else {
+            rust.send(.newSession(project: nil, bot: entry.bot.id, inFolder: false))
+        }
+    }
+
+    private var label: String {
+        let name = entry.bot.name
+        if let problem = entry.problem { return L10n.botsUnusable(name: name, reason: problem) }
+        return entry.project == nil ? L10n.botsStart(name: name) : L10n.botsStartProject(name: name)
+    }
+}
+
+/// A row with a symbol and one line.
+private struct SimpleRow<Mark: View>: View {
+    let text: String
+    let symbol: String
+    let isName: Bool
+    let action: () -> Void
+    let mark: Mark
+
+    init(_ text: String, symbol: String, isName: Bool = false, action: @escaping () -> Void, @ViewBuilder mark: () -> Mark = { EmptyView() }) {
+        self.text = text
+        self.symbol = symbol
+        self.isName = isName
+        self.action = action
+        self.mark = mark()
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Spacing.standard) {
+                Image(systemName: symbol)
+                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                    .materialInk()
+                    .frame(width: monogramSide)
+                    .accessibilityHidden(true)
+                Text(verbatim: text)
+                    .foregroundStyle(isName ? AnyShapeStyle(ColorRole.text) : AnyShapeStyle(ColorRole.secondaryTextOnGlass))
+                    .materialInk()
+                    .lineLimit(1)
+                mark
+                Spacer(minLength: isName ? Sizing.iconButton : 0)
+            }
+            .textRole(.body)
+            .padding(.horizontal, rowLeading)
+            .frame(height: simpleRowHeight)
+        }
+        .buttonStyle(.row())
     }
 }
 
@@ -233,474 +487,16 @@ struct SidebarNote: View {
 }
 
 extension View {
-    /// The insets of what scrolls beside the rail.
+    /// The insets of what scrolls in the sidebar.
     func sidebarContent() -> some View {
-        padding(.leading, Spacing.small)
-            .padding(.trailing, Spacing.standard)
+        padding(.horizontal, Spacing.standard)
             .padding(.bottom, Spacing.large)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-private struct BotCell: View {
-    let entry: BotEntry
-    let action: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        let shape = RoundedRectangle.rounded(Radius.panel)
-        let bot = entry.bot
-        let isUsable = entry.problem == nil
-        Button(action: action) {
-            VStack(spacing: Spacing.small) {
-                Image(systemName: isUsable ? bot.symbol.name : "exclamationmark.triangle")
-                    .font(.system(size: botSymbolSize, weight: .medium))
-                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
-                    .materialInk()
-                    .frame(height: Sizing.control)
-                Text(bot.name)
-                    .textRole(.caption)
-                    .foregroundStyle(ColorRole.text)
-                    .materialInk()
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, Spacing.small)
-            .padding(.vertical, Spacing.standard)
-            .frame(maxWidth: .infinity)
-            .background(hovered && isUsable ? Fill.selected : Fill.hover, in: shape)
-            .selectedEdge(in: shape, isShown: hovered && isUsable)
-            .overlay(alignment: .topTrailing) {
-                if entry.project != nil {
-                    Image(systemName: "folder")
-                        .font(.system(size: originSize))
-                        .foregroundStyle(ColorRole.secondaryTextOnGlass)
-                        .materialInk()
-                        .padding(Spacing.small)
-                }
-            }
-            .contentShape(shape)
-        }
-        .buttonStyle(.bare(radius: Radius.panel, ring: .around))
-        .disabled(!isUsable)
-        .onHover { hovered = $0 }
-        .animation(.hover, value: hovered)
-        .help(tooltip)
-        .accessibilityLabel(label)
-    }
-
-    private var label: String {
-        let name = entry.bot.name
-        if let problem = entry.problem { return L10n.botsUnusable(name: name, reason: problem) }
-        return entry.project == nil ? L10n.botsStart(name: name) : L10n.botsStartProject(name: name)
-    }
-
-    private var tooltip: String {
-        entry.description.isEmpty ? label : label + "\n" + entry.description
-    }
-}
-
 extension BotEntry: Identifiable {
     public var id: String { (project ?? "") + "/" + bot.id }
-}
-
-private enum Entry: Identifiable {
-    case session(SessionItem)
-    /// Opens the list of the sessions after it.
-    case inactive
-
-    var id: String {
-        switch self {
-        case let .session(session): session.id
-        case .inactive: "inactive"
-        }
-    }
-}
-
-/// A project's plain header, its sessions and a quiet row for a new one.
-private struct ProjectGroup: View {
-    let project: ProjectItem
-    let selected: String?
-    let rust: RustBridge
-    @State private var hovered = false
-
-    /// Without the archived ones.
-    private var count: Int { project.sessions.count + project.inactive.count }
-
-    var body: some View {
-        VStack(spacing: Spacing.small) {
-            header
-            if project.expanded {
-                ForEach(entries) { entry in
-                    switch entry {
-                    case let .session(session): row(session)
-                    case .inactive: inactive
-                    }
-                }
-                NewSessionRow(project: project.name, action: newSession)
-                if !project.archived.isEmpty { archive }
-            }
-        }
-        .animation(.slide, value: project.expanded)
-        .animation(.slide, value: project.archiveExpanded)
-        .animation(.slide, value: project.inactiveExpanded)
-    }
-
-    /// In one list, so that a row that moves between its parts keeps the focus.
-    private var entries: [Entry] {
-        let active = project.sessions.map(Entry.session)
-        if project.inactive.isEmpty { return active }
-        return active + [.inactive] + (project.inactiveExpanded ? project.inactive.map(Entry.session) : [])
-    }
-
-    private func row(_ session: SessionItem) -> some View {
-        SessionRow(session: session, monogram: project.monogram, isSelected: session.id == selected) {
-            rust.send(.selectSession(session: session.id))
-        }
-        .contextMenu { SessionMenu(session: session, rust: rust) }
-    }
-
-    private var inactive: some View {
-        FoldHeader(title: L10n.sidebarInactive, count: project.inactive.count, isOpen: project.inactiveExpanded) {
-            rust.send(.setInactiveExpanded(project: project.id, on: !project.inactiveExpanded))
-        }
-    }
-
-    @ViewBuilder
-    private var archive: some View {
-        FoldHeader(title: L10n.attentionArchived, count: project.archived.count, isOpen: project.archiveExpanded) {
-            rust.send(.setArchiveExpanded(project: project.id, on: !project.archiveExpanded))
-        }
-        if project.archiveExpanded {
-            ForEach(project.archived, id: \.id) { row($0) }
-        }
-    }
-
-    private var header: some View {
-        Button {
-            rust.send(.setExpanded(project: project.id, on: !project.expanded))
-        } label: {
-            HStack(spacing: Spacing.small) {
-                Text(project.name)
-                    .textRole(.body)
-                    .lineLimit(1)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: chevronSize, weight: .semibold))
-                    .rotationEffect(.degrees(project.expanded ? 90 : 0))
-                    .accessibilityHidden(true)
-                if project.checksWorktrees { ChecksWorktrees().accessibilityHidden(true) }
-                Spacer(minLength: Spacing.standard)
-                if !project.expanded {
-                    Text(count, format: .number)
-                        .textRole(.caption)
-                }
-            }
-            .foregroundStyle(ColorRole.secondaryTextOnGlass)
-            .materialInk()
-            .padding(.horizontal, rowLeading)
-            .frame(height: headerHeight)
-            .rowFill(hovered: hovered)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.bare(radius: Radius.row, ring: .inside))
-        .onHover { hovered = $0 }
-        .help(project.path)
-        .accessibilityValue(project.checksWorktrees ? Text(L10n.removalChecks) : Text(count, format: .number))
-        .contextMenu {
-            Button(L10n.sidebarNewSession, action: newSession)
-            Button(L10n.menuNewSessionInFolder) { rust.send(.newSession(project: project.id, bot: nil, inFolder: true)) }
-            Divider()
-            Button(L10n.operationEdit) { rust.send(.editCommands(project: project.id)) }
-            if project.isMissing {
-                Button(L10n.dialogMovedChoose) { rust.send(.chooseProjectFolder(project: project.id)) }
-            } else {
-                Button(L10n.sidebarReveal) { rust.send(.revealProject(project: project.id)) }
-            }
-            Divider()
-            Button(L10n.sidebarRemoveProject, role: .destructive) { rust.send(.removeProject(project: project.id)) }
-                .disabled(project.checksWorktrees || !project.canRemove)
-        }
-    }
-
-    private func newSession() {
-        rust.send(.newSession(project: project.id, bot: nil, inFolder: false))
-    }
-}
-
-private extension View {
-    /// The hover fill of a row that can be clicked.
-    func rowFill(hovered: Bool) -> some View {
-        background {
-            if hovered { RoundedRectangle.rounded(Radius.row).fill(Fill.hover) }
-        }
-    }
-}
-
-private struct NewSessionRow: View {
-    let project: String
-    let action: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: Spacing.standard) {
-                Image(systemName: "plus")
-                    .font(.system(size: plusSize))
-                    .frame(width: Sizing.icon)
-                Text(L10n.sidebarNewSession)
-                    .textRole(.body)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(hovered ? AnyShapeStyle(ColorRole.text) : AnyShapeStyle(ColorRole.secondaryTextOnGlass))
-            .materialInk()
-            .padding(.horizontal, rowLeading)
-            .frame(height: newSessionRowHeight)
-            .rowFill(hovered: hovered)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.bare(radius: Radius.row, ring: .inside))
-        .onHover { hovered = $0 }
-        .help(L10n.sidebarNewSessionIn(project: project))
-        .accessibilityLabel(L10n.sidebarNewSessionIn(project: project))
-    }
-}
-
-/// Opens a list of sessions of a project that are out of the way.
-private struct FoldHeader: View {
-    let title: String
-    let count: Int
-    let isOpen: Bool
-    let action: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: Spacing.standard) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: chevronSize, weight: .semibold))
-                    .rotationEffect(.degrees(isOpen ? 90 : 0))
-                    .frame(width: Sizing.icon)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .textRole(.body)
-                    .lineLimit(1)
-                Spacer(minLength: Spacing.standard)
-                Text(count, format: .number)
-                    .textRole(.caption)
-            }
-            .foregroundStyle(hovered ? AnyShapeStyle(ColorRole.text) : AnyShapeStyle(ColorRole.secondaryTextOnGlass))
-            .materialInk()
-            .padding(.horizontal, rowLeading)
-            .frame(height: newSessionRowHeight)
-            .rowFill(hovered: hovered)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.bare(radius: Radius.row, ring: .inside))
-        .onHover { hovered = $0 }
-        .accessibilityLabel(title)
-        .accessibilityValue(isOpen ? L10n.sidebarListOpen(count: count) : L10n.sidebarListClosed(count: count))
-    }
-}
-
-/// What can be done about a session; all of it is in the Session menu too.
-private struct SessionMenu: View {
-    let session: SessionItem
-    let rust: RustBridge
-
-    var body: some View {
-        Button(L10n.menuRenameSession) { rust.send(.askToRename(session: session.id)) }
-            .disabled(!session.canRename)
-        Button(L10n.attentionMarkUnread) { rust.send(.markUnread(session: session.id)) }
-            .disabled(!session.canMarkUnread)
-        if session.archived {
-            Button(L10n.attentionUnarchive) { rust.send(.setArchived(session: session.id, on: false)) }
-        } else {
-            Button(session.archiveStops ? L10n.attentionArchiveStops : L10n.attentionArchive) { rust.send(.setArchived(session: session.id, on: true)) }
-                .disabled(!session.canArchive)
-            Menu(L10n.attentionSnooze) {
-                snooze(L10n.attentionSnoozeHour, .hour)
-                snooze(L10n.attentionSnoozeTomorrow, .tomorrow)
-                snooze(L10n.attentionSnoozeWeek, .nextWeek)
-                snooze(L10n.attentionSnoozeChoose, .choose)
-            }
-            .disabled(!session.canSnooze)
-            if session.snoozedUntil != nil {
-                Button(L10n.attentionSnoozeEnd) { rust.send(.endSnooze(session: session.id)) }
-            }
-        }
-        Divider()
-        Button(L10n.sidebarCopyFolder) { rust.send(.copyFolder(session: session.id)) }
-            .disabled(!session.hasFolder)
-        Button(L10n.sidebarReveal) { rust.send(.revealSession(session: session.id)) }
-            .disabled(!session.canReveal)
-        Divider()
-        Button(L10n.sidebarDeleteSession, role: .destructive) { rust.send(.deleteSession(session: session.id)) }
-            .disabled(!session.canDelete)
-    }
-
-    private func snooze(_ title: String, _ until: SnoozeUntil) -> some View {
-        Button(title) { rust.send(.snooze(session: session.id, until: until)) }
-    }
-}
-
-private struct SessionRow: View {
-    let session: SessionItem
-    let monogram: String
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        let title = session.title.isEmpty ? L10n.sidebarUntitled : session.title
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: Spacing.small) {
-                HStack(spacing: Spacing.standard) {
-                    Monogram(text: monogram)
-                    Text(title)
-                        .textRole(.listRow, weight: stands ? .semibold : .regular)
-                        .foregroundStyle(session.title.isEmpty ? AnyShapeStyle(ColorRole.secondaryTextOnGlass) : AnyShapeStyle(ColorRole.text))
-                        .materialInk()
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if let operation = session.operation { OperationStateMark(mark: operation) }
-                    if session.workers > 0 { WorkersMark(count: Int(session.workers)) }
-                    if let state { StateDot(meaning: state.meaning, text: state.text, onGlass: true).frame(width: statusSize) }
-                }
-                HStack(spacing: Spacing.small) {
-                    if let state {
-                        StateWord(meaning: state.meaning, text: state.text, onGlass: true, isSelected: isSelected)
-                            .textRole(.caption, weight: .semibold)
-                    }
-                    Group {
-                        if state != nil { Text(verbatim: "·").accessibilityHidden(true) }
-                        place
-                        TimelineView(.everyMinute) { context in
-                            if let until = session.snoozedUntil {
-                                Text(shortTime(until))
-                            } else {
-                                Text(age(since: session.changedAt, now: context.date))
-                            }
-                        }
-                        .fixedSize()
-                    }
-                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
-                    .materialInk()
-                    if let worker = session.bot?.name ?? session.agent {
-                        Spacer(minLength: Spacing.standard)
-                        AgentChip(agent: worker, bot: session.bot, onGlass: true)
-                            // The names of agents are short; those of bots give way as the branch does.
-                            .layoutPriority(session.bot == nil ? 1 : 0)
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-                }
-                .textRole(.caption)
-            }
-            .padding(.horizontal, rowLeading)
-            .padding(.vertical, Spacing.standard - Spacing.tight)
-        }
-        .buttonStyle(.row(selected: isSelected))
-        .help(tooltip(title))
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-    }
-
-    private var state: (meaning: StateMeaning, text: StateText)? {
-        guard let meaning = session.meaning, let text = session.stateText else { return nil }
-        return (meaning, text)
-    }
-
-    /// All that may be cut short in the row.
-    private func tooltip(_ title: String) -> String {
-        let place = session.waitingFor ?? session.question ?? (session.snoozedUntil == nil ? session.branch : nil)
-        return [title, place, session.bot?.name ?? session.agent].compactMap(\.self).joined(separator: "\n")
-    }
-
-    /// The user has something to look at here.
-    private var stands: Bool {
-        if session.operation?.state == .failed { return true }
-        return switch session.status {
-        case .needsApproval, .halfway, .failed, .cutOff, .stuck, .awaitsPush, .rewound, .done, .returned, .pullEnded, .asksToResume: true
-        case .working, .stopping, .snoozed, .booked, .idle: false
-        }
-    }
-
-    /// What the agent asks to do while it waits, else the branch.
-    @ViewBuilder
-    private var place: some View {
-        if let waiting = session.waitingFor {
-            Text(waiting)
-                .codeText()
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Text(verbatim: "·")
-        } else if let question = session.question {
-            Text(question)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Text(verbatim: "·")
-        } else if session.snoozedUntil != nil {
-            Image(systemName: "moon.zzz")
-                .accessibilityLabel(L10n.attentionSnooze)
-        } else if let branch = session.branch {
-            Image(systemName: "arrow.triangle.branch")
-                .accessibilityHidden(true)
-            Text(branch)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Text(verbatim: "·")
-        }
-    }
-}
-
-/// How many workers work for the agent.
-private struct WorkersMark: View {
-    let count: Int
-
-    var body: some View {
-        let label = L10n.delegationWorking(count: count)
-        HStack(spacing: Spacing.tight) {
-            Image(systemName: workerSymbol)
-            Text(count, format: .number).monospacedDigit()
-        }
-        .textRole(.caption)
-        .foregroundStyle(ColorRole.secondaryTextOnGlass)
-        .materialInk()
-        .fixedSize()
-        .help(label)
-        .accessibilityElement()
-        .accessibilityLabel(label)
-    }
-}
-
-/// What goes on besides the agent, whose own mark stays beside it.
-private struct OperationStateMark: View {
-    let mark: OperationMark
-
-    var body: some View {
-        Group {
-            switch mark.state {
-            case .runs:
-                Image(systemName: "terminal")
-                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
-                    .materialInk()
-            case .failed:
-                Image(systemName: "terminal.fill").foregroundStyle(StatusColor.failed.mark)
-            case .removing:
-                ProgressView().controlSize(.mini)
-            }
-        }
-        .textRole(.caption)
-        .help(label)
-        .accessibilityLabel(label)
-    }
-
-    private var label: String {
-        switch mark.state {
-        case .runs: L10n.operationMarkRuns(names: mark.names)
-        case .failed: L10n.operationMarkFailed(names: mark.names)
-        case .removing: L10n.operationMarkRemoving
-        }
-    }
 }
 
 /// Makes the sidebar for view `view` from a JSON `SidebarSnapshot`; returns a +1 retained NSView,

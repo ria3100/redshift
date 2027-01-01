@@ -248,7 +248,7 @@ fn is_untouched(store: &Store, session: &str) -> bool {
 
 impl State {
     /// Shows the sidebar if it is hidden.
-    fn reveal_sidebar(&mut self, at: ScreenId) {
+    pub(super) fn reveal_sidebar(&mut self, at: ScreenId) {
         if (self.screens.get(at)).is_some_and(|screen| !screen.sidebar_shown) {
             self.send_to(at, ToScreen::ShowSidebar);
         }
@@ -1201,7 +1201,7 @@ impl State {
         }
     }
 
-    /// Shows all schedules beside the rail, or those of a bot.
+    /// Shows all schedules in the sidebar, or those of a bot.
     pub(super) fn show_schedules(&mut self, at: ScreenId, only: Option<OnlyBot>) {
         if let Some(screen) = self.screens.get_mut(at) {
             screen.place = SidebarPlace::Schedules;

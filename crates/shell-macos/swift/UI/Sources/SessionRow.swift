@@ -1,0 +1,234 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import DesignSystem
+import SwiftUI
+
+private let secondLineHeight: CGFloat = 14
+
+/// What can be done about a session; all of it is in the Session menu too.
+struct SessionMenu: View {
+    let session: SessionItem
+    let rust: RustBridge
+
+    var body: some View {
+        Button(L10n.menuRenameSession) { rust.send(.askToRename(session: session.id)) }
+            .disabled(!session.canRename)
+        Button(L10n.attentionMarkUnread) { rust.send(.markUnread(session: session.id)) }
+            .disabled(!session.canMarkUnread)
+        if session.archived {
+            Button(L10n.attentionUnarchive) { rust.send(.setArchived(session: session.id, on: false)) }
+        } else {
+            Button(session.archiveStops ? L10n.attentionArchiveStops : L10n.attentionArchive) { rust.send(.setArchived(session: session.id, on: true)) }
+                .disabled(!session.canArchive)
+            Menu(L10n.attentionSnooze) {
+                snooze(L10n.attentionSnoozeHour, .hour)
+                snooze(L10n.attentionSnoozeTomorrow, .tomorrow)
+                snooze(L10n.attentionSnoozeWeek, .nextWeek)
+                snooze(L10n.attentionSnoozeChoose, .choose)
+            }
+            .disabled(!session.canSnooze)
+            if session.snoozedUntil != nil {
+                Button(L10n.attentionSnoozeEnd) { rust.send(.endSnooze(session: session.id)) }
+            }
+        }
+        Divider()
+        Button(L10n.sidebarCopyFolder) { rust.send(.copyFolder(session: session.id)) }
+            .disabled(!session.hasFolder)
+        Button(L10n.sidebarReveal) { rust.send(.revealSession(session: session.id)) }
+            .disabled(!session.canReveal)
+        Divider()
+        Button(L10n.sidebarDeleteSession, role: .destructive) { rust.send(.deleteSession(session: session.id)) }
+            .disabled(!session.canDelete)
+    }
+
+    private func snooze(_ title: String, _ until: SnoozeUntil) -> some View {
+        Button(title) { rust.send(.snooze(session: session.id, until: until)) }
+    }
+}
+
+/// A session in two lines: its title, then its branch and how it is.
+struct SessionRow: View {
+    let session: SessionItem
+    /// Where the rows of several projects are together.
+    let project: ProjectItem?
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: Spacing.standard) {
+                if let project { ProjectIcon(id: project.icon, monogram: project.monogram) }
+                VStack(alignment: .leading, spacing: Spacing.tight) {
+                    Text(title)
+                        .textRole(.listRow, weight: session.needsUser ? .semibold : .regular)
+                        .foregroundStyle(session.title.isEmpty ? AnyShapeStyle(ColorRole.secondaryTextOnGlass) : AnyShapeStyle(ColorRole.text))
+                        .materialInk()
+                        .lineLimit(1)
+                    HStack(spacing: Spacing.standard) {
+                        branch.frame(maxWidth: .infinity, alignment: .leading)
+                        if let operation = session.operation { OperationStateMark(mark: operation) }
+                        if session.workers > 0 { WorkersMark(count: Int(session.workers)) }
+                        if let pull = session.pull { PullNumber(pull: pull) }
+                        state
+                    }
+                    .textRole(.caption)
+                    // As high as one with a branch.
+                    .frame(minHeight: secondLineHeight)
+                }
+            }
+            .padding(.horizontal, rowLeading)
+            .padding(.vertical, Spacing.standard - Spacing.tight)
+        }
+        .buttonStyle(.row(selected: isSelected))
+        .help(tooltip)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(Text(verbatim: details.joined(separator: ", ")))
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private var title: String { session.title.isEmpty ? L10n.sidebarUntitled : session.title }
+
+    @ViewBuilder
+    private var branch: some View {
+        if let branch = session.branch {
+            HStack(spacing: Spacing.small) {
+                Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
+                Text(verbatim: branch).lineLimit(1).truncationMode(.middle)
+            }
+            .foregroundStyle(ColorRole.secondaryTextOnGlass)
+            .materialInk()
+        } else {
+            Color.clear.frame(height: 1).accessibilityHidden(true)
+        }
+    }
+
+    /// Never cut: the branch gives way.
+    @ViewBuilder
+    private var state: some View {
+        if let meaning = session.meaning, let text = session.rowState {
+            HStack(spacing: Spacing.small) {
+                StateWord(meaning: meaning, text: text, onGlass: true, isSelected: isSelected)
+                StateDot(meaning: meaning, text: text, onGlass: true)
+            }
+            .fixedSize()
+        } else {
+            TimelineView(.everyMinute) { context in
+                HStack(spacing: Spacing.small) {
+                    if let until = session.snoozedUntil {
+                        Image(systemName: "moon.zzz").accessibilityLabel(L10n.attentionSnooze)
+                        Text(shortAge(until - context.date.timeIntervalSince1970)).accessibilityLabel(shortTime(until))
+                    } else {
+                        Text(shortAge(context.date.timeIntervalSince1970 - session.changedAt))
+                            .accessibilityLabel(age(since: session.changedAt, now: context.date))
+                    }
+                }
+            }
+            .foregroundStyle(ColorRole.secondaryTextOnGlass)
+            .materialInk()
+            .fixedSize()
+        }
+    }
+
+    /// What the row leaves out.
+    private var details: [String] {
+        let snooze = session.snoozedUntil.map { L10n.attentionSnoozedUntil(time: shortTime($0, in: .middleOfSentence)) }
+        return [session.waitingFor ?? session.question, project?.name, session.bot?.name, session.agent, snooze].compactMap(\.self)
+    }
+
+    /// Also all that may be cut short in the row.
+    private var tooltip: String {
+        ([title, session.branch].compactMap(\.self) + details).joined(separator: "\n")
+    }
+}
+
+/// Seconds in the short form of the sidebar.
+private func shortAge(_ seconds: Double) -> String {
+    let minutes = Int(seconds) / 60
+    return switch minutes {
+    case ..<1: L10n.sidebarNow
+    case ..<60: L10n.sidebarMinutes(count: minutes)
+    case ..<1440: L10n.sidebarHours(count: minutes / 60)
+    default: L10n.sidebarDays(count: minutes / 1440)
+    }
+}
+
+/// The pull request of the branch, as it was the last time that GitHub was asked.
+private struct PullNumber: View {
+    let pull: PullMark
+
+    var body: some View {
+        HStack(spacing: Spacing.tight) {
+            Image(systemName: look.symbol).symbolOnGlass(look.color?.mark)
+            Text(verbatim: "#\(pull.number)")
+                .monospacedDigit()
+                .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                .materialInk()
+        }
+        .fixedSize()
+        .help([pull.title, look.label].compactMap(\.self).joined(separator: "\n"))
+        .accessibilityElement()
+        .accessibilityLabel([L10n.sidebarPull(number: Int(pull.number)), look.label].compactMap(\.self).joined(separator: ", "))
+    }
+
+    private var look: (symbol: String, color: StatusColor?, label: String?) {
+        switch pull.state {
+        case .open: ("arrow.triangle.pull", nil, nil)
+        case .draft: ("arrow.triangle.pull", nil, L10n.publishDraft)
+        case .merged: ("arrow.triangle.merge", .done, L10n.publishMerged)
+        case .closed: ("xmark", nil, L10n.publishClosed)
+        }
+    }
+}
+
+/// How many workers work for the agent.
+private struct WorkersMark: View {
+    let count: Int
+
+    var body: some View {
+        let label = L10n.delegationWorking(count: count)
+        HStack(spacing: Spacing.tight) {
+            Image(systemName: workerSymbol)
+            Text(count, format: .number).monospacedDigit()
+        }
+        .textRole(.caption)
+        .foregroundStyle(ColorRole.secondaryTextOnGlass)
+        .materialInk()
+        .fixedSize()
+        .help(label)
+        .accessibilityElement()
+        .accessibilityLabel(label)
+    }
+}
+
+/// What goes on besides the agent, whose own mark stays beside it.
+private struct OperationStateMark: View {
+    let mark: OperationMark
+
+    var body: some View {
+        Group {
+            switch mark.state {
+            case .runs:
+                Image(systemName: "terminal")
+                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                    .materialInk()
+            case .failed:
+                Image(systemName: "terminal.fill").foregroundStyle(StatusColor.failed.mark)
+            case .removing:
+                ProgressView().controlSize(.mini)
+            }
+        }
+        .textRole(.caption)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    private var label: String {
+        switch mark.state {
+        case .runs: L10n.operationMarkRuns(names: mark.names)
+        case .failed: L10n.operationMarkFailed(names: mark.names)
+        case .removing: L10n.operationMarkRemoving
+        }
+    }
+}
