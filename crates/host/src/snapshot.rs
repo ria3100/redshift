@@ -570,9 +570,13 @@ fn redo_item(redo: &Redo, live: &Live) -> RedoItem {
         changed: changed
             .iter()
             .take(MAX_REDO_FILES)
-            .map(|file| RedoFile {
-                path: visible(&file.path.to_string_lossy()).into_owned(),
-                change: change(file.change),
+            .map(|file| {
+                let path = file.path.to_string_lossy().into_owned();
+                RedoFile {
+                    name: visible_in_one_line(&path).into_owned(),
+                    path,
+                    change: change(file.change),
+                }
             })
             .collect(),
         count: count(changed.len()),
@@ -1146,7 +1150,8 @@ pub(crate) fn given(given: &Given, is_open: bool) -> GivenItem {
         .iter()
         .filter(|_| is_open)
         .map(|file| GivenFile {
-            path: visible(&file.path).into_owned(),
+            path: file.path.clone(),
+            name: visible_in_one_line(&file.path).into_owned(),
             added: count(file.added),
             removed: count(file.removed),
             hunks: file
@@ -1615,8 +1620,8 @@ fn ranked_files(
                 agent.mention(file),
                 if is_folder { "" } else { " " }
             ),
-            title: shown(name),
-            detail: shown(parent),
+            title: visible_in_one_line(name).into_owned(),
+            detail: visible_in_one_line(parent).into_owned(),
             kind: if is_folder {
                 CompletionKind::Folder
             } else {
@@ -1870,12 +1875,14 @@ fn bot_symbol(symbol: Symbol) -> BotSymbol {
     }
 }
 
+/// `path` as it is shown, in one line.
 pub(crate) fn with_tilde(path: &Path) -> String {
-    match path.strip_prefix(redshift_protocol::place::home()) {
+    let path = match path.strip_prefix(redshift_protocol::place::home()) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
-    }
+    };
+    visible_in_one_line(&path).into_owned()
 }
 
 pub(crate) fn count(n: usize) -> u32 {
@@ -1930,6 +1937,34 @@ mod tests {
             let told = redshift_core::workspace::message_with("", &[comment]);
             assert!(told.starts_with(path), "the agent gets the path");
         }
+    }
+
+    #[test]
+    fn a_file_given_to_a_bot_is_known_by_its_path_and_shown_by_its_name() {
+        let path = "a\n\u{202E}b.rs";
+        let of = Given {
+            scope: errand::Scope::Unknown,
+            files: vec![errand::Changed {
+                path: path.to_owned(),
+                added: 1,
+                removed: 0,
+                hunks: Vec::new(),
+                cut: false,
+            }],
+        };
+        let file = given(&of, true).files.remove(0);
+        assert_eq!((&*file.path, &*file.name), (path, "a⟨U+000A⟩⟨U+202E⟩b.rs"));
+    }
+
+    #[test]
+    fn a_folder_shows_in_one_line_with_all_that_is_in_it() {
+        let home = &redshift_protocol::place::home();
+        assert_eq!(with_tilde(home), "~");
+        assert_eq!(
+            with_tilde(&home.join("a\n\u{202E}b")),
+            "~/a⟨U+000A⟩⟨U+202E⟩b"
+        );
+        assert_eq!(with_tilde(Path::new("/x\ty")), "/x⟨U+0009⟩y");
     }
 
     #[test]
@@ -2116,13 +2151,16 @@ mod tests {
     #[test]
     fn a_file_is_offered_by_a_name_that_hides_nothing_and_inserted_as_it_is() {
         let agent = redshift_agent::agent(&AgentId::ClaudeCode).unwrap();
-        let files = ["a\u{202E}/b\u{202E}.rs".to_owned()];
+        let files = ["a\u{202E}/b\n\u{202E}.rs".to_owned()];
         let of = Completing::File { text: "b".into() };
         let item = completion(agent, of, &files, &[], &[])
             .unwrap()
             .items
             .remove(0);
-        assert_eq!((&*item.title, &*item.detail), ("b⟨U+202E⟩.rs", "a⟨U+202E⟩"));
+        assert_eq!(
+            (&*item.title, &*item.detail),
+            ("b⟨U+000A⟩⟨U+202E⟩.rs", "a⟨U+202E⟩")
+        );
         assert!(item.insert.contains(&files[0]), "{}", item.insert);
     }
 

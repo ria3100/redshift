@@ -1300,7 +1300,10 @@ redshift_shape::contract! {
     }
 
     struct GivenFile {
+        /// What the file is known by.
         path: String,
+        /// The path as it is shown.
+        name: String,
         added: u32,
         removed: u32,
         hunks: Vec<HunkItem>,
@@ -1316,7 +1319,10 @@ redshift_shape::contract! {
     }
 
     struct RedoFile {
+        /// What the file is known by.
         path: String,
+        /// The path as it is shown.
+        name: String,
         change: FileChange,
     }
 

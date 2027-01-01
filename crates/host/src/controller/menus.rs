@@ -41,7 +41,7 @@ impl State {
                 .map(|project| ProjectOption {
                     id: project.id.clone(),
                     name: visible(&project.name).into_owned(),
-                    path: visible(&with_tilde(&project.path)).into_owned(),
+                    path: with_tilde(&project.path),
                     can_be_removed: self.can_remove(&project.id)
                         && !self.looking.is_told(&Group::Project(project.id.clone())),
                 })

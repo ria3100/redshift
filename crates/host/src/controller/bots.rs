@@ -17,7 +17,7 @@ use redshift_core::id::new_id;
 use redshift_core::memory::{Note, brief};
 use redshift_core::schedule::BotRef;
 use redshift_core::store::Whose;
-use redshift_core::text::visible;
+use redshift_core::text::{visible, visible_in_one_line};
 use redshift_core::timeline::{Item, Notice};
 use redshift_core::workspace::{Bot, BotAgent, Look, Mode, Project, Session, Worker, Workspace};
 use redshift_os::{on_main, trash};
@@ -93,12 +93,12 @@ impl Sheet {
             mark: self.read.mark.clone(),
             bot: snapshot::bot(&self.folder, &self.read.name, &self.look),
             body: self.read.soul.body.clone(),
-            path: visible(&path).into_owned(),
+            path: visible_in_one_line(&path).into_owned(),
             files: self
                 .read
                 .files
                 .iter()
-                .map(|(path, _)| visible(path).into_owned())
+                .map(|(path, _)| visible_in_one_line(path).into_owned())
                 .collect(),
             shown: u32::try_from(self.shown).unwrap_or_default(),
             text: visible(text).into_owned(),

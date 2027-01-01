@@ -1870,13 +1870,15 @@ nonisolated public struct GivenItem: Codable, Hashable, Sendable {
 
 nonisolated public struct GivenFile: Codable, Hashable, Sendable {
     public var path: String
+    public var name: String
     public var added: UInt32
     public var removed: UInt32
     public var hunks: [HunkItem]
     public var cut: Bool
 
-    public init(path: String, added: UInt32, removed: UInt32, hunks: [HunkItem], cut: Bool) {
+    public init(path: String, name: String, added: UInt32, removed: UInt32, hunks: [HunkItem], cut: Bool) {
         self.path = path
+        self.name = name
         self.added = added
         self.removed = removed
         self.hunks = hunks
@@ -1896,10 +1898,12 @@ nonisolated public struct Unfinished: Codable, Hashable, Sendable {
 
 nonisolated public struct RedoFile: Codable, Hashable, Sendable {
     public var path: String
+    public var name: String
     public var change: FileChange
 
-    public init(path: String, change: FileChange) {
+    public init(path: String, name: String, change: FileChange) {
         self.path = path
+        self.name = name
         self.change = change
     }
 }

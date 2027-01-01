@@ -1371,6 +1371,7 @@
         "added": "u32",
         "cut": "bool",
         "hunks": "[HunkItem]",
+        "name": "text",
         "path": "text",
         "removed": "u32"
       }
@@ -2096,6 +2097,7 @@
     "RedoFile": {
       "fields": {
         "change": "FileChange",
+        "name": "text",
         "path": "text"
       }
     },

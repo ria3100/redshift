@@ -16,7 +16,7 @@ use redshift_core::log;
 use redshift_core::rewind::{Commits, Cut, Facts, Moment, Moved, Obstacle, Rewind, Stage, judge};
 use redshift_core::saving::Failing;
 use redshift_core::store::{Saved, Store};
-use redshift_core::text::visible;
+use redshift_core::text::{visible, visible_in_one_line};
 use redshift_git::{self as git, Altered, Pushed, Reach, Repository};
 use redshift_os::on_main;
 
@@ -135,7 +135,7 @@ fn plan(folder: &Path, wanted: &Moment, around: Around) -> Result<Plan, String> 
     let look = git_for(folder)?
         .look(&to_git(wanted))
         .map_err(|error| tr!("rewind-look-failed", reason = error.to_string()))?;
-    let name = |path: PathBuf| visible(&path.to_string_lossy()).into_owned();
+    let name = |path: PathBuf| visible_in_one_line(&path.to_string_lossy()).into_owned();
     let facts = Facts {
         now: look.now.map(from_git),
         shared: around.shared,

@@ -56,7 +56,7 @@ impl Left {
             parts.push(tr!("dialog-moved-left-worktrees", names = names));
         }
         if let Some(memory) = &self.memory {
-            parts.push(tr!("dialog-moved-left-memory", folder = shown(memory)));
+            parts.push(tr!("dialog-moved-left-memory", folder = with_tilde(memory)));
         }
         parts.join("\n\n")
     }
@@ -193,7 +193,7 @@ fn go(at: ScreenId, project: String, folder: PathBuf, agreed: Agreed) {
             Outcome::Refused => state.tell_user(Some(at), || {
                 (
                     tr!("dialog-moved-refused"),
-                    tr!("dialog-moved-other", folder = shown(&folder)),
+                    tr!("dialog-moved-other", folder = with_tilde(&folder)),
                 )
             }),
             Outcome::Asks(agreed) => {
@@ -275,10 +275,6 @@ fn list(names: &[String]) -> String {
     lines.join("\n")
 }
 
-fn shown(folder: &Path) -> String {
-    visible(&with_tilde(folder)).into_owned()
-}
-
 impl State {
     /// Notes which repository each project is in whose folder is there.
     pub(super) fn note_origins(&self) {
@@ -333,7 +329,10 @@ impl State {
         let entry = self.workspace.project(project)?;
         // Its worktrees belong to that one.
         if entry.path.is_dir() {
-            return Some(tr!("dialog-moved-is-there", folder = shown(&entry.path)));
+            return Some(tr!(
+                "dialog-moved-is-there",
+                folder = with_tilde(&entry.path)
+            ));
         }
         if self.workspace.sessions_of(project).any(|session| {
             activity_of(&self.lives, &session.id) != Activity::Idle
@@ -345,14 +344,14 @@ impl State {
         let folder = folder?;
         if let Some(other) = (self.workspace.projects.iter()).find(|other| other.path == folder) {
             let name = visible(&other.name).into_owned();
-            let folder = shown(folder);
+            let folder = with_tilde(folder);
             return Some(tr!("dialog-moved-taken", folder = folder, name = name));
         }
         let mut places = self.workspace.sessions.iter().map(|session| &session.place);
         let is_worktree = places.any(
             |place| matches!(place, Place::Worktree(worktree) if folder.starts_with(&worktree.root)),
         );
-        is_worktree.then(|| tr!("dialog-moved-worktree", folder = shown(folder)))
+        is_worktree.then(|| tr!("dialog-moved-worktree", folder = with_tilde(folder)))
     }
 
     /// Tells the user why not, if there is a reason. Returns whether there is.
@@ -393,7 +392,7 @@ impl State {
                     title: tr!("dialog-moved-cut-title"),
                     message: tr!(
                         "dialog-moved-cut-message",
-                        folder = shown(folder),
+                        folder = with_tilde(folder),
                         names = names
                     ),
                     button: tr!("dialog-moved-button"),
@@ -401,12 +400,12 @@ impl State {
             }
             About::UseFolder { folder, .. } => Question::Confirm {
                 title: tr!("dialog-moved-unsure-title", name = name),
-                message: tr!("dialog-moved-unsure-message", folder = shown(folder)),
+                message: tr!("dialog-moved-unsure-message", folder = with_tilde(folder)),
                 button: tr!("dialog-moved-button"),
             },
             _ => Question::Confirm {
                 title: tr!("dialog-no-folder-title"),
-                message: tr!("dialog-no-folder-message", path = shown(&entry.path)),
+                message: tr!("dialog-no-folder-message", path = with_tilde(&entry.path)),
                 button: tr!("dialog-moved-choose"),
             },
         })
@@ -668,7 +667,7 @@ mod tests {
             panic!("{question:?}");
         };
         assert_eq!(title, tr!("dialog-moved-cut-title"));
-        let folder = shown(folder);
+        let folder = with_tilde(folder);
         let words = tr!("dialog-moved-cut-message", folder = folder, names = names);
         assert_eq!(message, words);
         id
@@ -739,7 +738,7 @@ mod tests {
         // Another repository took its place.
         std::fs::remove_dir_all(app.at("copy")).unwrap();
         make_repository(&app.at("copy"), "other");
-        let other = tr!("dialog-moved-other", folder = shown(&app.at("copy")));
+        let other = tr!("dialog-moved-other", folder = with_tilde(&app.at("copy")));
         assert_eq!(told(confirm(&id).unwrap()), other);
         assert_eq!(app.folder(), app.at("shop"));
     }
@@ -777,7 +776,7 @@ mod tests {
         std::fs::create_dir(app.at("plain")).unwrap();
         app.rename("shop", "store");
         for name in ["other", "plain"] {
-            let why = tr!("dialog-moved-other", folder = shown(&app.at(name)));
+            let why = tr!("dialog-moved-other", folder = with_tilde(&app.at(name)));
             assert_eq!(told(app.go_to(name).unwrap()), why);
         }
         assert_eq!(app.folder(), app.at("shop"));
@@ -799,7 +798,10 @@ mod tests {
     #[test]
     fn a_project_stays_while_its_folder_is_there_or_something_runs() {
         let app = App::in_repository();
-        let there = tr!("dialog-moved-is-there", folder = shown(&app.at("shop")));
+        let there = tr!(
+            "dialog-moved-is-there",
+            folder = with_tilde(&app.at("shop"))
+        );
         assert_eq!(told(app.choose()), there);
         app.rename("shop", "store");
         on(|state| state.lives.get_mut("c").unwrap().working_since = Some(now()));
@@ -826,7 +828,7 @@ mod tests {
         on(|state| state.workspace.add_project(&app.at("store")));
         let taken = tr!(
             "dialog-moved-taken",
-            folder = shown(&app.at("store")),
+            folder = with_tilde(&app.at("store")),
             name = "store"
         );
         assert_eq!(told(app.go_to("store").unwrap()), taken);

@@ -496,10 +496,10 @@
     {"kind":{"type":"missing"},"steps":[{"kind":{"type":"install"},"command":"a"}],"page":"a","said":"a"}
   ],
   "GivenFile": [
-    {"path":"a","added":7,"removed":7,"hunks":[{"context":"a","lines":[]}],"cut":true}
+    {"path":"a","name":"a","added":7,"removed":7,"hunks":[{"context":"a","lines":[]}],"cut":true}
   ],
   "GivenItem": [
-    {"note":"a","count":7,"isOpen":true,"files":[{"path":"a","added":7,"removed":7,"hunks":[],"cut":true}]}
+    {"note":"a","count":7,"isOpen":true,"files":[{"path":"a","name":"a","added":7,"removed":7,"hunks":[],"cut":true}]}
   ],
   "Grid": [
     {"columns":7,"rows":7,"cellWidth":7,"cellHeight":7}
@@ -931,10 +931,10 @@
     {"id":"a","text":"a","mentions":[{"at":7,"bot":{"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"ofProject":true}}],"files":["a"]}
   ],
   "RedoFile": [
-    {"path":"a","change":{"type":"added"}}
+    {"path":"a","name":"a","change":{"type":"added"}}
   ],
   "RedoItem": [
-    {"id":"a","undoes":true,"files":true,"canFiles":true,"state":{"type":"looking"},"canDo":true,"changed":[{"path":"a","change":{"type":"added"}}],"count":7,"removed":7,"kept":7,"commits":"a","problem":"a"}
+    {"id":"a","undoes":true,"files":true,"canFiles":true,"state":{"type":"looking"},"canDo":true,"changed":[{"path":"a","name":"a","change":{"type":"added"}}],"count":7,"removed":7,"kept":7,"commits":"a","problem":"a"}
   ],
   "RedoKind": [
     "message",

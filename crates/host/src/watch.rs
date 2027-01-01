@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use redshift_core::text::{visible, without_comments, without_unused_names};
+use redshift_core::text::{visible, visible_in_one_line, without_comments, without_unused_names};
 use redshift_core::watch::{
     Ended, FailedCheck, Heard, Local, Problems, Remark, Seen, Target, Turn, Watch,
 };
@@ -288,7 +288,7 @@ fn parse(
             continue;
         }
         seen.cut |= is_cut(&thread["comments"]);
-        let path = visible(text(&thread["path"])).into_owned();
+        let path = visible_in_one_line(text(&thread["path"])).into_owned();
         let place = match thread["line"].as_u64() {
             Some(line) => format!("{path}:{line}"),
             None => path,
@@ -540,6 +540,15 @@ mod tests {
     fn trusted(seen: &Seen) -> Vec<&str> {
         let trusted = seen.remarks.iter().filter(|remark| remark.trusted);
         trusted.map(|remark| remark.id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_place_of_a_comment_is_in_one_line_with_all_that_is_in_it() {
+        let mut thread = thread(&[comment("a", &person("alice"))]);
+        thread["path"] = json!("a\n\u{202E}.rs");
+        let seen = read(&pull(&[thread], &[], &[]));
+        let place = seen.remarks[0].place.as_deref();
+        assert_eq!(place, Some("a⟨U+000A⟩⟨U+202E⟩.rs:3"));
     }
 
     #[test]

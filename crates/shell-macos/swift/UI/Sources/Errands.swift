@@ -332,7 +332,7 @@ private struct GivenChanges: View {
     private func file(_ file: GivenFile) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             HStack(spacing: Spacing.standard) {
-                Text(verbatim: file.path).codeText().lineLimit(1).truncationMode(.middle).help(file.path)
+                Text(verbatim: file.name).codeText().lineLimit(1).truncationMode(.middle).help(file.name)
                 LineCounts(added: file.added, removed: file.removed).textRole(.caption)
             }
             if file.hunks.isEmpty {
