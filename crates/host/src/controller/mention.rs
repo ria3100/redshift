@@ -9,14 +9,13 @@ use redshift_core::draft::Waiting;
 use redshift_core::errand::{Helper, Mention, Said, introduction, pointed_at, written};
 use redshift_core::schedule::BotRef;
 use redshift_core::workspace::Look;
-use redshift_os::on_main;
 
 use super::bots::{look_of, own_look};
 use super::screen::ScreenId;
 use super::{State, When, refresh_soon, with};
 use crate::bots::{self, Head, Home, Problem, Read};
 use crate::snapshot;
-use crate::work::spawn;
+use crate::work;
 use redshift_protocol::contract::{BotMention, BotSheetPurpose, PointedBot};
 
 /// What is done with a message.
@@ -25,6 +24,16 @@ pub(super) enum Then {
     Say(When),
     /// The session starts over with it.
     Redo,
+}
+
+/// A message that the user agreed to all bots of.
+pub(super) struct Held {
+    /// Where it was sent.
+    at: ScreenId,
+    pub(super) waiting: Waiting,
+    pub(super) when: When,
+    /// The project's bots that are agreed to.
+    agreed: Vec<String>,
 }
 
 /// A message that waits until the user agreed to a bot.
@@ -90,8 +99,8 @@ impl State {
         said
     }
 
-    /// Has the user agree to the project's bots in the message first, as far as they did not or the
-    /// bots have changed since.
+    /// Has the user agree to the project's bots in the message and its comments first, as far as they
+    /// did not or the bots have changed since.
     pub(super) fn say_if_agreed(
         &mut self,
         at: ScreenId,
@@ -99,36 +108,51 @@ impl State {
         waiting: Waiting,
         then: Then,
     ) {
+        let bots = self.bots_of_project(session, &waiting, &then);
+        let entry = self.workspace.session(session);
+        let project = entry.and_then(|entry| self.workspace.project(&entry.project));
+        let Some(path) = project.map(|project| project.path.clone()) else {
+            return;
+        };
+        if bots.is_empty() {
+            self.say_or_redo(at, session, waiting, then, bots);
+            return;
+        }
+        let session = session.to_owned();
+        let read = move || {
+            let home = Home::Project(path);
+            let read = bots.into_iter().map(|bot| {
+                let read = bots::read(&home, &bot);
+                (bot, read)
+            });
+            read.collect()
+        };
+        work::away(read, move |read| {
+            with(|state| state.check_agreed(at, &session, waiting, then, read));
+            refresh_soon();
+        });
+    }
+
+    /// The project's bots that the message points at, and the comments that go with it now.
+    fn bots_of_project(&self, session: &str, waiting: &Waiting, then: &Then) -> Vec<String> {
+        let comments = match then {
+            Then::Say(_) => {
+                let entry = self.workspace.session(session);
+                entry.map_or(&[][..], |entry| &entry.comments)
+            }
+            // They wait for the next message.
+            Then::Redo => &[],
+        };
+        let in_comments = comments.iter().flat_map(|comment| &comment.mentions);
         let mut bots: Vec<String> = Vec::new();
-        for mention in &waiting.said.mentions {
+        for mention in waiting.said.mentions.iter().chain(in_comments) {
             if let BotRef::Project(folder) = &mention.helper.bot
                 && !bots.contains(folder)
             {
                 bots.push(folder.clone());
             }
         }
-        let project = self.workspace.session(session);
-        let project = project.and_then(|entry| self.workspace.project(&entry.project));
-        let Some(path) = project.map(|project| project.path.clone()) else {
-            return;
-        };
-        if bots.is_empty() {
-            self.say_or_redo(session, waiting, then);
-            return;
-        }
-        let session = session.to_owned();
-        spawn(move || {
-            let home = Home::Project(path);
-            let read = bots.into_iter().map(|bot| {
-                let read = bots::read(&home, &bot);
-                (bot, read)
-            });
-            let read = read.collect();
-            on_main(move || {
-                with(|state| state.check_agreed(at, &session, waiting, then, read));
-                refresh_soon();
-            });
-        });
+        bots
     }
 
     fn check_agreed(
@@ -150,6 +174,7 @@ impl State {
             then: then.clone(),
             sheet,
         };
+        let mut all_agreed = Vec::new();
         for (bot, read) in bots {
             let read = match read {
                 Ok(read) => read,
@@ -163,6 +188,7 @@ impl State {
             };
             let agreed = project.bots.get(&bot).and_then(|bot| bot.agreed.as_ref());
             if agreed == Some(&read.mark) {
+                all_agreed.push(bot);
                 continue;
             }
             let purpose = BotSheetPurpose::AgreeToAsk {
@@ -180,12 +206,43 @@ impl State {
             }
             return;
         }
-        self.say_or_redo(session, waiting, then);
+        self.say_or_redo(at, session, waiting, then, all_agreed);
     }
 
-    fn say_or_redo(&mut self, session: &str, waiting: Waiting, then: Then) {
+    /// The files of a message are here. Comments may have come meanwhile.
+    pub(super) fn send_held(&mut self, session: &str, held: Held) {
+        self.say_or_redo(
+            held.at,
+            session,
+            held.waiting,
+            Then::Say(held.when),
+            held.agreed,
+        );
+    }
+
+    /// Asks again if a comment with another bot came since the user `agreed` to those.
+    fn say_or_redo(
+        &mut self,
+        at: ScreenId,
+        session: &str,
+        waiting: Waiting,
+        then: Then,
+        agreed: Vec<String>,
+    ) {
+        let bots = self.bots_of_project(session, &waiting, &then);
+        if bots.iter().any(|bot| !agreed.contains(bot)) {
+            return self.say_if_agreed(at, session, waiting, then);
+        }
         match then {
-            Then::Say(when) => self.send(session, waiting, when),
+            Then::Say(when) => {
+                let held = Held {
+                    at,
+                    waiting,
+                    when,
+                    agreed,
+                };
+                self.send(session, held);
+            }
             Then::Redo => self.redo(session, waiting.said),
         }
         self.save_workspace();

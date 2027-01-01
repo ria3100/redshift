@@ -55,7 +55,7 @@ extension CommentDraft {
 
     /// One without a text is only where it is open.
     var written: WrittenComment? {
-        text.isEmpty ? nil : WrittenComment(id: comment, path: path, side: side, first: first, last: last, text: text)
+        text.isEmpty ? nil : WrittenComment(id: comment, path: path, side: side, first: first, last: last, text: text, mentions: [])
     }
 }
 
@@ -766,7 +766,7 @@ private struct CommentEditor: View {
         guard !isBlank, Connection.shared.isOpen, let draft = model.draft, let session = model.snapshot.session else { return }
         rust.send(.saveComment(
             session: session, id: draft.comment, path: draft.path, side: draft.side,
-            first: draft.first, last: draft.last, text: draft.text
+            first: draft.first, last: draft.last, text: draft.text, mentions: []
         ))
         model.endDraft()
     }

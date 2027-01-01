@@ -269,6 +269,26 @@ pub struct Remark {
     pub first: u32,
     pub last: u32,
     pub text: String,
+    /// In `text`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<Mention>,
+}
+
+impl Remark {
+    fn said(&self) -> Said {
+        Said {
+            text: self.text.clone(),
+            mentions: self.mentions.clone(),
+        }
+    }
+
+    fn saying(self, Said { text, mentions }: Said) -> Self {
+        Self {
+            text,
+            mentions,
+            ..self
+        }
+    }
 }
 
 impl Merge for Option<Remark> {
@@ -283,11 +303,9 @@ impl Merge for Option<Remark> {
             // One ended it while the other went on.
             return theirs.clone().or_else(|| mine.clone());
         };
-        let base = base.and_then(Option::as_ref).map(|base| &*base.text);
-        Some(Remark {
-            text: merge_text(base, &other.text, &own.text),
-            ..own.clone()
-        })
+        let base = base.and_then(Option::as_ref).map(Remark::said);
+        let said = Said::merge(base.as_ref(), &other.said(), &own.said());
+        Some(own.clone().saying(said))
     }
 }
 
@@ -527,10 +545,10 @@ impl Drafts {
     /// Puts text into the message of a comment, or begins one with it.
     pub fn add_remark(&mut self, remark: Remark) {
         let value = match self.remark.value() {
-            Some(other) => Remark {
-                text: merge_text(None, &other.text, &remark.text),
-                ..other.clone()
-            },
+            Some(other) => {
+                let said = Said::merge(None, &other.said(), &remark.said());
+                other.clone().saying(said)
+            }
             None => remark,
         };
         self.remark.change(Some(value));
@@ -909,6 +927,7 @@ mod tests {
             first: 1,
             last: 2,
             text: text.into(),
+            mentions: Vec::new(),
         }
     }
 
@@ -921,6 +940,37 @@ mod tests {
         assert_eq!(merge(&base, None, remark("ab")), remark("ab"));
         assert_eq!(merge(&base, remark("ab"), None), remark("ab"));
         assert_eq!(merge(&base, remark("ab"), remark("ca")), remark("cab"));
+    }
+
+    #[test]
+    fn marks_in_a_comment_stay_with_their_names() {
+        let marked = |text: &str| {
+            let said = marked(text);
+            remark("").saying(said)
+        };
+        let base = Some(marked("a @bot"));
+        let merged = Merge::merge(
+            Some(&base),
+            &Some(marked("\u{1f600} a @bot")),
+            &Some(marked("a @bot と @bot")),
+        );
+        assert_eq!(merged, Some(marked("\u{1f600} a @bot と @bot")));
+        let mut drafts = Drafts::default();
+        drafts.add_remark(marked("\u{1f600} @bot"));
+        drafts.add_remark(marked("日本 @bot"));
+        let joined = marked("\u{1f600} @bot\n\n日本 @bot");
+        assert_eq!(drafts.remark.value(), &Some(joined));
+    }
+
+    #[test]
+    fn a_comment_written_before_it_could_have_marks_is_read() {
+        let mut drafts = Drafts::default();
+        drafts.add_remark(remark("@bot"));
+        let saved = serde_json::to_value(&drafts).unwrap();
+        // As it was saved then.
+        assert!(!saved["remark"].to_string().contains("mentions"), "{saved}");
+        let read: Drafts = serde_json::from_value(saved).unwrap();
+        assert_eq!(read.remark.value(), &Some(remark("@bot")));
     }
 
     #[test]

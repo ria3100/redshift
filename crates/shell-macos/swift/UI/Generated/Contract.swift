@@ -1371,14 +1371,16 @@ nonisolated public struct WrittenComment: Codable, Hashable, Sendable {
     public var first: UInt32
     public var last: UInt32
     public var text: String
+    public var mentions: [BotMention]
 
-    public init(id: String?, path: String, side: LineSide, first: UInt32, last: UInt32, text: String) {
+    public init(id: String?, path: String, side: LineSide, first: UInt32, last: UInt32, text: String, mentions: [BotMention]) {
         self.id = id
         self.path = path
         self.side = side
         self.first = first
         self.last = last
         self.text = text
+        self.mentions = mentions
     }
 }
 
@@ -1647,10 +1649,12 @@ nonisolated public struct PickItem: Codable, Hashable, Sendable {
 }
 
 nonisolated public struct CompletionList: Codable, Hashable, Sendable {
+    public var place: ComposePlace
     public var of: Completing
     public var items: [CompletionItem]
 
-    public init(of: Completing, items: [CompletionItem]) {
+    public init(place: ComposePlace, of: Completing, items: [CompletionItem]) {
+        self.place = place
         self.of = of
         self.items = items
     }
@@ -2208,8 +2212,9 @@ nonisolated public struct CommentItem: Codable, Hashable, Sendable {
     public var first: UInt32
     public var last: UInt32
     public var text: String
+    public var mentions: [BotMention]
 
-    public init(id: String, path: String, name: String, side: LineSide, first: UInt32, last: UInt32, text: String) {
+    public init(id: String, path: String, name: String, side: LineSide, first: UInt32, last: UInt32, text: String, mentions: [BotMention]) {
         self.id = id
         self.path = path
         self.name = name
@@ -2217,6 +2222,7 @@ nonisolated public struct CommentItem: Codable, Hashable, Sendable {
         self.first = first
         self.last = last
         self.text = text
+        self.mentions = mentions
     }
 }
 
@@ -5994,7 +6000,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case turnToQuestion(session: String, forward: Bool)
     case submitAnswers(session: String, of: InquiryKey?)
     case compose(session: String, place: ComposePlace, on: Bool)
-    case complete(session: String, of: Completing?)
+    case complete(session: String, place: ComposePlace, of: Completing?)
     case chooseFiles(session: String)
     case attach(session: String, paths: [String])
     case attachImage(session: String, data: String)
@@ -6065,7 +6071,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case write(session: String, writing: Writing)
     case toggleChanges
     case showChanges(scope: ChangesScope)
-    case saveComment(session: String, id: String?, path: String, side: LineSide, first: UInt32, last: UInt32, text: String)
+    case saveComment(session: String, id: String?, path: String, side: LineSide, first: UInt32, last: UInt32, text: String, mentions: [BotMention])
     case deleteComment(session: String, id: String)
     case deleteComments(session: String)
     case nextWaiting
@@ -6251,7 +6257,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case "compose":
             self = .compose(session: try container.decode(String.self, forKey: .session), place: try container.decode(ComposePlace.self, forKey: .place), on: try container.decode(Bool.self, forKey: .on))
         case "complete":
-            self = .complete(session: try container.decode(String.self, forKey: .session), of: try container.decodeIfPresent(Completing.self, forKey: .of))
+            self = .complete(session: try container.decode(String.self, forKey: .session), place: try container.decode(ComposePlace.self, forKey: .place), of: try container.decodeIfPresent(Completing.self, forKey: .of))
         case "chooseFiles":
             self = .chooseFiles(session: try container.decode(String.self, forKey: .session))
         case "attach":
@@ -6393,7 +6399,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case "showChanges":
             self = .showChanges(scope: try container.decode(ChangesScope.self, forKey: .scope))
         case "saveComment":
-            self = .saveComment(session: try container.decode(String.self, forKey: .session), id: try container.decodeIfPresent(String.self, forKey: .id), path: try container.decode(String.self, forKey: .path), side: try container.decode(LineSide.self, forKey: .side), first: try container.decode(UInt32.self, forKey: .first), last: try container.decode(UInt32.self, forKey: .last), text: try container.decode(String.self, forKey: .text))
+            self = .saveComment(session: try container.decode(String.self, forKey: .session), id: try container.decodeIfPresent(String.self, forKey: .id), path: try container.decode(String.self, forKey: .path), side: try container.decode(LineSide.self, forKey: .side), first: try container.decode(UInt32.self, forKey: .first), last: try container.decode(UInt32.self, forKey: .last), text: try container.decode(String.self, forKey: .text), mentions: try container.decode([BotMention].self, forKey: .mentions))
         case "deleteComment":
             self = .deleteComment(session: try container.decode(String.self, forKey: .session), id: try container.decode(String.self, forKey: .id))
         case "deleteComments":
@@ -6755,9 +6761,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(session, forKey: .session)
             try container.encode(place, forKey: .place)
             try container.encode(on, forKey: .on)
-        case let .complete(session, of):
+        case let .complete(session, place, of):
             try container.encode("complete", forKey: .type)
             try container.encode(session, forKey: .session)
+            try container.encode(place, forKey: .place)
             try container.encodeIfPresent(of, forKey: .of)
         case let .chooseFiles(session):
             try container.encode("chooseFiles", forKey: .type)
@@ -7022,7 +7029,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .showChanges(scope):
             try container.encode("showChanges", forKey: .type)
             try container.encode(scope, forKey: .scope)
-        case let .saveComment(session, id, path, side, first, last, text):
+        case let .saveComment(session, id, path, side, first, last, text, mentions):
             try container.encode("saveComment", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encodeIfPresent(id, forKey: .id)
@@ -7031,6 +7038,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(first, forKey: .first)
             try container.encode(last, forKey: .last)
             try container.encode(text, forKey: .text)
+            try container.encode(mentions, forKey: .mentions)
         case let .deleteComment(session, id):
             try container.encode("deleteComment", forKey: .type)
             try container.encode(session, forKey: .session)

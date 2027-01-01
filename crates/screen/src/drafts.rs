@@ -128,15 +128,8 @@ fn joined(first: &Writing, later: &Writing) -> Writing {
                 mentions: others,
             },
         ) => {
-            let (text, before) = paragraphs(text, later);
-            let moved = others.iter().map(|mention| BotMention {
-                at: mention.at + before,
-                ..mention.clone()
-            });
-            Writing::Message {
-                text,
-                mentions: mentions.iter().cloned().chain(moved).collect(),
-            }
+            let (text, mentions) = paragraphs((text, mentions), (later, others));
+            Writing::Message { text, mentions }
         }
         (
             Writing::Comment {
@@ -145,28 +138,40 @@ fn joined(first: &Writing, later: &Writing) -> Writing {
             Writing::Comment {
                 comment: Some(later),
             },
-        ) => Writing::Comment {
-            comment: Some(WrittenComment {
-                text: paragraphs(&first.text, &later.text).0,
-                ..later.clone()
-            }),
-        },
+        ) => {
+            let said = (&*first.text, &*first.mentions);
+            let (text, mentions) = paragraphs(said, (&later.text, &later.mentions));
+            Writing::Comment {
+                comment: Some(WrittenComment {
+                    text,
+                    mentions,
+                    ..later.clone()
+                }),
+            }
+        }
         (first, Writing::Comment { comment: None }) => first.clone(),
         (_, later) => later.clone(),
     }
 }
 
-/// Also how many UTF-16 units come before `later`.
-fn paragraphs(first: &str, later: &str) -> (String, u32) {
+/// Two texts with the bots that each points at, as one.
+fn paragraphs(
+    (first, mentions): (&str, &[BotMention]),
+    (later, others): (&str, &[BotMention]),
+) -> (String, Vec<BotMention>) {
     let mut text = first.to_owned();
     if !text.is_empty() && !later.is_empty() {
         while !text.ends_with("\n\n") {
             text.push('\n');
         }
     }
-    let before = text.encode_utf16().count();
+    let before = u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX);
     text.push_str(later);
-    (text, u32::try_from(before).unwrap_or(u32::MAX))
+    let moved = others.iter().map(|mention| BotMention {
+        at: mention.at.saturating_add(before),
+        ..mention.clone()
+    });
+    (text, mentions.iter().cloned().chain(moved).collect())
 }
 
 /// What an action took out of its field. One to start over with stays there.
@@ -182,6 +187,7 @@ fn taken(action: &Action) -> Option<Writing> {
             first,
             last,
             text,
+            mentions,
             ..
         } => Some(Writing::Comment {
             comment: Some(WrittenComment {
@@ -191,6 +197,7 @@ fn taken(action: &Action) -> Option<Writing> {
                 first,
                 last,
                 text,
+                mentions,
             }),
         }),
         _ => None,
@@ -693,12 +700,46 @@ mod tests {
             first: 1,
             last: 2,
             text: "why".into(),
+            mentions: Vec::new(),
         };
         drafts.send(1, &comment, Instant::now()).unwrap();
         assert!(drafts.refused(1));
         let (key, writing, _) = only(drafts.waiting());
         assert_eq!(key.1, Field::Comment);
         assert_eq!(Some(writing), taken(&comment));
+    }
+
+    #[test]
+    fn marks_in_a_comment_stay_with_their_names() {
+        let marked = |text: &str, at| Writing::Comment {
+            comment: Some(WrittenComment {
+                id: None,
+                path: "a.txt".into(),
+                side: LineSide::New,
+                first: 1,
+                last: 2,
+                text: text.into(),
+                mentions: vec![BotMention {
+                    at,
+                    bot: PointedBot {
+                        bot: BotItem {
+                            id: "b".into(),
+                            name: "b".into(),
+                            symbol: BotSymbol::Beacon,
+                        },
+                        of_project: false,
+                    },
+                }],
+            }),
+        };
+        let Writing::Comment { comment: Some(all) } =
+            joined(&marked("\u{1f600}@b", 2), &marked("to @b", 3))
+        else {
+            panic!("no comment");
+        };
+        assert_eq!(all.text, "\u{1f600}@b\n\nto @b");
+        let places: Vec<u32> = all.mentions.iter().map(|mention| mention.at).collect();
+        assert_eq!(places, [2, 9]);
     }
 
     #[test]

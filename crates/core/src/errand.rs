@@ -16,7 +16,7 @@ use crate::detail::PatchHunk;
 use crate::schedule::BotRef;
 use crate::text::visible;
 use crate::timeline::{Item, Notice, Reason, ToolKind, errands};
-use crate::workspace::Look;
+use crate::workspace::{Look, quoted_in};
 
 /// Minutes a bot may work on an errand; waiting for the user does not count.
 pub const MAX_MINUTES: u64 = 15;
@@ -72,6 +72,17 @@ pub struct Mention {
     pub helper: Helper,
 }
 
+impl Mention {
+    /// In a text with `units` more UTF-16 units before.
+    #[must_use]
+    pub fn after(&self, units: usize) -> Self {
+        Self {
+            at: self.at + units,
+            helper: self.helper.clone(),
+        }
+    }
+}
+
 /// What the user wrote.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Said {
@@ -119,10 +130,7 @@ impl Said {
         }
         let before = text.encode_utf16().count();
         text.push_str(&other.text);
-        let moved = other.mentions.iter().map(|mention| Mention {
-            at: mention.at + before,
-            helper: mention.helper.clone(),
-        });
+        let moved = other.mentions.iter().map(|mention| mention.after(before));
         Self {
             text,
             mentions: self.mentions.iter().cloned().chain(moved).collect(),
@@ -131,10 +139,14 @@ impl Said {
 }
 
 /// Where `text` has `@` and the name of one of `helpers` although nothing in `marked` says so. A
-/// name that two of them share means neither.
+/// name that two of them share means neither, and one in what a comment quotes means no bot.
 pub fn written(text: &str, marked: &[Mention], helpers: &[Helper]) -> Vec<Mention> {
     let mut found = Vec::new();
+    let quoted = quoted_in(text);
     for (start, _) in text.match_indices('@') {
+        if quoted.iter().any(|quoted| quoted.contains(&start)) {
+            continue;
+        }
         let at = text[..start].encode_utf16().count();
         // As in a mail address.
         let continues = text[..start].ends_with(|before: char| before.is_ascii_alphanumeric());

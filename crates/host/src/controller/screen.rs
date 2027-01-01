@@ -26,7 +26,7 @@ use crate::changes::Changes;
 use crate::exchange::{Done, Opened};
 use redshift_i18n::language;
 use redshift_protocol::contract::{
-    BotSaved, Completing, CompletionList, Panels, SidePanel, SidebarPlace,
+    BotSaved, Completing, CompletionList, ComposePlace, Panels, SidePanel, SidebarPlace,
 };
 use redshift_protocol::message::Sight;
 
@@ -111,12 +111,12 @@ pub(super) struct Earlier {
     pub(super) to_start: bool,
 }
 
-/// What the user looks at in a session, and what is offered for the message there.
+/// What the user looks at in a session, and what is offered for what they write there.
 #[derive(Default)]
 pub(crate) struct Visit {
     pub(crate) completion: Option<CompletionList>,
     /// What is typed now; `completion` may still be of something before.
-    pub(super) completing: Option<Completing>,
+    pub(super) completing: Option<(ComposePlace, Completing)>,
     /// The files that can be named, read each time the user begins to name one.
     pub(super) files: Vec<String>,
     /// While the user chooses the branch that the worktree begins at.
@@ -390,6 +390,7 @@ mod tests {
     use super::super::State;
     use super::super::testing::{open, with_sessions};
     use super::*;
+    use crate::bots::{Found, Head};
     use crate::changes::Loaded;
     use crate::snapshot::activity_of;
     use crate::snapshot::sidebar::row;
@@ -835,10 +836,10 @@ mod tests {
         app.state.commands.insert(key, commands);
         let other = app.other;
         let mut complete = |at, text: &str| {
-            let of = Completing::Command { text: text.into() };
-            let session = "a".to_owned();
-            let of = Some(of);
-            app.state.perform(at, Action::Complete { session, of });
+            let (session, place) = ("a".to_owned(), ComposePlace::Message);
+            let of = Some(Completing::Command { text: text.into() });
+            app.state
+                .perform(at, Action::Complete { session, place, of });
         };
         complete(ONE, "rev");
         complete(other, "cle");
@@ -852,6 +853,44 @@ mod tests {
         assert_eq!(app.chat(app.other).completion, None);
         app.state.screens.offer_nothing("a");
         assert_eq!(app.chat(ONE).completion, None);
+    }
+
+    #[test]
+    fn a_comment_is_offered_bots_but_no_commands() {
+        let mut app = App::new();
+        app.state.bots.own.push(Found {
+            folder: "r".into(),
+            bot: Ok(Head {
+                name: "Reviewer".into(),
+                description: String::new(),
+            }),
+        });
+        let key = app.state.commands_key("a").unwrap();
+        let review = Command {
+            name: "review".into(),
+            description: String::new(),
+        };
+        app.state.commands.insert(key, vec![review]);
+        let (message, comment) = (ComposePlace::Message, ComposePlace::Comment);
+        let mut offered = |place, of: Option<Completing>| {
+            let session = "a".to_owned();
+            app.state
+                .perform(ONE, Action::Complete { session, place, of });
+            let list = app.chat(ONE).completion?;
+            let titles: Vec<String> = list.items.into_iter().map(|item| item.title).collect();
+            Some((list.place, titles.join(" ")))
+        };
+        let reviewer = |place| Some((place, "Reviewer".to_owned()));
+        let file = || Some(Completing::File { text: "rev".into() });
+        let command = || Some(Completing::Command { text: "rev".into() });
+        assert_eq!(offered(comment, file()), reviewer(comment));
+        // The field that the keyboard left.
+        assert_eq!(offered(message, None), reviewer(comment));
+        assert_eq!(offered(message, file()), reviewer(message));
+        let review = Some((message, "/review".to_owned()));
+        assert_eq!(offered(message, command()), review);
+        assert_eq!(offered(comment, file()), reviewer(comment));
+        assert_eq!(offered(comment, command()), None);
     }
 
     #[test]

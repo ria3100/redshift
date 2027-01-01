@@ -169,7 +169,9 @@ fn remark(comment: WrittenComment) -> Remark {
         first,
         last,
         text,
+        mentions,
     } = comment;
+    let Said { text, mentions } = said(text, mentions);
     Remark {
         id,
         path,
@@ -180,6 +182,7 @@ fn remark(comment: WrittenComment) -> Remark {
         first,
         last,
         text,
+        mentions,
     }
 }
 
@@ -194,6 +197,7 @@ fn written_comment(remark: &Remark) -> WrittenComment {
         first: remark.first,
         last: remark.last,
         text: remark.text.clone(),
+        mentions: snapshot::mentions(&remark.mentions),
     }
 }
 
@@ -658,6 +662,7 @@ impl State {
             first,
             last,
             text,
+            mentions,
             ..
         } = action
         else {
@@ -670,6 +675,7 @@ impl State {
         let excerpt = self.screens.get(at).map_or_else(String::new, |screen| {
             screen.changes.excerpt(&path, side, first, last)
         });
+        let Said { text, mentions } = self.said(session, &text, mentions);
         let comment = Comment {
             id: id.unwrap_or_else(new_id),
             path,
@@ -677,7 +683,8 @@ impl State {
             first,
             last,
             excerpt,
-            text: text.trim().to_owned(),
+            text,
+            mentions,
         };
         self.save_comment(session, comment);
     }
@@ -704,6 +711,7 @@ impl State {
                     first,
                     last,
                     text,
+                    mentions,
                     ..
                 } => drafts.add_remark(remark(WrittenComment {
                     id,
@@ -712,6 +720,7 @@ impl State {
                     first,
                     last,
                     text,
+                    mentions,
                 })),
                 // To start over with; it stayed in its field.
                 _ => {}
@@ -808,8 +817,11 @@ mod tests {
     use redshift_agent::{Event, Question as Asked};
     use redshift_core::agent::AgentId;
     use redshift_core::queue::Queued;
+    use redshift_core::quote::{Quote, QuoteKind, Quoted};
     use redshift_core::rewind::{Origin, Point};
     use redshift_core::timeline::{Attachment, Item, Timeline};
+
+    use redshift_core::workspace::Look;
 
     use super::super::mention::Asking;
     use super::super::refusal::{act, take_back};
@@ -817,6 +829,10 @@ mod tests {
     use super::super::testing::{open, take, with_sessions};
     use super::super::{STATE, close_screen, lost, open_screen, shown};
     use super::*;
+    use crate::attach::Attached;
+    use crate::bots::{FOLDER, Found, Head};
+    use crate::work;
+    use redshift_protocol::contract::PointedBot;
     use redshift_protocol::message::RedoKind;
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -835,6 +851,18 @@ mod tests {
             open(&mut state, other);
             STATE.set(Some(state));
             Self { data, other }
+        }
+
+        /// Gives the project a bot. Returns the mark for its name at `at`.
+        fn bot(&self, id: &str, name: &str, at: u32) -> BotMention {
+            let folder = self.data.join("shop").join(FOLDER).join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("SOUL.md"), format!("# {name}\n\nReviews.")).unwrap();
+            let bot = PointedBot {
+                bot: snapshot::bot(id, name, &Look::default()),
+                of_project: true,
+            };
+            BotMention { at, bot }
         }
 
         /// As after a host was killed: what is on disk is all there is.
@@ -1422,6 +1450,7 @@ mod tests {
             first: 1,
             last: 2,
             text: text.into(),
+            mentions: Vec::new(),
         }
     }
 
@@ -1445,6 +1474,7 @@ mod tests {
             first: 1,
             last: 2,
             text: text.into(),
+            mentions: Vec::new(),
         };
         on(|state| state.give_written_back(AT, save("why"), &revision("2", &["1"])));
         assert_eq!(told(AT).0, [("why".into(), Some("2".into()))]);
@@ -1456,6 +1486,225 @@ mod tests {
             comments.iter().map(|c| c.text.clone()).collect::<Vec<_>>()
         });
         assert_eq!(texts, ["why?"]);
+    }
+
+    fn saves(text: &str, mentions: Vec<BotMention>) -> Action {
+        Action::SaveComment {
+            session: "a".into(),
+            id: None,
+            path: "f".into(),
+            side: LineSide::New,
+            first: 1,
+            last: 2,
+            text: text.into(),
+            mentions,
+        }
+    }
+
+    /// The names that the comments of "a" have marks on.
+    fn marked_in_comments() -> Vec<String> {
+        on(|state| {
+            let comments = state.workspace.session("a").unwrap().comments.iter();
+            let marks = comments.flat_map(|comment| &comment.mentions);
+            marks.map(|mark| mark.helper.name.clone()).collect()
+        })
+    }
+
+    #[test]
+    fn a_bot_that_only_a_comment_names_is_agreed_to_before_the_message_goes() {
+        let app = App::new();
+        hold_messages();
+        let mark = app.bot("r", "Reviewer", 4);
+        on(|state| {
+            state.send_written(
+                AT,
+                saves(" \u{1f600} @Reviewer ", vec![mark]),
+                &revision("1", &[""]),
+            );
+        });
+        assert_eq!(marked_in_comments(), ["Reviewer"]);
+        let send = |id| {
+            let last = drafts(|drafts| drafts.message.revision().to_owned());
+            on(|state| state.send_written(AT, queues("Fix"), &revision(id, &[&last])));
+            assert!(work::go_on());
+        };
+        for id in ["2", "3"] {
+            send(id);
+            let sheet = sheet().expect("it asks each time");
+            assert_eq!(said_by_user(), [""; 0]);
+            on(|state| state.perform(AT, Action::CloseBotSheet { sheet }));
+            assert_eq!(text(), "Fix");
+            assert_eq!(marked_in_comments(), ["Reviewer"]);
+        }
+        send("4");
+        let sheet = sheet().unwrap();
+        on(|state| state.perform(AT, Action::AgreeToBot { sheet }));
+        assert!(work::go_on());
+        assert_eq!(said_by_user(), ["Fix\n\nf:1-2\n\n\u{1f600} @Reviewer"]);
+        assert_eq!(marked_in_comments(), [""; 0]);
+        let marks = on(|state| {
+            let queue = &state.workspace.session("a").unwrap().queue;
+            queue.items()[0].mentions.clone()
+        });
+        let [mark] = &marks[..] else {
+            panic!("{marks:?}")
+        };
+        assert_eq!((mark.at, &*mark.helper.name), (15, "Reviewer"));
+    }
+
+    /// What asks the user to agree to a bot.
+    fn sheet() -> Option<String> {
+        on(|state| {
+            let sheet = state.screens.get(AT).unwrap().bot_sheet.as_ref();
+            sheet.map(|sheet| sheet.item().id)
+        })
+    }
+
+    fn agree() {
+        let sheet = sheet().expect("it asks");
+        on(|state| state.perform(AT, Action::AgreeToBot { sheet }));
+        assert!(work::go_on());
+    }
+
+    #[test]
+    fn a_bot_in_a_comment_that_comes_while_files_are_read_is_agreed_to_as_well() {
+        let app = App::new();
+        hold_messages();
+        let (first, second) = (app.bot("r", "Reviewer", 0), app.bot("c", "Critic", 0));
+        let files_are_here = || {
+            on(|state| state.attached(AT, "a", Attached::default()));
+        };
+        let send = |id, mark: &BotMention| {
+            on(|state| {
+                state.lives.get_mut("a").unwrap().attaching = 1;
+                let Action::Queue { session, text, .. } = queues("@Reviewer") else {
+                    unreachable!()
+                };
+                let mentions = vec![mark.clone()];
+                let action = Action::Queue {
+                    session,
+                    text,
+                    mentions,
+                };
+                let last = state.drafts.get("a").unwrap().message.revision().to_owned();
+                state.send_written(AT, action, &revision(id, &[&last]));
+            });
+            assert!(work::go_on());
+        };
+        on(|state| state.write(AT, "a", message(""), &revision("0", &[""])));
+        send("1", &first);
+        agree();
+        assert_eq!((sheet(), said_by_user().len()), (None, 0), "it waits");
+        on(|state| {
+            let comment = saves("@Critic", vec![second]);
+            state.send_written(AT, comment, &revision("2", &[""]));
+        });
+        files_are_here();
+        assert!(work::go_on());
+        let id = sheet().expect("it asks for the other one");
+        assert_eq!(said_by_user(), [""; 0]);
+        on(|state| state.perform(AT, Action::CloseBotSheet { sheet: id }));
+        assert_eq!(text(), "@Reviewer");
+        assert_eq!(marked_in_comments(), ["Critic"]);
+
+        send("3", &first);
+        agree();
+        files_are_here();
+        assert_eq!(said_by_user(), ["@Reviewer\n\nf:1-2\n\n@Critic"]);
+        assert!(!work::go_on(), "nothing new, so nothing is read again");
+    }
+
+    #[test]
+    fn a_bot_in_a_comment_that_comes_while_others_are_looked_at_is_agreed_to_as_well() {
+        let app = App::new();
+        hold_messages();
+        let (first, second) = (app.bot("r", "Reviewer", 0), app.bot("c", "Critic", 0));
+        on(|state| {
+            let comment = saves("@Reviewer", vec![first]);
+            state.send_written(AT, comment, &revision("1", &[""]));
+            state.send_written(AT, queues("Fix"), &revision("2", &[""]));
+        });
+        assert!(work::go_on());
+        let sheet = sheet().expect("it asks");
+        on(|state| {
+            state.perform(AT, Action::AgreeToBot { sheet });
+            let comment = saves("@Critic", vec![second]);
+            state.send_written(AT, comment, &revision("3", &["1"]));
+        });
+        assert!(work::go_on());
+        assert_eq!(said_by_user(), [""; 0]);
+        assert!(work::go_on());
+        agree();
+        assert_eq!(said_by_user().len(), 1);
+    }
+
+    #[test]
+    fn a_name_in_a_quote_is_no_bot_when_the_message_is_taken_back() {
+        let _app = App::new();
+        hold_messages();
+        on(|state| {
+            state.bots.own.push(Found {
+                folder: "r".into(),
+                bot: Ok(Head {
+                    name: "Reviewer".into(),
+                    description: String::new(),
+                }),
+            });
+            let remark = Quoted {
+                id: "1".into(),
+                author: "eve".into(),
+                url: None,
+                text: "@Reviewer\n\n@Reviewer".into(),
+                is_cut: false,
+                is_confirmed: false,
+            };
+            let quote = Quote {
+                id: "t".into(),
+                place: Some("docs/ @Reviewer /a.rs:3".into()),
+                remarks: vec![remark],
+                is_cut: false,
+                left_out: false,
+                kind: QuoteKind::Talk,
+            };
+            state.workspace.session_mut("a").unwrap().quotes.push(quote);
+            state.send_written(AT, queues("@Reviewer, look"), &revision("1", &[""]));
+        });
+        let queued = || {
+            on(|state| {
+                let queue = &state.workspace.session("a").unwrap().queue;
+                let queued = queue.items()[0].clone();
+                let marks: Vec<usize> = queued.mentions.iter().map(|mark| mark.at).collect();
+                (queued.id, queued.text, marks)
+            })
+        };
+        let (id, sent, marks) = queued();
+        assert_eq!(marks, [0]);
+        on(|state| {
+            let session = "a".into();
+            state.perform(AT, Action::EditQueued { session, id });
+        });
+        assert_eq!(text(), sent);
+        let last = drafts(|drafts| drafts.message.revision().to_owned());
+        on(|state| state.send_written(AT, queues(&sent), &revision("2", &[&last])));
+        let (_, again, marks) = queued();
+        assert_eq!((again, marks), (sent, vec![0]));
+    }
+
+    #[test]
+    fn a_bot_whose_name_is_written_in_a_comment_is_meant() {
+        let _app = App::new();
+        on(|state| {
+            state.bots.own.push(Found {
+                folder: "r".into(),
+                bot: Ok(Head {
+                    name: "Reviewer".into(),
+                    description: String::new(),
+                }),
+            });
+            let text = "@Reviewer, as in\n\na.rs:3\n> @Reviewer";
+            state.send_written(AT, saves(text, Vec::new()), &revision("1", &[""]));
+        });
+        assert_eq!(marked_in_comments(), ["Reviewer"]);
     }
 
     fn ask(state: &mut State) {

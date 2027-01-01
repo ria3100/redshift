@@ -958,6 +958,7 @@ redshift_shape::contract! {
         first: u32,
         last: u32,
         text: String,
+        mentions: Vec<BotMention>,
     }
 
     struct RunItem {
@@ -1132,6 +1133,8 @@ redshift_shape::contract! {
 
     /// What the user may mean by what is typed.
     struct CompletionList {
+        /// Where `of` is typed.
+        place: ComposePlace,
         of: Completing,
         items: Vec<CompletionItem>,
     }
@@ -1543,6 +1546,7 @@ redshift_shape::contract! {
         first: u32,
         last: u32,
         text: String,
+        mentions: Vec<BotMention>,
     }
 
     /// What changed where the selected session works.
@@ -2271,7 +2275,7 @@ redshift_shape::contract! {
         /// An input method began to compose a text in a field, or ended that. Only for the app.
         Compose { session: String, place: ComposePlace, on: bool },
         /// Asks for `completion`; without `of`, ends it.
-        Complete { session: String, of: Option<Completing> },
+        Complete { session: String, place: ComposePlace, of: Option<Completing> },
         /// Lets the user choose files.
         ChooseFiles { session: String },
         Attach { session: String, paths: Vec<String> },
@@ -2393,7 +2397,7 @@ redshift_shape::contract! {
         ToggleChanges,
         ShowChanges { scope: ChangesScope },
         /// A new comment without `id`.
-        SaveComment { session: String, id: Option<String>, path: String, side: LineSide, first: u32, last: u32, text: String },
+        SaveComment { session: String, id: Option<String>, path: String, side: LineSide, first: u32, last: u32, text: String, mentions: Vec<BotMention> },
         DeleteComment { session: String, id: String },
         DeleteComments { session: String },
         NextWaiting,

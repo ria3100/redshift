@@ -750,6 +750,7 @@ mod tests {
                     last: 1,
                     excerpt: String::new(),
                     text: "why".into(),
+                    mentions: Vec::new(),
                 });
             }),
             ("halfway", &|session| {

@@ -82,6 +82,15 @@ mod tests {
             last: 1,
             excerpt: "x".into(),
             text: "why?".into(),
+            mentions: Vec::new(),
+        };
+        let with_comment = |text| {
+            let said = message_with(
+                Said::new(text, Vec::new()),
+                std::slice::from_ref(&comment),
+                &[],
+            );
+            Item::user(said.text)
         };
         let items = [
             Item::user("one"),
@@ -92,8 +101,8 @@ mod tests {
                 reason: Reason::Limit,
             },
             Item::user("two"),
-            Item::user(message_with("three", std::slice::from_ref(&comment), &[])),
-            Item::user(message_with("", &[comment], &[])),
+            with_comment("three"),
+            with_comment(""),
             Item::user(""),
         ];
         let three = Recalled::last(&items);

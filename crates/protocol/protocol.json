@@ -93,6 +93,7 @@
         },
         "complete": {
           "of": "Completing?",
+          "place": "ComposePlace",
           "session": "text"
         },
         "compose": {
@@ -380,6 +381,7 @@
           "first": "u32",
           "id": "text?",
           "last": "u32",
+          "mentions": "[BotMention]",
           "path": "text",
           "session": "text",
           "side": "LineSide",
@@ -1073,6 +1075,7 @@
         "first": "u32",
         "id": "text",
         "last": "u32",
+        "mentions": "[BotMention]",
         "name": "text",
         "path": "text",
         "side": "LineSide",
@@ -1110,7 +1113,8 @@
     "CompletionList": {
       "fields": {
         "items": "[CompletionItem]",
-        "of": "Completing"
+        "of": "Completing",
+        "place": "ComposePlace"
       }
     },
     "ComposePlace": {
@@ -3421,6 +3425,7 @@
         "first": "u32",
         "id": "text?",
         "last": "u32",
+        "mentions": "[BotMention]",
         "path": "text",
         "side": "LineSide",
         "text": "text"

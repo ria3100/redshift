@@ -654,7 +654,7 @@ mod tests {
         assert_eq!((&entry.place, &entry.starts_at), (&place, &None));
         assert_eq!(draft(&state), tr!("issue-draft"));
         let shown = quote_item(&entry.quotes[0]).text;
-        let sent = message_with("Do it", &[], &entry.quotes);
+        let sent = message_with(Said::new("Do it", Vec::new()), &[], &entry.quotes).text;
         assert!(shown.contains("⟨U+200B⟩") && sent.ends_with(&format!("\n\n{shown}")));
         let live = &state.lives["a"];
         assert_eq!(live.exchange.timeline.items(), [], "nothing is said");

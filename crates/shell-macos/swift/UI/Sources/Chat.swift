@@ -1550,7 +1550,7 @@ private struct Composer: View {
         .onChange(of: typed) {
             highlighted = 0
             if typed != closed { closed = nil }
-            rust.send(.complete(session: session.id, of: typed))
+            rust.send(.complete(session: session.id, place: .message, of: typed))
         }
         .onChange(of: session.id) { typed = nil }
         .padding(.horizontal, Spacing.section)

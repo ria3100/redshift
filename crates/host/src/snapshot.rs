@@ -56,14 +56,15 @@ use redshift_protocol::contract::{
     AcceptedWork, AgentMode, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry, BotItem,
     BotMention, BotSymbol, ChangeCounts, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot,
     ChecksState, ChoiceItem, CommentItem, Completing, CompletionItem, CompletionKind,
-    CompletionList, DefaultModel, DelegationChoice, EffortItem, ErrandItem, ErrandState, Failure,
-    FileChange, FileItem, GithubTrouble, GivenFile, GivenItem, HunkItem, InquiryItem, Interruption,
-    LineChange, LineItem, LineSide, ModelItem, NotificationSettings, PointedBot, ProgramItem,
-    ProgramState, PublishItem, PullItem, PullMark, PullState, QuestionItem, QueueState, QueuedItem,
-    QuoteItem, RedoFile, RedoItem, RedoState, RemarkItem, Remedy, RunResult, RunState,
-    SessionHeader, SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot, SetupKind,
-    SetupStep, ShellStage, StateMeaning, StepItem, TokenCounts, TroubleKind, Unfinished, WatchItem,
-    WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel, WorktreeNote,
+    CompletionList, ComposePlace, DefaultModel, DelegationChoice, EffortItem, ErrandItem,
+    ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile, GivenItem, HunkItem,
+    InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem, NotificationSettings,
+    PointedBot, ProgramItem, ProgramState, PublishItem, PullItem, PullMark, PullState,
+    QuestionItem, QueueState, QueuedItem, QuoteItem, RedoFile, RedoItem, RedoState, RemarkItem,
+    Remedy, RunResult, RunState, SessionHeader, SessionPlace, SessionProgress, SessionStatus,
+    SettingsSnapshot, SetupKind, SetupStep, ShellStage, StateMeaning, StepItem, TokenCounts,
+    TroubleKind, Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus,
+    WorkerModel, WorktreeNote,
 };
 use redshift_protocol::message::{AgentOption, Setup};
 
@@ -624,6 +625,7 @@ fn comment_item(comment: &Comment) -> CommentItem {
         first: comment.first,
         last: comment.last,
         text: comment.text.clone(),
+        mentions: mentions(&comment.mentions),
     }
 }
 
@@ -1506,6 +1508,7 @@ pub(crate) fn attachment(file: &Attachment) -> AttachmentItem {
 /// The bots and files, or the commands, that fit what is typed.
 pub(crate) fn completion(
     agent: &dyn Agent,
+    place: ComposePlace,
     of: Completing,
     files: &[String],
     commands: &[Command],
@@ -1543,7 +1546,7 @@ pub(crate) fn completion(
         })
         .collect(),
     };
-    (!items.is_empty()).then_some(CompletionList { of, items })
+    (!items.is_empty()).then_some(CompletionList { place, of, items })
 }
 
 fn fits(name: &str, typed: &str) -> bool {
@@ -1848,6 +1851,7 @@ pub(crate) fn seconds(time: i64) -> f64 {
 mod tests {
     use super::*;
     use redshift_core::detail::Patch;
+    use redshift_core::errand::Said;
     use redshift_core::timeline::{Item, Timeline};
 
     #[test]
@@ -1878,11 +1882,12 @@ mod tests {
                 last: 1,
                 excerpt: String::new(),
                 text: "why?".into(),
+                mentions: Vec::new(),
             };
             let item = comment_item(&comment);
             assert_eq!((&*item.path, &*item.name), (path, name));
-            let told = redshift_core::workspace::message_with("", &[comment], &[]);
-            assert!(told.starts_with(path), "the agent gets the path");
+            let told = redshift_core::workspace::message_with(Said::default(), &[comment], &[]);
+            assert!(told.text.starts_with(path), "the agent gets the path");
         }
     }
 
@@ -1978,7 +1983,15 @@ mod tests {
         let files = ["a.rs".to_owned(), "a/".to_owned()];
         let kinds = |of: Completing| -> Vec<CompletionKind> {
             let bots = [(bot.clone(), String::new())];
-            let list = completion(agent, of, &files, &[command("a")], &bots).unwrap();
+            let list = completion(
+                agent,
+                ComposePlace::Message,
+                of,
+                &files,
+                &[command("a")],
+                &bots,
+            )
+            .unwrap();
             list.items.into_iter().map(|item| item.kind).collect()
         };
         let text = || "a".to_owned();
@@ -2123,7 +2136,7 @@ mod tests {
         let agent = redshift_agent::agent(&AgentId::ClaudeCode).unwrap();
         let files = ["a\u{202E}/b\n\u{202E}.rs".to_owned()];
         let of = Completing::File { text: "b".into() };
-        let item = completion(agent, of, &files, &[], &[])
+        let item = completion(agent, ComposePlace::Message, of, &files, &[], &[])
             .unwrap()
             .items
             .remove(0);

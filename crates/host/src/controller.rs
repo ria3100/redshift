@@ -99,6 +99,7 @@ pub use self::draft::{once_drafts_saved, write};
 use self::errand::Errands;
 use self::github::Github;
 use self::icons::Pictures;
+use self::mention::Held;
 use self::notices::Notices;
 use self::operation::Operations;
 pub use self::picture::ask_picture;
@@ -130,8 +131,8 @@ use crate::snapshot::{self, Branches};
 use crate::work::{self, Preparation, Prepared, Preparing};
 use redshift_protocol::contract::{
     Action, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
-    Decision, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel, SidebarPlace,
-    SidebarSnapshot,
+    ComposePlace, Decision, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel,
+    SidebarPlace, SidebarSnapshot,
 };
 use redshift_protocol::message::{self, ToScreen};
 
@@ -191,7 +192,7 @@ pub(crate) struct Live {
     /// Times that files are being read to attach.
     attaching: usize,
     /// Said by the user while files were being read; sent with them.
-    held: Vec<(Waiting, When)>,
+    held: Vec<Held>,
     /// The tree of the session's folder before the request.
     before: Option<String>,
     pub(crate) publish: Publish,
@@ -1276,7 +1277,10 @@ impl State {
             .iter_mut()
             .find(|other| other.id == comment.id)
         {
-            Some(other) => other.text = comment.text,
+            Some(other) => {
+                other.text = comment.text;
+                other.mentions = comment.mentions;
+            }
             None => entry.comments.push(comment),
         }
         self.screens.mark_changes(session);
@@ -1875,9 +1879,9 @@ impl State {
     }
 
     /// Says it to the agent with the comments on the changes and the attached files.
-    fn send(&mut self, session: &str, waiting: Waiting, when: When) {
-        let id = waiting.id.clone();
-        if self.send_now(session, waiting, when) {
+    fn send(&mut self, session: &str, held: Held) {
+        let id = held.waiting.id.clone();
+        if self.send_now(session, held) {
             self.save_workspace();
             self.change_drafts(session, |drafts| drafts.end_wait(&id));
             self.save_drafts(session);
@@ -1885,23 +1889,22 @@ impl State {
     }
 
     /// Returns `false` if it has to wait.
-    fn send_now(&mut self, session: &str, waiting: Waiting, when: When) -> bool {
+    fn send_now(&mut self, session: &str, mut held: Held) -> bool {
         self.open(session);
-        let when = if self.can_hear(session) {
-            when
-        } else {
+        if !self.can_hear(session) {
             // Kept for later rather than said to nobody.
-            When::Done
-        };
+            held.when = When::Done;
+        }
         let hears = self.hears(session);
         let Some(live) = self.lives.get_mut(session) else {
             return true;
         };
         if live.attaching > 0 {
-            live.held.push((waiting, when));
+            live.held.push(held);
             return false;
         }
         let length = live.exchange.timeline.items().len();
+        let Held { waiting, when, .. } = held;
         let Waiting { id, said, .. } = waiting;
         let attachments = self.change_drafts(session, |drafts| drafts.begin_to_say(&id, length));
         // If the app ends in between, the next one finds out whether it was said.
@@ -1909,10 +1912,8 @@ impl State {
         let Some(entry) = self.workspace.session_mut(session) else {
             return true;
         };
-        // The rest comes after, so what is marked in the text stays where it is.
-        let text = message_with(&said.text, &entry.comments, &entry.quotes);
+        let Said { text, mentions } = message_with(said, &entry.comments, &entry.quotes);
         entry.quotes.clear();
-        let mentions = said.mentions;
         if !entry.comments.is_empty() {
             entry.comments.clear();
             self.screens.mark_changes(session);
@@ -1953,7 +1954,7 @@ impl State {
     /// What the user says, and does to say it.
     fn compose(&mut self, at: ScreenId, action: Action) {
         match action {
-            Action::Complete { session, of } => self.complete(at, &session, of),
+            Action::Complete { session, place, of } => self.complete(at, &session, place, of),
             Action::Attach { session, paths } => {
                 self.attach_files(at, &session, paths);
             }
@@ -2175,8 +2176,8 @@ impl State {
             self.tell_user(Some(at), || (tr!("attach-failed-title"), names.join("\n")));
         }
         if let Some(held) = held {
-            for (waiting, when) in held {
-                self.send(session, waiting, when);
+            for held in held {
+                self.send_held(session, held);
             }
             self.go_on_with_redo(session);
         }
@@ -2193,7 +2194,13 @@ impl State {
     }
 
     /// Offers what fits what is typed; what it chooses from may have to be read first.
-    fn complete(&mut self, at: ScreenId, session: &str, of: Option<Completing>) {
+    fn complete(
+        &mut self,
+        at: ScreenId,
+        session: &str,
+        place: ComposePlace,
+        of: Option<Completing>,
+    ) {
         self.open(session);
         let Some(entry) = self.workspace.session(session) else {
             return;
@@ -2210,9 +2217,21 @@ impl State {
             return;
         };
         let visit = screen.visit_mut(session);
-        let names_file = |of: &Option<Completing>| matches!(of, Some(Completing::File { .. }));
-        let begins = names_file(&of) && !names_file(&visit.completing);
-        visit.completing = of;
+        // An agent takes commands at the beginning of a message only.
+        let of = of.filter(|of| {
+            place == ComposePlace::Message || !matches!(of, Completing::Command { .. })
+        });
+        let is_elsewhere = visit
+            .completing
+            .as_ref()
+            .is_some_and(|(at, _)| *at != place);
+        if of.is_none() && is_elsewhere {
+            return;
+        }
+        let names_file = |of: Option<&Completing>| matches!(of, Some(Completing::File { .. }));
+        let before = visit.completing.as_ref().map(|(_, of)| of);
+        let begins = names_file(of.as_ref()) && (is_elsewhere || !names_file(before));
+        visit.completing = of.map(|of| (place, of));
         if begins {
             let owner = session.to_owned();
             work::list_files(folder.to_path_buf(), move |files| {
@@ -2227,7 +2246,7 @@ impl State {
                 refresh_soon();
             });
         }
-        if matches!(visit.completing, Some(Completing::Command { .. }))
+        if matches!(visit.completing, Some((_, Completing::Command { .. })))
             && let Some(agent) = agent
             && !self.commands.contains_key(&of_agent)
         {
@@ -2261,10 +2280,15 @@ impl State {
             && let Some(screen) = self.screens.get_mut(at)
         {
             let visit = screen.visit_mut(session);
-            visit.completion = visit.completing.clone().zip(agent).and_then(|(of, agent)| {
-                let commands = commands.map_or(&[][..], Vec::as_slice);
-                snapshot::completion(agent, of, &visit.files, commands, &bots)
-            });
+            visit.completion =
+                visit
+                    .completing
+                    .clone()
+                    .zip(agent)
+                    .and_then(|((place, of), agent)| {
+                        let commands = commands.map_or(&[][..], Vec::as_slice);
+                        snapshot::completion(agent, place, of, &visit.files, commands, &bots)
+                    });
             if visit.completing.is_none() {
                 visit.files = Vec::new();
             }
