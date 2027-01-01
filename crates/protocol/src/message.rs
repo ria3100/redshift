@@ -174,6 +174,16 @@ redshift_shape::contract! {
             /// The sidebar shows another session than the selected one.
             has_beside: bool,
             selected: Option<Selected>,
+            agents: Vec<FoundAgent>,
+        }
+
+        /// An agent as the host found it, for a report of a problem.
+        #[derive(Eq)]
+        struct FoundAgent {
+            name: String,
+            /// `None` if it is not known.
+            version: Option<String>,
+            is_missing: bool,
         }
 
         /// The selected session.

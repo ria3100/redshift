@@ -23,7 +23,7 @@ use objc2_foundation::{
 };
 use redshift_i18n::tr;
 use redshift_os::after;
-use redshift_protocol::contract::{Action, SidePanel};
+use redshift_protocol::contract::{Action, ReportSnapshot, SidePanel};
 use redshift_protocol::message::{FromScreen, Part, Shown, Sight, ToScreen};
 use redshift_protocol::place;
 use redshift_screen::app::Event;
@@ -61,6 +61,8 @@ const PANEL_GAP: f64 = 8.0;
 
 const SETTINGS_SIZE: NSSize = NSSize::new(560.0, 560.0);
 const SETTINGS_MIN_SIZE: NSSize = NSSize::new(420.0, 320.0);
+const REPORT_SIZE: NSSize = NSSize::new(640.0, 520.0);
+const REPORT_MIN_SIZE: NSSize = NSSize::new(480.0, 320.0);
 
 /// Under these names macOS remembers the window's frame and the sizes of its parts.
 const WINDOW_AUTOSAVE: &str = "main";
@@ -77,6 +79,8 @@ const EARLIER_SIDEBARS: [(&str, f64); 2] = [
 thread_local! {
     static MAIN_WINDOW: OnceCell<MainWindow> = const { OnceCell::new() };
     static SETTINGS: OnceCell<Retained<NSWindow>> = const { OnceCell::new() };
+    /// With the report of a problem.
+    static REPORT: OnceCell<Retained<NSWindow>> = const { OnceCell::new() };
     /// Until the window is open.
     static DELEGATE: RefCell<Option<Retained<AppDelegate>>> = const { RefCell::new(None) };
     /// The settings window opens once there is something to show in it.
@@ -230,6 +234,11 @@ define_class!(
 
         #[unsafe(method(openHelp:))]
         fn open_help(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
+        #[unsafe(method(reportProblem:))]
+        fn report_problem(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);
         }
 
@@ -586,6 +595,7 @@ fn choose(mtm: MainThreadMarker, item: Option<&AnyObject>) {
     match command {
         Command::OpenLicenses => open_licenses(),
         Command::OpenHelp => front::open_url(HELP),
+        Command::ReportProblem => run::tell(Event::Reports),
         Command::ShowLogs => front::open_folder(&place::logs()),
         Command::QuitAndStop => {
             ENDS_ALL.set(true);
@@ -1037,15 +1047,17 @@ pub(crate) fn can_have_keyboard(responder: &objc2_app_kit::NSResponder) -> bool 
 }
 
 fn show_window() {
-    MAIN_WINDOW.with(|main| {
-        if let Some(main) = main.get() {
-            if crate::debug::reads_actions() {
-                main.window.orderBack(None);
-            } else {
-                main.window.makeKeyAndOrderFront(None);
-            }
-        }
-    });
+    if let Some(window) = main_window() {
+        bring_up(&window);
+    }
+}
+
+fn bring_up(window: &NSWindow) {
+    if crate::debug::reads_actions() {
+        window.orderBack(None);
+    } else {
+        window.makeKeyAndOrderFront(None);
+    }
 }
 
 /// The user may look at the settings, so what they say of macOS has to be so.
@@ -1070,40 +1082,74 @@ fn show_settings() {
     AWAITS_SETTINGS.set(window.is_none());
     if let Some(window) = window {
         settings_shown();
-        if crate::debug::reads_actions() {
-            window.orderBack(None);
-        } else {
-            window.makeKeyAndOrderFront(None);
-        }
+        bring_up(&window);
     }
 }
 
 fn make_settings_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     let content = views::make_settings(perform)?;
+    let sizes = (SETTINGS_SIZE, SETTINGS_MIN_SIZE);
+    Some(make_window(mtm, &content, &tr!("settings-title"), sizes))
+}
+
+/// Shows the report of a problem in a window of its own, which needs neither a host nor the main one.
+pub(crate) fn open_report(report: &ReportSnapshot) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let window = REPORT.with(|window| {
+        if !views::show_report(report)
+            && let Some(content) = views::make_report(report, perform)
+        {
+            let sizes = (REPORT_SIZE, REPORT_MIN_SIZE);
+            let made = make_window(mtm, &content, &tr!("report-title"), sizes);
+            let _ = window.set(made);
+        }
+        window.get().cloned()
+    });
+    if let Some(window) = window {
+        bring_up(&window);
+    }
+}
+
+pub(crate) fn close_report() {
+    if let Some(window) = REPORT.with(|window| window.get().cloned()) {
+        window.close();
+    }
+}
+
+/// A window beside the main one, which is there again after it was closed. `sizes` are the first and
+/// the least of its content.
+fn make_window(
+    mtm: MainThreadMarker,
+    content: &NSView,
+    title: &str,
+    (size, least): (NSSize, NSSize),
+) -> Retained<NSWindow> {
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
         | NSWindowStyleMask::Miniaturizable
         | NSWindowStyleMask::Resizable;
-    // SAFETY: NSWindow's designated initializer; the window is kept in `SETTINGS`.
+    // SAFETY: NSWindow's designated initializer; the caller keeps the window.
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
-            NSRect::new(NSPoint::ZERO, SETTINGS_SIZE),
+            NSRect::new(NSPoint::ZERO, size),
             style,
             NSBackingStoreType::Buffered,
             false,
         )
     };
     keep_when_closed(&window);
-    window.setTitle(&NSString::from_str(&tr!("settings-title")));
+    window.setTitle(&NSString::from_str(title));
     let root = NSView::new(mtm);
     content.setTranslatesAutoresizingMaskIntoConstraints(true);
     window.setAutorecalculatesKeyViewLoop(true);
     window.setContentView(Some(&root));
-    fill(&root, &content);
-    window.setContentMinSize(SETTINGS_MIN_SIZE);
+    fill(&root, content);
+    window.setContentMinSize(least);
     window.center();
-    Some(window)
+    window
 }
 
 /// Tells the host whether the app is in front and whether the user can see the window.

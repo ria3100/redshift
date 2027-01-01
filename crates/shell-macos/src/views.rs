@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
-use redshift_protocol::contract::{Action, GuardState, SidePanel, Writing};
+use redshift_protocol::contract::{Action, GuardState, ReportSnapshot, SidePanel, Writing};
 use redshift_protocol::message::{Part, Shown};
 use redshift_screen::connection::State;
 
@@ -29,6 +29,7 @@ thread_local! {
     static VIEWS: RefCell<HashMap<Part, SwiftView>> = RefCell::default();
     /// What came for parts that have no view yet.
     static EARLY: RefCell<HashMap<Part, Shown>> = RefCell::default();
+    static REPORT: RefCell<Option<SwiftView>> = const { RefCell::new(None) };
 }
 
 /// The views of the window.
@@ -138,6 +139,23 @@ pub(crate) fn make(perform: fn(Action)) -> Option<Views> {
 /// Makes the content of the settings window, once there is something to show in it.
 pub(crate) fn make_settings(perform: fn(Action)) -> Option<Retained<NSView>> {
     make_part(Part::Settings, perform)
+}
+
+/// Shows the report of a problem. Returns `false` if it has no view yet.
+pub(crate) fn show_report(report: &ReportSnapshot) -> bool {
+    let view = REPORT.with_borrow(|shown| Some(shown.as_ref()?.view.clone()));
+    view.is_some_and(|view| crate::swift_ui::show_report(&view, report))
+}
+
+/// Makes the content of the window with the report of a problem.
+pub(crate) fn make_report(
+    report: &ReportSnapshot,
+    perform: fn(Action),
+) -> Option<Retained<NSView>> {
+    let view = SwiftView::of_report(report, perform)?;
+    let content = view.view.clone();
+    REPORT.set(Some(view));
+    Some(content)
 }
 
 fn make_part(part: Part, perform: fn(Action)) -> Option<Retained<NSView>> {

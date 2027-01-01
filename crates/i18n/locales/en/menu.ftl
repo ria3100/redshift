@@ -53,4 +53,5 @@ menu-minimize = Minimize
 menu-zoom = Zoom
 menu-help = Help
 menu-open-help = { $app } Help
+menu-report = Report a Problem…
 menu-show-logs = Show Logs in Finder

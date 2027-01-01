@@ -6,9 +6,9 @@
 //! hosts, waiting. Nothing else here touches them.
 
 use std::process::Child;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use redshift_core::log::{self, Entry};
+use redshift_core::log::{self, Entry, Version};
 use redshift_os::{after, soon};
 use redshift_protocol::contract::Action;
 use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
@@ -16,6 +16,7 @@ use redshift_protocol::link::{Heard, Link};
 use redshift_protocol::marks;
 use redshift_protocol::message::{FromScreen, Shown, ToScreen};
 use redshift_protocol::picture::small_enough;
+use redshift_protocol::place;
 use redshift_protocol::reach::{self, Peer, Reached, Refusal};
 
 use crate::about_host::{Facts, Question};
@@ -31,6 +32,10 @@ pub enum Post {
     },
     Time(Alarm),
     Looks(Look),
+    Noted {
+        system: Version,
+        lines: Vec<String>,
+    },
 }
 
 /// What [`App`](crate::app::App) wants of it.
@@ -66,6 +71,8 @@ pub enum Order {
     },
     /// For the log.
     Note(Entry),
+    /// Answered with [`Post::Noted`]: the version of macOS, and what the log has of so long.
+    LookBack(Duration),
 }
 
 pub struct Wire {
@@ -141,6 +148,7 @@ impl Wire {
             Order::Wait { alarm, after: wait } => self.post_after(wait, Post::Time(alarm)),
             Order::LookSoon { look, after: wait } => self.post_after(wait, Post::Looks(look)),
             Order::Note(entry) => log::tell(entry.clone(), &entry),
+            Order::LookBack(time) => self.look_back(time),
         }
         None
     }
@@ -155,6 +163,23 @@ impl Wire {
     fn post_after(&self, wait: Duration, what: Post) {
         let post = self.post;
         after(wait.as_secs_f64(), move || post(what));
+    }
+
+    fn look_back(&self, time: Duration) {
+        let post = self.post;
+        let look = move || {
+            let now = SystemTime::now();
+            let since = now.checked_sub(time).unwrap_or(now);
+            let lines = log::since(&place::logs(), since);
+            let system = redshift_os::process::system_version().unwrap_or_default();
+            let system = Version::of(&system);
+            soon(move || post(Post::Noted { system, lines }));
+        };
+        let thread = std::thread::Builder::new().name("look-back".into());
+        if let Err(error) = thread.spawn(look) {
+            log::could_not("start a thread", &error);
+            look();
+        }
     }
 
     fn open(&mut self, number: u64) -> Result<Peer, Refusal> {

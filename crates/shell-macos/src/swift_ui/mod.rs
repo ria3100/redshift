@@ -27,7 +27,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
-use redshift_protocol::contract::{Action, GuardState, Writing};
+use redshift_protocol::contract::{Action, GuardState, ReportSnapshot, Writing};
 use redshift_protocol::message::Part;
 use redshift_screen::log;
 
@@ -203,6 +203,11 @@ mod ffi {
             json: *const u8,
             len: usize,
         ) -> *mut c_void;
+        pub(super) fn redshift_ui_report_view(
+            view: u64,
+            json: *const u8,
+            len: usize,
+        ) -> *mut c_void;
         pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize) -> bool;
         pub(super) fn redshift_ui_show_connection(is_open: bool, is_missing: bool, silence: u8);
         pub(super) fn redshift_ui_show_not_done(json: *const u8, len: usize);
@@ -300,6 +305,11 @@ pub(crate) fn show_guard(chat: &NSView, state: &GuardState) -> bool {
     }
 }
 
+/// Shows something else in the report that `view` has. Returns whether the view could.
+pub(crate) fn show_report(view: &NSView, report: &ReportSnapshot) -> bool {
+    serde_json::to_string(report).is_ok_and(|json| update(view, &json))
+}
+
 /// Scrolls the chat to what waits for the user.
 pub(crate) fn show_waiting(chat: Retained<NSView>) {
     // SAFETY: `chat` is the host view that Swift made, and is kept until then.
@@ -377,10 +387,13 @@ impl Drop for SwiftView {
     }
 }
 
+/// Makes a view of Swift from its ID and the `len` bytes of the JSON that it shows first.
+type Constructor = unsafe extern "C" fn(u64, *const u8, usize) -> *mut std::ffi::c_void;
+
 impl SwiftView {
     /// Shows the snapshot `json` of `part` first; its actions go to `handler`.
     pub(crate) fn new(part: Part, json: &str, handler: impl Fn(Action) + 'static) -> Option<Self> {
-        let constructor = match part {
+        let constructor: Constructor = match part {
             Part::Sidebar => ffi::redshift_ui_sidebar_view,
             Part::Chat => ffi::redshift_ui_chat_view,
             Part::Changes => ffi::redshift_ui_changes_view,
@@ -390,6 +403,23 @@ impl SwiftView {
             Part::Settings => ffi::redshift_ui_settings_view,
             Part::Unknown => return None,
         };
+        Self::make(constructor, json, handler)
+    }
+
+    /// The report of a problem, which the app makes itself.
+    pub(crate) fn of_report(
+        report: &ReportSnapshot,
+        handler: impl Fn(Action) + 'static,
+    ) -> Option<Self> {
+        let json = serde_json::to_string(report).ok()?;
+        Self::make(ffi::redshift_ui_report_view, &json, handler)
+    }
+
+    fn make(
+        constructor: Constructor,
+        json: &str,
+        handler: impl Fn(Action) + 'static,
+    ) -> Option<Self> {
         let id = register_view(handler);
         // SAFETY: The constructor reads `len` bytes of `json` and returns a +1 retained NSView, or
         // null.
@@ -397,7 +427,7 @@ impl SwiftView {
             Retained::from_raw(constructor(id.0, json.as_ptr(), json.len()).cast::<NSView>())
         };
         let Some(view) = view else {
-            log::could_not_for("make a view", format_args!("{part:?}"));
+            log::could_not_for("make a view", "Swift could not read what it is to show");
             close_view(id);
             return None;
         };

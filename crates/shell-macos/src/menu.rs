@@ -29,12 +29,13 @@ thread_local! {
 
 /// What the items are for, by the action that each sends. Without those of a [`List`], which have
 /// theirs with them.
-fn commands() -> [(Sel, Command); 66] {
+fn commands() -> [(Sel, Command); 67] {
     [
         (sel!(openSettings:), Command::OpenSettings),
         (sel!(quitAndStop:), Command::QuitAndStop),
         (sel!(openLicenses:), Command::OpenLicenses),
         (sel!(openHelp:), Command::OpenHelp),
+        (sel!(reportProblem:), Command::ReportProblem),
         (sel!(showLogs:), Command::ShowLogs),
         (sel!(newSession:), Command::NewSession),
         (sel!(newSessionInFolder:), Command::NewSessionInFolder),
@@ -410,6 +411,7 @@ fn bar() -> Vec<Entry> {
             vec![
                 item(tr!("menu-open-help", app = APP_NAME), sel!(openHelp:)),
                 Entry::Line,
+                item(tr!("menu-report"), sel!(reportProblem:)),
                 item(tr!("menu-show-logs"), sel!(showLogs:)),
             ],
         ),

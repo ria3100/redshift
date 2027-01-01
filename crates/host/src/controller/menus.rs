@@ -54,6 +54,7 @@ impl State {
                 .as_deref()
                 .and_then(|selected| self.workspace.session(selected))
                 .map(|session| self.menus_of(screen, session)),
+            agents: self.agents.report(),
         }
     }
 

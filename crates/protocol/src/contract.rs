@@ -1143,6 +1143,16 @@ redshift_shape::contract! {
         return_answers: bool,
     }
 
+    /// What the user can give along with a report of a problem. The app makes it.
+    struct ReportSnapshot {
+        /// All of it, as it is copied.
+        text: String,
+        /// The log is in it.
+        has_log: bool,
+        /// How far back the log goes.
+        hours: u32,
+    }
+
     /// Starting over from a message, or undoing that, before it is done.
     struct RedoItem {
         id: String,
@@ -2065,6 +2075,11 @@ redshift_shape::contract! {
         OpenLoginItems,
         /// Ends a host that does not answer, if the user agrees, and starts another. The app does it.
         RestartHost,
+        /// Whether the log is in the report. The app does this and the next two.
+        IncludeLog { on: bool },
+        /// `opens` is whether the page for a new issue opens then.
+        CopyReport { opens: bool },
+        CloseReport,
         /// Lets the session go on once its usage limit is reset, or now if it was.
         ResumeAfterLimit { session: String },
         /// Does not wait for the reset. What is booked stays if the limit is not over.

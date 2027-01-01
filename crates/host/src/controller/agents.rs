@@ -23,6 +23,7 @@ use super::{Live, State, refresh_soon, report_error, with};
 use crate::check;
 use crate::snapshot::{agent_name, models};
 use redshift_protocol::contract::{Action, BotAgentItem, NotificationSetting};
+use redshift_protocol::message::FoundAgent;
 
 /// Seconds after which an agent that has not answered counts as one that cannot be told about. Its
 /// answer still counts when it comes.
@@ -93,6 +94,22 @@ impl Agents {
     /// `None` before the first answer.
     pub(crate) fn found(&self, agent: &AgentId) -> Option<&Found> {
         self.known.get(agent)?.found.as_ref()
+    }
+
+    /// All of them, for a report of a problem.
+    pub(super) fn report(&self) -> Vec<FoundAgent> {
+        let one = |id: AgentId| {
+            let found = self.found(&id);
+            Some(FoundAgent {
+                name: agent(&id)?.name().to_owned(),
+                version: match found {
+                    Some(Found::There(health)) => health.version.clone(),
+                    _ => None,
+                },
+                is_missing: matches!(found, Some(Found::Missing)),
+            })
+        };
+        AgentId::KNOWN.into_iter().filter_map(one).collect()
     }
 
     pub(crate) fn is_checked(&self, agent: &AgentId) -> bool {
@@ -578,6 +595,31 @@ mod tests {
 
     fn on<R>(f: impl FnOnce(&mut State) -> R) -> R {
         with(f).unwrap()
+    }
+
+    #[test]
+    fn a_report_tells_which_agents_there_are() {
+        let _app = App::new();
+        let of = |id| agent(&id).unwrap().name();
+        let (claude, codex) = (of(AgentId::ClaudeCode), of(AgentId::Codex));
+        let told = || {
+            let agents = on(|state| state.agents.report());
+            let brief = |one: FoundAgent| (one.name, one.version, one.is_missing);
+            agents.into_iter().map(brief).collect::<Vec<_>>()
+        };
+        assert_eq!(told().len(), AgentId::KNOWN.len());
+        assert!(told().contains(&(claude.into(), None, false)));
+        on(|state| {
+            let known = &mut state.agents.known;
+            known.entry(AgentId::Codex).or_default().found = Some(Found::Missing);
+            let there = Found::There(Health {
+                version: Some("2.1.0".into()),
+                standing: Standing::Usable,
+            });
+            known.entry(AgentId::ClaudeCode).or_default().found = Some(there);
+        });
+        assert!(told().contains(&(claude.into(), Some("2.1.0".into()), false)));
+        assert!(told().contains(&(codex.into(), None, true)));
     }
 
     fn new() -> String {

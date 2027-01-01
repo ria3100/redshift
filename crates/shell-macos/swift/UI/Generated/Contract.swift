@@ -1664,6 +1664,18 @@ nonisolated public struct GuardState: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct ReportSnapshot: Codable, Hashable, Sendable {
+    public var text: String
+    public var hasLog: Bool
+    public var hours: UInt32
+
+    public init(text: String, hasLog: Bool, hours: UInt32) {
+        self.text = text
+        self.hasLog = hasLog
+        self.hours = hours
+    }
+}
+
 nonisolated public struct RedoItem: Codable, Hashable, Sendable {
     public var id: String
     public var undoes: Bool
@@ -5237,6 +5249,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setSharing(on: Bool)
     case openLoginItems
     case restartHost
+    case includeLog(on: Bool)
+    case copyReport(opens: Bool)
+    case closeReport
     case resumeAfterLimit(session: String)
     case tryAtLimit(session: String)
     case cancelResume(session: String)
@@ -5244,7 +5259,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case unknown
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, at, body, bot, choice, cleanup, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, number, of, on, operation, operations, own, page, pages, path, paths, place, project, pull, query, redo, remark, repository, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
+        case type, address, agent, answers, approval, at, body, bot, choice, cleanup, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, number, of, on, opens, operation, operations, own, page, pages, path, paths, place, project, pull, query, redo, remark, repository, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -5552,6 +5567,12 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .openLoginItems
         case "restartHost":
             self = .restartHost
+        case "includeLog":
+            self = .includeLog(on: try container.decode(Bool.self, forKey: .on))
+        case "copyReport":
+            self = .copyReport(opens: try container.decode(Bool.self, forKey: .opens))
+        case "closeReport":
+            self = .closeReport
         case "resumeAfterLimit":
             self = .resumeAfterLimit(session: try container.decode(String.self, forKey: .session))
         case "tryAtLimit":
@@ -6130,6 +6151,14 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("openLoginItems", forKey: .type)
         case .restartHost:
             try container.encode("restartHost", forKey: .type)
+        case let .includeLog(on):
+            try container.encode("includeLog", forKey: .type)
+            try container.encode(on, forKey: .on)
+        case let .copyReport(opens):
+            try container.encode("copyReport", forKey: .type)
+            try container.encode(opens, forKey: .opens)
+        case .closeReport:
+            try container.encode("closeReport", forKey: .type)
         case let .resumeAfterLimit(session):
             try container.encode("resumeAfterLimit", forKey: .type)
             try container.encode(session, forKey: .session)

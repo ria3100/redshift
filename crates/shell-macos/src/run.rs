@@ -73,6 +73,7 @@ fn arrive(post: Post) {
                 user: user(),
             },
             Post::Looks(look) => Event::Looks(look),
+            Post::Noted { system, lines } => Event::Noted { system, lines },
         });
     });
 }
@@ -170,6 +171,13 @@ fn do_one(effect: Effect) {
             }
         }
         Effect::TellWindow => app::tell_window(),
+        Effect::OpenReport(report) => app::open_report(&report),
+        Effect::ShowReport(report) => {
+            views::show_report(&report);
+        }
+        Effect::CloseReport => app::close_report(),
+        Effect::Copy(text) => front::copy(&text),
+        Effect::OpenPage(url) => front::open_url(url),
     }
 }
 

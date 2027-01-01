@@ -315,7 +315,9 @@ enum Said {
         key: String,
     },
     Ticket(String),
-    Welcome,
+    Welcome {
+        version: String,
+    },
     /// The host is of another version.
     OtherVersion {
         version: String,
@@ -329,7 +331,9 @@ impl From<ToScreen<Shown>> for Said {
         match message {
             ToScreen::Greet { key } => Self::Greeting { key },
             ToScreen::Ticket { ticket } => Self::Ticket(ticket),
-            ToScreen::Welcome { speaks, .. } if Speaks::own().understands(&speaks) => Self::Welcome,
+            ToScreen::Welcome {
+                speaks, version, ..
+            } if Speaks::own().understands(&speaks) => Self::Welcome { version },
             ToScreen::Welcome {
                 version, working, ..
             } => Self::OtherVersion { version, working },
@@ -354,6 +358,8 @@ pub struct Connection {
     is_lost: bool,
     /// For the screen that the host keeps for a while if the connection breaks off.
     ticket: Option<String>,
+    /// Of the host that last let this app in.
+    version: Option<Version>,
     state: State,
     alarms: Alarms<Timer>,
 }
@@ -370,6 +376,7 @@ impl Connection {
             failures: 0,
             is_lost: false,
             ticket: None,
+            version: None,
             state: State::default(),
             alarms: Alarms::new(),
         }
@@ -377,6 +384,11 @@ impl Connection {
 
     pub fn state(&self) -> State {
         self.state
+    }
+
+    /// That of the host, while it takes what the user does.
+    pub fn version(&self) -> Option<&Version> {
+        self.version.as_ref().filter(|_| self.is_welcome())
     }
 
     /// Whether there is a connection.
@@ -621,7 +633,8 @@ impl Connection {
                 }));
             }
             Said::Ticket(ticket) => self.ticket = Some(ticket),
-            Said::Welcome => {
+            Said::Welcome { version } => {
+                self.version = Some(Version::of(&version));
                 self.is_lost = false;
                 if let Some(open) = &mut self.open {
                     open.is_welcome = true;

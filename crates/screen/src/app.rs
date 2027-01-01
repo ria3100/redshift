@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use redshift_protocol::contract::{Action, GuardState, Writing};
+use redshift_protocol::contract::{Action, GuardState, ReportSnapshot, Writing};
 use redshift_protocol::message::{Answer, Menus, Question, Shown, ToScreen};
 
 use crate::about_host;
@@ -15,8 +15,10 @@ use crate::connection::{self, OwnHost, Quits, State, Trouble, User, Who};
 use crate::dialog::Dialog;
 use crate::drafts::Key;
 use crate::leaving::{self, About, Host, How, Leaving, Reply};
+use crate::log::Version;
 use crate::menus::{self, Answering, Command, Item, List, Row, Seen};
 use crate::quitting;
+use crate::report::{self, Report};
 use crate::screen::Screen;
 use crate::wire::Order;
 
@@ -80,6 +82,13 @@ pub enum Event {
         answer: about_host::Answer,
         own: OwnHost,
     },
+    /// The user wants to report a problem.
+    Reports,
+    /// Answers [`Order::LookBack`].
+    Noted {
+        system: Version,
+        lines: Vec<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -125,6 +134,14 @@ pub enum Effect {
     },
     /// Tells the host how the window is.
     TellWindow,
+    /// Opens its window, or brings it to the front.
+    OpenReport(ReportSnapshot),
+    /// Shows something else in it.
+    ShowReport(ReportSnapshot),
+    CloseReport,
+    Copy(String),
+    /// A page that the app itself chose.
+    OpenPage(&'static str),
 }
 
 impl From<Order> for Effect {
@@ -137,15 +154,21 @@ pub struct App {
     own: Screen,
     leaving: Leaving,
     answering: Answering,
+    /// The last one. What the user chose for it stays for the next.
+    report: Option<Report>,
+    language: String,
 }
 
 impl App {
     /// `language` is that of the user. `is_far` is whether the host counts as one of another Mac.
     pub fn new(language: impl Into<String>, is_far: bool) -> Self {
+        let language = language.into();
         Self {
-            own: Screen::new(language),
+            own: Screen::new(language.clone()),
             leaving: Leaving::new(is_far),
             answering: Answering::default(),
+            report: None,
+            language,
         }
     }
 
@@ -176,7 +199,28 @@ impl App {
             }
             Event::Looks(look) => self.own.look(look, now, does),
             Event::Did(Action::CancelDeparture) => self.leave(leaving::Event::Stays, now, does),
+            Event::Did(Action::IncludeLog { on }) => {
+                if let Some(report) = &mut self.report {
+                    report.include_log(on);
+                    does.push(Effect::ShowReport(report.snapshot()));
+                }
+            }
+            Event::Did(Action::CopyReport { opens }) => {
+                if let Some(report) = &self.report {
+                    does.push(Effect::Copy(report.text()));
+                    if opens {
+                        does.extend([Effect::OpenPage(report::PAGE), Effect::CloseReport]);
+                    }
+                }
+            }
+            Event::Did(Action::CloseReport) => does.push(Effect::CloseReport),
             Event::Did(action) => self.own.act(action, now, does),
+            Event::Reports => does.push(Order::LookBack(report::LOOKS_BACK).into()),
+            Event::Noted { system, lines } => {
+                let report = self.make_report(&system, &lines);
+                does.push(Effect::OpenReport(report.snapshot()));
+                self.report = Some(report);
+            }
             Event::WantsNow { own } => {
                 let work = self.menus().work.clone();
                 self.leave(leaving::Event::WantsNow { own, work }, now, does);
@@ -214,6 +258,20 @@ impl App {
             } => self.heard_of_host(question, answer, own, now, does),
         }
         effects
+    }
+
+    fn make_report(&self, system: &Version, lines: &[String]) -> Report {
+        let connection = self.own.connection();
+        let host = connection.version().map(|version| report::Host {
+            version,
+            is_silent: connection.is_silent(),
+            agents: &self.menus().agents,
+        });
+        let mut report = Report::new(system, &self.language, host.as_ref(), lines);
+        if let Some(last) = &self.report {
+            report.include_log(last.has_log());
+        }
+        report
     }
 
     /// macOS waits for this answer, so it is not an [`Event`].
@@ -1057,5 +1115,82 @@ mod tests {
         let does = trial.on(Event::Did(Action::CancelDeparture));
         assert!(does.contains(&"Depart { wish: None }".into()), "{does:?}");
         assert!(does.contains(&"ForgetUpdate".into()), "{does:?}");
+    }
+
+    impl Trial {
+        /// The window for it opens with this.
+        fn report(&mut self) -> String {
+            let asked = self.app.on(Event::Reports, self.now);
+            assert!(
+                matches!(asked[..], [Effect::Wire(Order::LookBack(time))] if time == report::LOOKS_BACK)
+            );
+            let noted = Event::Noted {
+                system: Version::of("26.3"),
+                lines: vec!["a line".into()],
+            };
+            match &self.app.on(noted, self.now)[..] {
+                [Effect::OpenReport(report)] => report.text.clone(),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_copied_of_a_report_is_what_the_user_sees() {
+        let mut trial = Trial::connected();
+        let whole = trial.report();
+        assert!(
+            whole.contains("\nHost: 1\n") && whole.contains("a line"),
+            "{whole}"
+        );
+        let copied = |trial: &mut Trial, opens| {
+            let copies = Event::Did(Action::CopyReport { opens });
+            let mut done = trial.app.on(copies, trial.now).into_iter();
+            let Some(Effect::Copy(text)) = done.next() else {
+                panic!("nothing is copied")
+            };
+            (text, done.map(|one| format!("{one:?}")).collect::<Vec<_>>())
+        };
+        assert_eq!(copied(&mut trial, false), (whole, vec![]));
+        let leaves_out = Event::Did(Action::IncludeLog { on: false });
+        let done = trial.app.on(leaves_out, trial.now);
+        let [Effect::ShowReport(shown)] = &done[..] else {
+            panic!("{done:?}")
+        };
+        assert!(
+            !shown.has_log && !shown.text.contains("a line"),
+            "{shown:?}"
+        );
+        let opens = vec![
+            format!("OpenPage({:?})", report::PAGE),
+            "CloseReport".into(),
+        ];
+        assert_eq!(copied(&mut trial, true), (shown.text.clone(), opens));
+        assert_eq!(trial.report(), shown.text, "the choice stays");
+    }
+
+    #[test]
+    fn a_problem_can_be_reported_without_a_host_and_the_host_hears_nothing_of_it() {
+        let mut trial = Trial::new();
+        assert!(
+            trial
+                .report()
+                .contains("\nHost: not connected\nAgents: unknown\n")
+        );
+        let mut trial = Trial::connected();
+        trial.report();
+        for action in [
+            Action::IncludeLog { on: true },
+            Action::CopyReport { opens: true },
+            Action::CloseReport,
+        ] {
+            let done = trial.app.on(Event::Did(action), trial.now);
+            assert!(
+                !done.iter().any(|one| matches!(one, Effect::Wire(_))),
+                "{done:?}"
+            );
+        }
+        trial.lose();
+        assert!(trial.report().contains("not connected"));
     }
 }

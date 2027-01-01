@@ -8,10 +8,11 @@
 
 mod book;
 mod entry;
+mod known;
 
 use std::fmt::Display;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
@@ -97,6 +98,12 @@ pub fn could_not_for(what: &'static str, why: impl Display) {
 pub fn refused(what: &'static str, why: Option<&'static str>, who: impl Display) {
     let words = format_args!("refused {what} to {who}");
     tell(Entry::Refused { what, why }, words);
+}
+
+/// What the app and its hosts noted in `folder` from `at` on, without any line that none of them
+/// writes. Reads the disk.
+pub fn since(folder: &Path, at: SystemTime) -> Vec<String> {
+    book::since(folder, at)
 }
 
 /// Notes what may be the last of this process, and waits a moment until it is on the disk.

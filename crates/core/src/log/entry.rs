@@ -346,14 +346,19 @@ pub(super) fn date(at: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// One line of the log.
-pub(super) fn line(at: SystemTime, process: u32, entry: &Entry) -> String {
+/// As `2027-01-31T06:41:02.114Z`: a later one comes after it as a text too.
+pub(super) fn stamp(at: SystemTime) -> String {
     let time = since_1970(at);
     let second = time.as_secs() % DAY;
     let (hour, minute) = (second / 3600, second / 60 % 60);
     let (second, part) = (second % 60, time.subsec_millis());
     let date = date(at);
-    format!("{date}T{hour:02}:{minute:02}:{second:02}.{part:03}Z {process} {entry}\n")
+    format!("{date}T{hour:02}:{minute:02}:{second:02}.{part:03}Z")
+}
+
+/// One line of the log.
+pub(super) fn line(at: SystemTime, process: u32, entry: &Entry) -> String {
+    format!("{} {process} {entry}\n", stamp(at))
 }
 
 /// Whether the process that wrote these lines last did not say that it ends.
@@ -391,6 +396,7 @@ fn civil(days: u64) -> (u64, u64, u64) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::known::known;
     use super::*;
     use crate::agent::AgentId;
     use crate::id::new_id;
@@ -413,6 +419,17 @@ mod tests {
                     system: Version::of("26.3"),
                 },
                 "began version=0.1.0 macos=26.3",
+            ),
+            (Entry::Vanished, "vanished"),
+            (Entry::Ended, "ended"),
+            (Entry::DayIsFull, "day-is-full"),
+            (Entry::Again { times: 2 }, "again times=2"),
+            (
+                Entry::LeftOut {
+                    entries: 4,
+                    had_no_room: true,
+                },
+                "left-out entries=4 disk-full=true",
             ),
             (Entry::Failed { fault }, "failed kind=StorageFull"),
             (
@@ -485,6 +502,7 @@ mod tests {
             let time = at(1_798_785_662) + Duration::from_millis(114);
             let line = line(time, 7, &entry);
             assert_eq!(line, format!("2027-01-01T06:41:02.114Z 7 {text}\n"));
+            assert!(known(line.trim_end()).is_some(), "{line}");
             assert!(
                 !line.contains("Users") && !line.contains("secret"),
                 "{line}"

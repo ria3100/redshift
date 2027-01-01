@@ -53,4 +53,5 @@ menu-minimize = しまう
 menu-zoom = 拡大／縮小
 menu-help = ヘルプ
 menu-open-help = { $app } の使い方
+menu-report = 問題を報告…
 menu-show-logs = 記録を Finder に表示

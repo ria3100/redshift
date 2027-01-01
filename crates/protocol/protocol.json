@@ -70,6 +70,7 @@
         "closeMemory": {
           "sheet": "text"
         },
+        "closeReport": {},
         "closeSchedule": {
           "sheet": "text"
         },
@@ -99,6 +100,9 @@
         },
         "copyFolder": {
           "session": "text"
+        },
+        "copyReport": {
+          "opens": "bool"
         },
         "decide": {
           "approval": "text",
@@ -160,6 +164,9 @@
         },
         "forceStop": {
           "session": "text"
+        },
+        "includeLog": {
+          "on": "bool"
         },
         "keepSession": {
           "pull": "u32",
@@ -1221,6 +1228,13 @@
         "total": "u32"
       }
     },
+    "FoundAgent": {
+      "fields": {
+        "isMissing": "bool",
+        "name": "text",
+        "version": "text?"
+      }
+    },
     "FoundAt": {
       "fields": {
         "below": "u64",
@@ -1521,6 +1535,7 @@
     },
     "Menus": {
       "fields": {
+        "agents": "[FoundAgent]",
         "hasBeside": "bool",
         "isShared": "bool",
         "othersWait": "bool",
@@ -2048,6 +2063,13 @@
         "screens": "u64",
         "sharing": "Sharing?",
         "work": "Work"
+      }
+    },
+    "ReportSnapshot": {
+      "fields": {
+        "hasLog": "bool",
+        "hours": "u32",
+        "text": "text"
       }
     },
     "Revision": {

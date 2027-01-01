@@ -24,6 +24,7 @@ use crate::questions::{Asked, Current};
 pub enum Command {
     OpenLicenses,
     OpenHelp,
+    ReportProblem,
     ShowLogs,
     OpenSettings,
     QuitAndStop,
@@ -456,6 +457,7 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
     let is_enabled = match command {
         Command::OpenLicenses
         | Command::OpenHelp
+        | Command::ReportProblem
         | Command::ShowLogs
         | Command::OpenSettings
         | Command::QuitAndStop
@@ -632,7 +634,10 @@ fn send_next_queued(selected: &Selected) -> Vec<Action> {
 
 impl Command {
     fn needs_no_host(&self) -> bool {
-        matches!(self, Self::OpenLicenses | Self::OpenHelp | Self::ShowLogs)
+        matches!(
+            self,
+            Self::OpenLicenses | Self::OpenHelp | Self::ReportProblem | Self::ShowLogs
+        )
     }
 
     /// Its result is in the window, which may be closed.
@@ -776,6 +781,7 @@ impl Command {
             // The window does these, or `actions` did.
             Self::OpenLicenses
             | Self::OpenHelp
+            | Self::ReportProblem
             | Self::ShowLogs
             | Self::OpenSettings
             | Self::QuitAndStop
@@ -858,10 +864,11 @@ mod tests {
     use crate::drafts::Drafts;
     use crate::questions::{Inquiry, Questions};
 
-    fn all() -> [Command; 67] {
+    fn all() -> [Command; 68] {
         [
             Command::OpenLicenses,
             Command::OpenHelp,
+            Command::ReportProblem,
             Command::ShowLogs,
             Command::OpenSettings,
             Command::QuitAndStop,
@@ -939,9 +946,10 @@ mod tests {
     ];
 
     /// Those that can be chosen whenever there is a connection.
-    const ALWAYS: [Command; 12] = [
+    const ALWAYS: [Command; 13] = [
         Command::OpenLicenses,
         Command::OpenHelp,
+        Command::ReportProblem,
         Command::ShowLogs,
         Command::OpenSettings,
         Command::QuitAndStop,
@@ -1065,7 +1073,12 @@ mod tests {
         trial.menus.projects = projects();
         trial.is_closed = true;
         for command in &all() {
-            let needs_none = [Command::OpenLicenses, Command::OpenHelp, Command::ShowLogs];
+            let needs_none = [
+                Command::OpenLicenses,
+                Command::OpenHelp,
+                Command::ReportProblem,
+                Command::ShowLogs,
+            ];
             let expected = Item::enabled(needs_none.contains(command));
             assert_eq!(trial.item(command), expected, "{command:?}");
         }
@@ -1534,6 +1547,7 @@ mod tests {
         let expected = [
             Command::OpenLicenses,
             Command::OpenHelp,
+            Command::ReportProblem,
             Command::ShowLogs,
             Command::QuitAndStop,
             Command::FindInChat,

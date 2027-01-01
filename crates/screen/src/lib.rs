@@ -29,6 +29,7 @@ pub mod pointer;
 pub mod questions;
 pub mod quitting;
 pub mod replica;
+pub mod report;
 mod screen;
 pub mod typing;
 pub mod wire;

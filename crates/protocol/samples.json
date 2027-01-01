@@ -156,6 +156,9 @@
     {"on":true,"type":"setSharing"},
     {"type":"openLoginItems"},
     {"type":"restartHost"},
+    {"on":true,"type":"includeLog"},
+    {"opens":true,"type":"copyReport"},
+    {"type":"closeReport"},
     {"session":"a","type":"resumeAfterLimit"},
     {"session":"a","type":"tryAtLimit"},
     {"session":"a","type":"cancelResume"},
@@ -441,6 +444,9 @@
   "Found": [
     {"text":"a","total":7,"at":{"number":7,"below":7,"column":7},"goes":true}
   ],
+  "FoundAgent": [
+    {"name":"a","version":"a","isMissing":true}
+  ],
   "FoundAt": [
     {"number":7,"below":7,"column":7}
   ],
@@ -692,7 +698,7 @@
     {"id":"a","bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"path":"a","pages":[{"file":"a","text":"a"}],"problem":"a"}
   ],
   "Menus": [
-    {"work":{"agents":7,"waiting":7,"runs":[],"stays":[],"shells":[],"hasOthers":true,"booked":7,"isUnsaved":true},"isShared":true,"projects":[{"id":"a","name":"a","path":"a","canBeRemoved":true}],"showsSchedules":true,"othersWait":true,"hasBeside":true,"selected":{"session":"a","project":"a","canFind":true,"isWorking":true,"isStopping":true,"canForceStop":true,"hasQueueOnHold":true,"nextQueued":null,"queueAwaitsReset":true,"canDeclineResume":true,"limitOffer":null,"canTry":true,"canContinue":true,"errand":null,"asksToGoOn":true,"isLost":true,"canUndo":true,"redo":null,"operations":[],"canRun":true,"runs":[],"runsAgain":[],"runsToQuote":[],"errands":[],"canDelete":true,"canMarkUnread":true,"isArchived":true,"canArchive":true,"archiveStops":true,"canRename":true,"hasFolder":true,"canReveal":true,"isSnoozed":true,"canSnooze":true,"isWatched":true,"canWatch":true,"offersWatch":true,"pushesItself":true,"canResumeWatch":true,"canRetryWatch":true,"hasPull":true,"merged":null,"steps":[],"setup":null}}
+    {"work":{"agents":7,"waiting":7,"runs":[],"stays":[],"shells":[],"hasOthers":true,"booked":7,"isUnsaved":true},"isShared":true,"projects":[{"id":"a","name":"a","path":"a","canBeRemoved":true}],"showsSchedules":true,"othersWait":true,"hasBeside":true,"selected":{"session":"a","project":"a","canFind":true,"isWorking":true,"isStopping":true,"canForceStop":true,"hasQueueOnHold":true,"nextQueued":null,"queueAwaitsReset":true,"canDeclineResume":true,"limitOffer":null,"canTry":true,"canContinue":true,"errand":null,"asksToGoOn":true,"isLost":true,"canUndo":true,"redo":null,"operations":[],"canRun":true,"runs":[],"runsAgain":[],"runsToQuote":[],"errands":[],"canDelete":true,"canMarkUnread":true,"isArchived":true,"canArchive":true,"archiveStops":true,"canRename":true,"hasFolder":true,"canReveal":true,"isSnoozed":true,"canSnooze":true,"isWatched":true,"canWatch":true,"offersWatch":true,"pushesItself":true,"canResumeWatch":true,"canRetryWatch":true,"hasPull":true,"merged":null,"steps":[],"setup":null},"agents":[{"name":"a","version":null,"isMissing":true}]}
   ],
   "MergeHurdle": [
     {"names":"a","type":"failed"},
@@ -919,6 +925,9 @@
   ],
   "Report": [
     {"screens":7,"work":{"agents":7,"waiting":7,"runs":[],"stays":[],"shells":[],"hasOthers":true,"booked":7,"isUnsaved":true},"sharing":{"on":true,"state":{"type":"ready"}}}
+  ],
+  "ReportSnapshot": [
+    {"text":"a","hasLog":true,"hours":7}
   ],
   "Revision": [
     {"id":"a","after":["a"]}
@@ -1200,7 +1209,7 @@
     {"ids":["a"],"type":"standing"},
     {"type":"callUser"},
     {"number":7,"why":{"type":"unknown"},"type":"refused"},
-    {"menus":{"work":{"agents":7,"waiting":7,"runs":[],"stays":[],"shells":[],"hasOthers":true,"booked":7,"isUnsaved":true},"isShared":true,"projects":[],"showsSchedules":true,"othersWait":true,"hasBeside":true,"selected":null},"type":"menus"},
+    {"menus":{"work":{"agents":7,"waiting":7,"runs":[],"stays":[],"shells":[],"hasOthers":true,"booked":7,"isUnsaved":true},"isShared":true,"projects":[],"showsSchedules":true,"othersWait":true,"hasBeside":true,"selected":null,"agents":[]},"type":"menus"},
     {"report":{"screens":7,"work":{"agents":7,"waiting":7,"runs":[],"stays":[],"shells":[],"hasOthers":true,"booked":7,"isUnsaved":true},"sharing":null},"type":"report"},
     {"shell":"a","what":{"number":7,"what":{"snapshot":"YQ==","hasHistory":true,"type":"whole"},"type":"display"},"type":"shell"},
     {"type":"lost"},

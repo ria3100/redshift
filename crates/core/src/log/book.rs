@@ -12,7 +12,8 @@ use std::time::{Duration, SystemTime};
 use redshift_os::files::{Opening as _, free_space, make_folders};
 
 use super::Who;
-use super::entry::{Entry, Version, date, is_cut_off, line};
+use super::entry::{Entry, Version, date, is_cut_off, line, stamp};
+use super::known::known;
 
 const DAY: Duration = Duration::from_hours(24);
 /// With today.
@@ -235,6 +236,27 @@ impl Book {
 fn open(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.append(true).create(true).private().open(path)
+}
+
+/// The whole lines of all files from `at` on, by their time, each with who wrote it.
+pub(super) fn since(folder: &Path, at: SystemTime) -> Vec<String> {
+    let (day, first) = (date(at), stamp(at));
+    let mut lines = Vec::new();
+    for file in files(folder) {
+        if file.date < day {
+            continue;
+        }
+        let bytes = std::fs::read(file.path).unwrap_or_default();
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            if let Some((time, rest)) = known(line)
+                && time >= first.as_str()
+            {
+                lines.push(format!("{time} {} {rest}", file.who.name()));
+            }
+        }
+    }
+    lines.sort_by(|one, other| one[..first.len()].cmp(&other[..first.len()]));
+    lines
 }
 
 struct Kept {
@@ -519,6 +541,41 @@ mod tests {
         std::fs::remove_dir_all(&above).unwrap();
         trial.book.note(at(0), ended(1));
         assert!(!above.exists());
+    }
+
+    #[test]
+    fn what_was_noted_since_then_is_in_the_order_of_time() {
+        let trial = Trial::new();
+        std::fs::create_dir(&trial.folder).unwrap();
+        for (name, text) in [
+            ("host-2026-12-30.log", "2026-12-31T23:00:00.000Z 1 ended\n"),
+            (
+                "host-2026-12-31.log",
+                "2026-12-31T11:59:59.999Z 1 ended\n2026-12-31T12:00:00.000Z 2 ended\n",
+            ),
+            (
+                "host-2027-01-01.log",
+                "2027-01-0\n\nmy secret\n2027-01-01T00:00:02.000Z 4 vanished\n\
+                 2027-01-01T00:00:02.000Z 4 wrote=secret\n2027-01-01T00:00:02.000Z 4 ended\n",
+            ),
+            (
+                "app-2027-01-01.log",
+                "2027-01-01T00:00:01.000Z 3 again times=1\n",
+            ),
+            ("notes-2027-01-01.log", "2027-01-01T00:00:01.000Z 5 ended\n"),
+        ] {
+            std::fs::write(trial.folder.join(name), text).unwrap();
+        }
+        let half_a_day = Duration::from_hours(12);
+        let lines = since(&trial.folder, at(0) - half_a_day);
+        let expected = [
+            "2026-12-31T12:00:00.000Z host 2 ended",
+            "2027-01-01T00:00:01.000Z app 3 again times=1",
+            "2027-01-01T00:00:02.000Z host 4 vanished",
+            "2027-01-01T00:00:02.000Z host 4 ended",
+        ];
+        assert_eq!(lines, expected);
+        assert_eq!(since(&trial.folder.join("none"), at(0)).len(), 0);
     }
 
     #[test]

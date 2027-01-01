@@ -6,7 +6,7 @@ The parts, the values and the rules for glass are in
 ## 1. Menus
 
 - The menu bar (`menu.rs`) is the catalog of every action. Its items go to `AppDelegate` through the responder chain.
-- Help is the last menu, which macOS gives its search field. Its items, like the licenses, work without a host: how to use Redshift, and its logs in the Finder.
+- Help is the last menu, which macOS gives its search field. Its items, like the licenses, work without a host: how to use Redshift, a report of a problem, and its logs in the Finder.
 - What is chosen below the message field (agent, model, thinking, permissions, workers, where to work) is in the Session
   menu too, as submenus with a mark at the current choice. They have no line of explanation, and those that cannot change
   now are dimmed. The host says what there is (`Setup` in `message.rs`, made by the same function as the chat's header), and `menus.rs`
