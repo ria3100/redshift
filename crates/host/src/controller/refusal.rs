@@ -74,6 +74,8 @@ impl State {
             Action::SendQueued { session, id, .. } => self
                 .without_queued(session, id)
                 .or_else(|| busy_unless(self.can_send_queued(session))),
+            Action::Bring { session, .. } => self.without_session(session),
+            Action::EditQueued { session, id } if self.is_held_back(session, id) => None,
             Action::EditQueued { session, id } | Action::RemoveQueued { session, id } => {
                 self.without_queued(session, id)
             }

@@ -873,6 +873,7 @@ pub(crate) fn carry_out(from: HostId, what: ToScreen<Shown>) {
         | ToScreen::Pong
         | ToScreen::Ping
         | ToScreen::Picture { .. }
+        | ToScreen::Brought { .. }
         | ToScreen::Kept { .. }
         | ToScreen::Draft { .. }
         | ToScreen::Ask { .. }

@@ -330,7 +330,7 @@ impl State {
         let live = self.lives.get(session);
         let input = live.map_or_default(|live| Input {
             busy: live.judges || live.publish.pushing,
-            unsent: !live.unheard.is_empty() || live.attaching > 0 || !live.held.is_empty(),
+            unsent: !live.unheard.is_empty() || !live.attaching.is_empty() || !live.held.is_empty(),
             // A text that was left behind does not hold up the watch.
             drafting: self.drafts.has_message(session) && is_seen,
             ..Input::default()

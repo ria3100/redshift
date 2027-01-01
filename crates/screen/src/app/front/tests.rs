@@ -17,6 +17,7 @@ use crate::machine;
 use crate::menus::{Command, List, Row};
 use crate::put_away::{KeysAt, Pressed};
 use crate::sidebar::tests::entries;
+use crate::wire::Way;
 
 const OWN: &str = "";
 
@@ -40,6 +41,10 @@ struct Trial {
     opened: Vec<String>,
     asked: Vec<(HostId, String)>,
     waits: Vec<(HostId, Look)>,
+    /// Whose bytes went to which machine: the image, by its data, or that no more of it goes.
+    images: Vec<(String, String)>,
+    /// The ID of each.
+    ids: Vec<(String, String)>,
     own_number: u64,
     numbers: Vec<(String, u64)>,
 }
@@ -93,6 +98,17 @@ fn says(text: &str) -> Action {
     }
 }
 
+fn pastes(data: &str) -> Action {
+    Action::AttachImage {
+        session: "late".into(),
+        data: data.into(),
+    }
+}
+
+fn pair(machine: &str, what: &str) -> (String, String) {
+    (machine.into(), what.into())
+}
+
 fn written(text: &str) -> Writing {
     Writing::Message {
         text: text.into(),
@@ -124,6 +140,8 @@ impl Trial {
             opened: Vec::new(),
             asked: Vec::new(),
             waits: Vec::new(),
+            images: Vec::new(),
+            ids: Vec::new(),
             own_number: 0,
             numbers: Vec::new(),
         };
@@ -264,10 +282,16 @@ impl Trial {
                 ..
             })) => self.numbers.push((destination, number)),
             Effect::Wire(Order::Machine(machine::Order::Send { number, message })) => {
-                let mut numbers = self.numbers.iter();
-                let (id, _) = numbers.find(|(_, it)| *it == number).unwrap();
-                assert_eq!(number, self.number(id), "on a connection that is gone");
-                self.sent.push((id.clone(), message));
+                let machine = self.machine_on(Way::Machine(number));
+                self.sent.push((machine, message));
+            }
+            Effect::Wire(Order::Bring { way, id, data }) => {
+                let data = data.to_string();
+                self.ids.push((data.clone(), id));
+                self.images.push((self.machine_on(way), data));
+            }
+            Effect::Wire(Order::StopBringing(way)) => {
+                self.images.push((self.machine_on(way), "stop".into()));
             }
             Effect::Wire(Order::LookSoon { at, look, .. }) => self.waits.push((at, look)),
             Effect::Pass { from, message } => match *message {
@@ -299,6 +323,25 @@ impl Trial {
             Effect::AskForHost { on, id, .. } => self.asked.push((on, id)),
             _ => {}
         }
+    }
+
+    fn machine_on(&self, way: Way) -> String {
+        let Way::Machine(number) = way else {
+            return OWN.into();
+        };
+        let mut numbers = self.numbers.iter();
+        let (id, _) = numbers.find(|(_, it)| *it == number).unwrap();
+        assert_eq!(number, self.number(id), "on a connection that is gone");
+        id.clone()
+    }
+
+    fn images(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.images)
+    }
+
+    fn id(&self, data: &str) -> String {
+        let id = self.ids.iter().find(|(of, _)| of == data);
+        id.unwrap().1.clone()
     }
 
     fn take_in(&mut self, on: HostId, number: u64, snapshots: Vec<Shown>) {
@@ -345,6 +388,7 @@ impl Trial {
                     Action::SelectSession { session } => format!("select {session}"),
                     Action::Send { text, .. } => format!("say {text}"),
                     Action::Decide { approval, .. } => format!("decide {approval}"),
+                    Action::Bring { session, .. } => format!("bring to {session}"),
                     action => format!("{action:?}"),
                 },
                 FromScreen::Write {
@@ -1222,4 +1266,66 @@ fn a_project_is_removed_on_its_machine() {
     let now = trial.now;
     let mut can = |command| trial.app.menu_item(command, false, now).is_enabled;
     assert_eq!([can(own), can(other)], [true, false]);
+}
+
+#[test]
+fn an_image_goes_only_to_the_machine_whose_session_it_is_for() {
+    let mut trial = Trial::new();
+    for machine in ["m", "n", OWN] {
+        trial.visit(machine, "late");
+        trial.told();
+        trial.act(machine, pastes(&format!("of {machine}")));
+        assert_eq!(trial.told(), [format!("{machine}: bring to late")]);
+        let sent = pair(machine, &format!("of {machine}"));
+        assert_eq!(trial.images(), [sent], "the others go on");
+    }
+    trial.act("m", pastes("next of m"));
+    assert_eq!(trial.images(), [], "one after another to a machine");
+
+    let (session, id) = ("late".into(), trial.id("of n"));
+    trial.act("n", Action::StopBringing { session, id });
+    assert_eq!(trial.images(), [pair("n", "stop")]);
+    let id = trial.id("of m");
+    trial.hear("n", ToScreen::Brought { id: id.clone() });
+    assert_eq!(trial.images(), [], "it is not of that machine");
+    trial.hear("m", ToScreen::Brought { id });
+    let goes_on = [pair("m", "stop"), pair("m", "next of m")];
+    assert_eq!(trial.images(), goes_on);
+}
+
+#[test]
+fn an_image_that_was_cut_off_goes_again_on_the_next_connection() {
+    let mut trial = Trial::new();
+    trial.visit("m", "late");
+    trial.act("m", pastes("a"));
+    let first = trial.id("a");
+    trial.lose("m");
+    trial.images();
+    trial.told();
+
+    trial.act("m", pastes("b"));
+    assert_eq!((trial.told(), trial.images()), (vec![], vec![]));
+    let not_connected = NotDone::NotConnected.words().unwrap();
+    assert_eq!(trial.not_done, [(host("m"), not_connected)]);
+
+    trial.ids.clear();
+    trial.connect_again("m");
+    let told = trial.told();
+    let count = told.iter().filter(|it| *it == "m: bring to late").count();
+    assert_eq!(count, 1, "{told:?}");
+    assert_eq!(trial.images(), [pair("m", "a")]);
+    assert_eq!(trial.id("a"), first);
+}
+
+#[test]
+fn an_image_that_is_not_wanted_any_more_while_its_machine_is_away_does_not_go_again() {
+    let mut trial = Trial::new();
+    trial.visit("m", "late");
+    trial.act("m", pastes("a"));
+    trial.lose("m");
+    trial.images();
+    let (session, id) = ("late".into(), trial.id("a"));
+    trial.act("m", Action::StopBringing { session, id });
+    trial.connect_again("m");
+    assert_eq!(trial.images(), []);
 }

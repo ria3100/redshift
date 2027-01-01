@@ -96,11 +96,9 @@ pub enum Heard<R> {
     Closed,
 }
 
-type Make<S> = Box<dyn FnOnce() -> S + Send>;
-
 /// What the sending thread gets.
 enum Post<S> {
-    Send(Way, Make<S>),
+    Send(Way, S),
     /// For [`Way::Bulk`]. `None` if it cannot be sent.
     Bulk(Option<Sealed>),
     /// To look at the [`Flow`].
@@ -134,10 +132,10 @@ enum Turn {
 struct Waiting<S> {
     from: Receiver<Post<S>>,
     flow: Arc<Flow>,
-    first: VecDeque<Make<S>>,
-    beside: VecDeque<Make<S>>,
+    first: VecDeque<S>,
+    beside: VecDeque<S>,
     /// With how much was put beside until then, if it goes after that.
-    in_order: VecDeque<(Option<u64>, Make<S>)>,
+    in_order: VecDeque<(Option<u64>, S)>,
     bulk: VecDeque<Sealed>,
     /// How much was ever put beside, and how much of it was sent.
     put_beside: u64,
@@ -180,22 +178,22 @@ impl<S: Serialize + Sent> Waiting<S> {
     }
 
     fn put(&mut self, post: Post<S>) {
-        let (way, make) = match post {
-            Post::Send(way, make) => (way, make),
+        let (way, message) = match post {
+            Post::Send(way, message) => (way, message),
             Post::Bulk(Some(sealed)) => return self.bulk.push_back(sealed),
             Post::Bulk(None) => return self.unsent += 1,
             Post::Look => return self.flow.look(),
         };
         match way {
-            Way::First => self.first.push_back(make),
+            Way::First => self.first.push_back(message),
             Way::Beside => {
                 self.put_beside += 1;
-                self.beside.push_back(make);
+                self.beside.push_back(message);
             }
-            Way::InOrder => self.in_order.push_back((None, make)),
-            Way::Last => self.in_order.push_back((Some(self.put_beside), make)),
+            Way::InOrder => self.in_order.push_back((None, message)),
+            Way::Last => self.in_order.push_back((Some(self.put_beside), message)),
             Way::Bulk => {
-                let sealed = bulk(&make(), self.limit);
+                let sealed = bulk(&message, self.limit);
                 self.flow.add(sealed.as_ref().map_or(0, Sealed::rest));
                 self.put(Post::Bulk(sealed));
             }
@@ -281,8 +279,8 @@ impl<S: Serialize + Sent> Waiting<S> {
             self.unsent -= 1;
             return Ok(false);
         }
-        if let Some(make) = self.first.pop_front() {
-            let sealed = self.seal(Way::First, make);
+        if let Some(message) = self.first.pop_front() {
+            let sealed = self.seal(Way::First, &message);
             return sealed.map_or(Ok(false), |mut sealed| {
                 sealed.send_piece(to)?;
                 Ok(true)
@@ -294,12 +292,12 @@ impl<S: Serialize + Sent> Waiting<S> {
         self.last = turn;
         let begun = self.begun(turn).take();
         let sealed = begun.or_else(|| {
-            let (way, make) = match turn {
+            let (way, message) = match turn {
                 Turn::Bulk => return self.bulk.pop_front(),
                 Turn::Beside => (Way::Beside, self.beside.pop_front()?),
                 Turn::InOrder => (Way::InOrder, self.in_order.pop_front()?.1),
             };
-            self.seal(way, make)
+            self.seal(way, &message)
         });
         let mut is_done = true;
         let is_sealed = sealed.is_some();
@@ -320,9 +318,8 @@ impl<S: Serialize + Sent> Waiting<S> {
     }
 
     /// `None` if it cannot be sent, or not yet.
-    fn seal(&mut self, way: Way, make: Make<S>) -> Option<Sealed> {
-        let value = make();
-        let sealed = Sealed::new(&value, way.lane(), self.limit)?;
+    fn seal(&mut self, way: Way, value: &S) -> Option<Sealed> {
+        let sealed = Sealed::new(value, way.lane(), self.limit)?;
         self.is_open |= value.opens();
         (self.is_open || !sealed.is_large()).then_some(sealed)
     }
@@ -447,14 +444,7 @@ impl<S: Serialize + Sent + Send + 'static> Link<S> {
     pub fn send(&self, message: S) {
         let way = message.way();
         // If the connection ended, that is heard.
-        let _ = self
-            .waiting
-            .send(Post::Send(way, Box::new(move || message)));
-    }
-
-    /// `make` runs on the link's thread, and everything waits for it. What it makes goes in order.
-    pub fn send_made(&self, make: impl FnOnce() -> S + Send + 'static) {
-        let _ = self.waiting.send(Post::Send(Way::InOrder, Box::new(make)));
+        let _ = self.waiting.send(Post::Send(way, message));
     }
 
     /// Ends the connection, and waits until what was sent before has left. Not longer than
@@ -496,7 +486,7 @@ impl<S> Outlet<S> {
 
 impl<S: Serialize + Sent + Send + 'static> Outlet<S> {
     pub fn send(&self, message: S) {
-        self.post(Post::Send(message.way(), Box::new(move || message)));
+        self.post(Post::Send(message.way(), message));
     }
 
     /// Sends it as [`Way::Bulk`], and waits for that as long as much else of it waits: for a thread
@@ -561,11 +551,7 @@ mod tests {
     fn order(all: &[Said]) -> Vec<String> {
         let (to, from) = channel();
         for text in all {
-            let make: Make<Said> = Box::new({
-                let text = text.clone();
-                move || text
-            });
-            to.send(Post::Send(text.way(), make)).unwrap();
+            to.send(Post::Send(text.way(), text.clone())).unwrap();
         }
         let flow = Arc::new(Flow::new());
         let mut waiting = Waiting::new(from, flow.clone(), 1 << 20);
@@ -810,12 +796,8 @@ mod tests {
         let (one, other) = UnixStream::pair().unwrap();
         let (here, _heard) = link(&one, LIMITS);
         let (_there, heard) = link(&other, LIMITS);
-        here.send_made(|| {
-            std::thread::sleep(Duration::from_millis(20));
-            "0".into()
-        });
         // More than the socket holds.
-        for number in 1..200 {
+        for number in 0..200 {
             here.send(Said(format!("{number}{}", " ".repeat(10_000))));
         }
         drop(here);

@@ -761,6 +761,13 @@ redshift_shape::contract! {
                 session: String,
                 path: String,
             },
+            /// Bytes of what [`Action::Bring`] told of, from `at` on and in order. There are `of` in all.
+            Portion {
+                id: String,
+                at: u64,
+                of: u64,
+                data: Bytes,
+            },
             /// Something from the host could not be read. The screen watches its shells anew.
             Lost,
             /// About the shell with this ID.
@@ -822,6 +829,11 @@ redshift_shape::contract! {
             Picture {
                 path: String,
                 data: Option<Bytes>,
+            },
+            /// Nothing more is needed of what [`Action::Bring`] told of: it goes with the message, or the
+            /// snapshot tells why it does not.
+            Brought {
+                id: String,
             },
             /// The [`Revision`] with this ID is saved. If it came with something that was sent, so is that.
             Kept {
@@ -1181,6 +1193,7 @@ impl Sent for FromScreen {
         match self {
             Self::Ping | Self::Pong => Way::First,
             Self::Shell { .. } => Way::Beside,
+            Self::Portion { .. } => Way::Bulk,
             // The host lets go of the connection then.
             Self::Leave | Self::Bye => Way::Last,
             _ => Way::InOrder,

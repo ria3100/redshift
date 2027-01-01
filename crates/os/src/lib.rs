@@ -43,7 +43,7 @@ pub mod computer {
 /// Reads images and makes them smaller.
 pub mod image {
     pub use crate::system::image::{
-        FOR_AGENT, FOR_CHAT, Limits, fitted, icon, image_at, image_in, pixels,
+        FOR_AGENT, FOR_CHAT, Limits, fits, fitted, icon, image_at, image_in, pixels,
     };
 }
 

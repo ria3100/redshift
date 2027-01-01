@@ -14,6 +14,7 @@ use redshift_protocol::message::{Answer, FromScreen, Menus, Revision, Shown, ToS
 
 use crate::app::{Effect, Event, Look};
 use crate::asking::Asking;
+use crate::bringing::{self, Bringing};
 use crate::drafts::{Came, Drafts, Key, PAUSE};
 use crate::guard::{self, Guard};
 use crate::hosts::HostId;
@@ -23,9 +24,9 @@ use crate::not_done::NotDone;
 use crate::pictures::{self, Pictures};
 use crate::put_away::{self, Pressed, PutAway};
 use crate::questions::{Asked, Questions};
-use crate::wire::Order;
+use crate::wire::{Order, Way};
 
-/// Bytes of an action besides an image.
+/// Bytes of an envelope besides the action.
 const ACTION_ROOM: usize = 4096;
 
 /// How often the user did what the host of another machine answers with something for this Mac.
@@ -61,15 +62,6 @@ impl Awaited {
     }
 }
 
-/// How a host is sent something.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Way {
-    /// That of this Mac. Without a connection it is dropped.
-    Own,
-    /// On this connection with another machine.
-    Machine(u64),
-}
-
 #[expect(clippy::struct_excessive_bools, reason = "each is another fact")]
 pub(crate) struct Screen {
     host: HostId,
@@ -87,6 +79,7 @@ pub(crate) struct Screen {
     shown_guard: Option<GuardState>,
     asking: Asking,
     pictures: Pictures,
+    bringing: Bringing,
     /// As the host told of them last.
     menus: Menus,
     put_away: PutAway,
@@ -126,6 +119,7 @@ impl Screen {
             shown_guard: None,
             asking: Asking::default(),
             pictures: Pictures::default(),
+            bringing: Bringing::default(),
             menus: Menus::default(),
             put_away: PutAway::default(),
             has_window: false,
@@ -248,6 +242,19 @@ impl Screen {
         }
     }
 
+    fn do_bringing(&self, all: impl IntoIterator<Item = bringing::Does>, does: &mut Vec<Effect>) {
+        for one in all {
+            match (one, self.way) {
+                (bringing::Does::Tell(message), _) => self.say(message, does),
+                (bringing::Does::Bring { id, data }, Some(way)) => {
+                    does.push(Order::Bring { way, id, data }.into());
+                }
+                (bringing::Does::Stop, Some(way)) => does.push(Order::StopBringing(way).into()),
+                (_, None) => {}
+            }
+        }
+    }
+
     /// Has the host select the session that it may not have any more. Returns the number of that.
     pub(crate) fn select_again(&mut self, session: &str, does: &mut Vec<Effect>) -> u32 {
         let number = self.next_action();
@@ -299,6 +306,12 @@ impl Screen {
         for message in again {
             self.say(message, does);
         }
+        let acted = &mut self.acted;
+        let images = self.bringing.again(|| {
+            *acted = acted.wrapping_add(1);
+            *acted
+        });
+        self.do_bringing(images, does);
         self.look_at_drafts_soon(does);
         let again = self.pictures.again();
         self.do_pictures(again, does);
@@ -353,7 +366,13 @@ impl Screen {
                 if number != 0 {
                     self.show_not_done(NotDone::Refused(why), does);
                     self.put_back(number, does);
+                    let images = self.bringing.refused(number);
+                    self.do_bringing(images, does);
                 }
+            }
+            ToScreen::Brought { id } => {
+                let images = self.bringing.ended(&id);
+                self.do_bringing(images, does);
             }
             ToScreen::ShowFile { .. } if self.is_far => {
                 let (what, why) = ("a file of another machine", None);
@@ -476,20 +495,19 @@ impl Screen {
             }
         }
         match action {
-            Action::AttachImage { session, data }
-                if self.way == Some(Way::Own) && data.len() > FROM_SCREEN - ACTION_ROOM =>
-            {
+            Action::AttachImage { .. } if self.way.is_none() => {
+                self.show_not_done(NotDone::NotConnected, does);
+            }
+            Action::AttachImage { session, data } => {
                 let number = self.next_action();
-                does.push(
-                    Order::SendPicture {
-                        number,
-                        session,
-                        data,
-                    }
-                    .into(),
-                );
+                let images = self.bringing.add(number, (session, data), self.is_welcome);
+                self.do_bringing(images, does);
             }
             action => {
+                if let Action::StopBringing { id, .. } = &action {
+                    let images = self.bringing.ended(id);
+                    self.do_bringing(images, does);
+                }
                 let number = self.next_action();
                 let sent = self.send_writing(number, &action, now, does);
                 let is_large = || sent.is_some() || self.way != Some(Way::Own);

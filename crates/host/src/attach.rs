@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use redshift_core::id::new_id;
 use redshift_core::timeline::Attachment;
-use redshift_os::image::{FOR_AGENT, FOR_CHAT, fitted, image_at, image_in};
+use redshift_os::image::{FOR_AGENT, FOR_CHAT, fits, fitted, image_at, image_in};
 use redshift_os::on_main;
 
 /// Files with one message.
@@ -67,6 +67,10 @@ fn attach(source: &Source, folder: &Path) -> Result<Attachment, String> {
         Source::Image(bytes) => {
             let name = tr!("attach-pasted");
             let image = image_in(bytes).ok_or_else(|| name.clone())?;
+            // The screen made it so before it sent it.
+            if let Some(extension) = fits(&image, bytes.len(), &FOR_AGENT) {
+                return keep(name, bytes, extension, folder);
+            }
             (name, Some(image))
         }
     };
@@ -81,8 +85,16 @@ fn attach(source: &Source, folder: &Path) -> Result<Attachment, String> {
         });
     };
     let (bytes, extension) = fitted(&image, &FOR_AGENT).ok_or_else(|| name.clone())?;
+    keep(name, &bytes, extension, folder)
+}
+
+fn keep(name: String, image: &[u8], extension: &str, folder: &Path) -> Result<Attachment, String> {
     let path = folder.join(format!("{}.{extension}", new_id()));
-    std::fs::write(&path, bytes).map_err(|_| name.clone())?;
+    if std::fs::write(&path, image).is_err() {
+        // What was written of it is of no use.
+        let _ = std::fs::remove_file(&path);
+        return Err(name);
+    }
     Ok(Attachment {
         name,
         path,
@@ -135,6 +147,21 @@ mod tests {
         let all = pixels(&source).unwrap();
         let png_width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
         (i64::from(png_width), all / i64::from(png_width))
+    }
+
+    #[test]
+    fn a_brought_image_that_is_small_enough_is_kept_as_it_came() {
+        let folder = std::env::temp_dir().join(format!("redshift-attach-{}", new_id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let png = fitted(&image_in(&bitmap(30, 20)).unwrap(), &FOR_AGENT);
+        let (png, _) = png.unwrap();
+        let copy = attach(&Source::Image(png.clone()), &folder).unwrap();
+        assert_eq!(std::fs::read(&copy.path).unwrap(), png);
+        let copy = attach(&Source::Image(bitmap(30, 20)), &folder).unwrap();
+        assert_eq!(kind_of(&copy.path), "image/png");
+        assert_eq!(size(&std::fs::read(&copy.path).unwrap()), (30, 20));
+        assert!(attach(&Source::Image(Vec::new()), &folder).is_err());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

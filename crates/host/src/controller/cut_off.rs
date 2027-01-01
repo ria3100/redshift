@@ -152,7 +152,7 @@ impl State {
         timeline.cut_off_at().is_some()
             && live.activity() == Activity::Idle
             && live.redo.is_none()
-            && live.attaching == 0
+            && live.attaching.is_empty()
             && live.held.is_empty()
             // Going on after that is asked about already.
             && entry.limit.is_none()

@@ -91,3 +91,34 @@ struct QueueList: View {
         return line ?? item.files.joined(separator: ", ")
     }
 }
+
+/// Messages that were sent and wait for their attachments.
+struct HeldList: View {
+    let items: [HeldItem]
+    let takeBack: (HeldItem) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(items, id: \.id) { row($0) }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func row(_ item: HeldItem) -> some View {
+        HStack(spacing: Spacing.standard) {
+            ProgressView().controlSize(.mini).frame(width: Sizing.icon).accessibilityHidden(true)
+            Text(L10n.attachWaiting)
+                .textRole(.caption)
+                .foregroundStyle(ColorRole.secondaryText)
+                .fixedSize()
+            Text(item.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "")
+                .textRole(.body)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(item.text)
+            Spacer(minLength: 0)
+            IconButton(L10n.attachTakeBack, symbol: "xmark") { takeBack(item) }
+        }
+        .frame(height: Sizing.row)
+    }
+}

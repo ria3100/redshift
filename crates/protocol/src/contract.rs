@@ -1151,6 +1151,23 @@ redshift_shape::contract! {
         is_image: bool,
     }
 
+    struct ComingItem {
+        id: String,
+        name: String,
+    }
+
+    struct MissingItem {
+        id: String,
+        /// What did not come, and why.
+        text: String,
+    }
+
+    /// [`Action::EditQueued`] puts it back into the message field.
+    struct HeldItem {
+        id: String,
+        text: String,
+    }
+
     /// Branches that a new worktree can begin at.
     struct BranchList {
         /// What the names have in them.
@@ -1279,6 +1296,12 @@ redshift_shape::contract! {
         quotes: Vec<QuoteItem>,
         /// Files that go with the next message.
         attachments: Vec<AttachmentItem>,
+        /// What is still on its way from this screen to go with them.
+        coming: Vec<ComingItem>,
+        /// What was to go with them and did not come.
+        missing: Vec<MissingItem>,
+        /// Messages that were sent and wait for what goes with them.
+        held: Vec<HeldItem>,
         /// The screen is on the machine that has the files.
         can_show_files: bool,
         completion: Option<CompletionList>,
@@ -2354,8 +2377,13 @@ redshift_shape::contract! {
         /// Lets the user choose files.
         ChooseFiles { session: String },
         Attach { session: String, paths: Vec<String> },
-        /// An image from the pasteboard, in Base64.
+        /// An image from the pasteboard, in Base64. Only for the app, which sends it with the next one.
         AttachImage { session: String, data: String },
+        /// An image comes from this screen to go with the message. Its bytes follow by themselves, and it
+        /// keeps the ID when it has to be sent again.
+        Bring { session: String, id: String },
+        /// The user does not want that any more, or saw that it did not come.
+        StopBringing { session: String, id: String },
         RemoveAttachment { session: String, path: String },
         /// Shows what is in a file that goes or went with a message.
         ShowAttachment { session: String, path: String },

@@ -6,16 +6,17 @@
 //! hosts, waiting. Nothing else here touches them.
 
 use std::process::Child;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use redshift_core::log::{self, Entry, Past, Version};
 use redshift_os::{after, soon};
-use redshift_protocol::contract::Action;
 use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
 use redshift_protocol::layout::Layout;
 use redshift_protocol::link::{Heard, Link};
 use redshift_protocol::marks;
-use redshift_protocol::message::{FromScreen, Shown, ToScreen};
+use redshift_protocol::message::{Bytes, FromScreen, Shown, ToScreen};
 use redshift_protocol::picture::small_enough;
 use redshift_protocol::place;
 use redshift_protocol::reach::{self, Peer, Reached, Refusal};
@@ -28,7 +29,19 @@ use crate::machine;
 
 mod machines;
 
+/// Bytes of an image that go at once. In Base64 they are one piece of the connection.
+const PORTION: usize = 24_000;
+
 use machines::Machines;
+
+/// How a host is sent something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// That of this Mac. Without a connection it is dropped.
+    Own,
+    /// On this connection with another machine. Once that is gone it is dropped.
+    Machine(u64),
+}
 
 /// What comes later, on the main thread.
 #[derive(Debug)]
@@ -61,12 +74,16 @@ pub enum Order {
     Launch,
     /// Without a connection it is dropped.
     Send(FromScreen),
-    /// An image that has to be made smaller first. What is sent later waits for it.
-    SendPicture {
-        number: u32,
-        session: String,
-        data: String,
+    /// The bytes of a pasted image in Base64, made small enough, for what the host was told of with
+    /// this ID. They go beside what is sent later, in the place of those of an image before on the same
+    /// connection.
+    Bring {
+        way: Way,
+        id: String,
+        data: Arc<str>,
     },
+    /// That one is not needed any more.
+    StopBringing(Way),
     Close,
     End(Who),
     /// Answered only if it cannot be done.
@@ -95,6 +112,8 @@ pub enum Order {
 
 pub struct Wire {
     link: Option<Link<FromScreen>>,
+    /// What goes on that.
+    image: Sending,
     /// The host of the last connection.
     host: Option<Peer>,
     /// The host of another build that there was no connection with.
@@ -105,10 +124,49 @@ pub struct Wire {
     post: fn(Post),
 }
 
+/// The bytes of an image on their way, if any. Dropping it ends that.
+#[derive(Default)]
+struct Sending {
+    is_enough: Arc<AtomicBool>,
+}
+
+impl Sending {
+    fn begin(link: &Link<FromScreen>, id: String, data: Arc<str>) -> Self {
+        let sending = Self::default();
+        let (outlet, is_enough) = (link.outlet(), sending.is_enough.clone());
+        let none = FromScreen::Portion {
+            id: id.clone(),
+            at: 0,
+            of: 0,
+            data: Bytes(Vec::new()),
+        };
+        let thread = std::thread::Builder::new().name("bring".into());
+        let begun = thread.spawn(move || {
+            let image = small_enough(&data);
+            send_portions(&id, &image, |portion| {
+                !is_enough.load(Ordering::Relaxed) && outlet.send_in_turn(portion)
+            });
+        });
+        if let Err(error) = begun {
+            log::could_not("start a thread", &error);
+            // The host then says that it did not come.
+            link.send(none);
+        }
+        sending
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.is_enough.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Wire {
     pub fn new(post: fn(Post)) -> Self {
         Self {
             link: None,
+            image: Sending::default(),
             host: None,
             other: None,
             child: None,
@@ -138,23 +196,20 @@ impl Wire {
                 Err(error) => return Some(Event::NotLaunched((&error).into())),
             },
             Order::Send(message) => self.send(message),
-            Order::SendPicture {
-                number,
-                session,
-                data,
-            } => {
-                if let Some(link) = &self.link {
-                    link.send_made(move || {
-                        let data = small_enough(data);
-                        FromScreen::Act {
-                            number,
-                            action: Box::new(Action::AttachImage { session, data }),
-                            sent: None,
-                        }
-                    });
+            Order::Bring { way, id, data } => match way {
+                Way::Own => {
+                    if let Some(link) = &self.link {
+                        self.image = Sending::begin(link, id, data);
+                    }
                 }
+                Way::Machine(number) => self.machines.bring(number, id, data),
+            },
+            Order::StopBringing(Way::Own) => self.image = Sending::default(),
+            Order::StopBringing(Way::Machine(number)) => self.machines.stop_bringing(number),
+            Order::Close => {
+                self.link = None;
+                self.image = Sending::default();
             }
-            Order::Close => self.link = None,
             Order::End(who) => {
                 if let Some(host) = self.peer(who) {
                     host.end();
@@ -239,6 +294,7 @@ impl Wire {
             },
         )?;
         self.link = Some(link);
+        self.image = Sending::default();
         self.host = Some(host.clone());
         Ok(host)
     }
@@ -311,11 +367,116 @@ impl Wire {
     }
 }
 
+/// Until `send` returns `false`. An empty image is one empty portion.
+fn send_portions(id: &str, image: &[u8], mut send: impl FnMut(&FromScreen) -> bool) {
+    let count = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
+    let mut at = 0;
+    loop {
+        let end = image.len().min(at + PORTION);
+        let portion = FromScreen::Portion {
+            id: id.to_owned(),
+            at: count(at),
+            of: count(image.len()),
+            data: Bytes(image[at..end].to_vec()),
+        };
+        if !send(&portion) || end == image.len() {
+            return;
+        }
+        at = end;
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream;
     use std::process::Command;
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, channel, sync_channel};
+
+    use redshift_protocol::message::Speaks;
 
     use super::*;
+
+    #[test]
+    fn an_image_goes_in_portions_that_say_where_they_belong() {
+        let sent = |length: usize, most: usize| {
+            let image: Vec<u8> = (0..length).map(|at| at.to_le_bytes()[0]).collect();
+            let mut all = Vec::new();
+            send_portions("i", &image, |portion| {
+                let FromScreen::Portion { at, of, data, .. } = portion else {
+                    panic!("{portion:?}");
+                };
+                let from = usize::try_from(*at).unwrap();
+                assert_eq!(usize::try_from(*of), Ok(length));
+                assert_eq!(data.0, image[from..from + data.0.len()]);
+                all.push((from, data.0.len()));
+                all.len() < most
+            });
+            all
+        };
+        assert_eq!(sent(0, 9), [(0, 0)]);
+        assert_eq!(sent(PORTION, 9), [(0, PORTION)]);
+        assert_eq!(sent(PORTION + 1, 9), [(0, PORTION), (PORTION, 1)]);
+        assert_eq!(sent(PORTION * 5, 2).len(), 2, "until it is enough");
+    }
+
+    #[test]
+    fn to_end_an_image_on_one_connection_leaves_that_on_another() {
+        const SIZE: usize = PORTION * 200;
+        // In Base64 these are that many zeros.
+        let data: Arc<str> = "AAAA".repeat(SIZE / 3).into();
+        let connect = || {
+            let (here, there) = UnixStream::pair().unwrap();
+            let link = Link::<FromScreen>::new(
+                &here,
+                (FROM_SCREEN, TO_SCREEN),
+                None,
+                |_| true,
+                |_: Heard<ToScreen<Shown>>| {},
+            );
+            let (came, comes) = channel();
+            // Takes no more until the test does.
+            let (goes_on, waits) = sync_channel::<()>(SIZE);
+            let waits = Mutex::new(waits);
+            let hear = move |what: Heard<FromScreen>| {
+                if let Heard::Message(FromScreen::Portion { data, .. }) = what {
+                    let _ = came.send(data.0.len());
+                    let _ = waits.lock().unwrap().recv();
+                }
+            };
+            let limits = (TO_SCREEN, FROM_SCREEN);
+            let host = Link::<ToScreen>::new(&there, limits, None, |_| true, hear);
+            let link = link.unwrap();
+            // Nothing large is taken before it.
+            link.send(FromScreen::Hello {
+                speaks: Speaks::own(),
+                version: String::new(),
+                language: String::new(),
+                key: String::new(),
+            });
+            (link, host.unwrap(), comes, goes_on)
+        };
+        let (one, _host, from_one, one_goes_on) = connect();
+        let (other, _other_host, from_other, other_goes_on) = connect();
+        let sending = Sending::begin(&one, "i".into(), data.clone());
+        let _other_sending = Sending::begin(&other, "i".into(), data);
+        let patience = Duration::from_secs(20);
+        let first = from_one.recv_timeout(patience).unwrap();
+        assert_eq!(from_other.recv_timeout(patience), Ok(PORTION));
+        drop(sending);
+        drop((one_goes_on, other_goes_on));
+        let rest = |from: &Receiver<usize>, size: usize| {
+            let mut came = PORTION;
+            while came < size
+                && let Ok(more) = from.recv_timeout(Duration::from_secs(1))
+            {
+                came += more;
+            }
+            came
+        };
+        assert_eq!(rest(&from_other, SIZE), SIZE);
+        assert!(first + rest(&from_one, SIZE) < SIZE);
+    }
 
     #[test]
     fn a_host_that_ended_is_not_taken_for_killed() {

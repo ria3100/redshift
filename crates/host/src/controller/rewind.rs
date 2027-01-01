@@ -20,6 +20,7 @@ use redshift_core::timeline::{Attachment, Item, Notice};
 use redshift_core::workspace::{Activity, Place, Session, message_with};
 use redshift_os::lock::SharedLock;
 
+use super::screen::ScreenId;
 use super::{State, now, refresh_soon, report_error, with, worktree_of};
 use crate::leftovers;
 use crate::operation::Stopping;
@@ -42,8 +43,8 @@ pub(crate) struct Redo {
     /// Why nothing came of it.
     pub(crate) problem: Option<String>,
     pub(crate) runs: bool,
-    /// What to go on with when files were read to attach.
-    held: Option<Said>,
+    /// What to go on with once what has these IDs is here.
+    held: Option<(Said, Vec<String>)>,
 }
 
 pub(crate) enum Purpose {
@@ -55,6 +56,12 @@ pub(crate) enum Purpose {
 }
 
 impl Redo {
+    /// It does not go on without what has this ID. Its text is still in the field.
+    pub(super) fn let_go_of(&mut self, id: &str) {
+        self.held
+            .take_if(|(_, awaits)| awaits.iter().any(|other| other == id));
+    }
+
     pub(super) fn new(purpose: Purpose, wanted: Option<Moment>, files: bool) -> Self {
         Self {
             id: new_id(),
@@ -354,6 +361,23 @@ impl State {
         });
     }
 
+    /// The same, once all is here that comes from the screen to go with the message.
+    pub(super) fn redo_with_files(&mut self, at: ScreenId, session: &str, said: Said) {
+        if self.can_redo(session)
+            && let Some(live) = self.lives.get_mut(session)
+        {
+            let awaits = live.coming_from(at);
+            if let Some(redo) = &mut live.redo
+                && !matches!(redo.purpose, Purpose::Undo)
+                && !awaits.is_empty()
+            {
+                redo.held = Some((said, awaits));
+                return;
+            }
+        }
+        self.redo(session, said);
+    }
+
     /// Does what was prepared: takes the session back and says that, or undoes it.
     pub(super) fn redo(&mut self, session: &str, said: Said) {
         if !self.can_redo(session) {
@@ -362,21 +386,16 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
-        let attaches = live.attaching > 0;
         let drafts = self.drafts.get(session);
         let has_files = drafts.is_some_and(|drafts| !drafts.attachments().is_empty());
         let again = drafts.and_then(|drafts| drafts.again.as_ref());
         let has_quotes = again.is_some_and(|again| !again.quotes.is_empty());
-        let says = !said.text.is_empty() || has_files || has_quotes || attaches;
+        let says = !said.text.is_empty() || has_files || has_quotes;
         let Some(redo) = &mut live.redo else {
             return;
         };
         let undoes = matches!(redo.purpose, Purpose::Undo);
         if !undoes && !says {
-            return;
-        }
-        if !undoes && attaches {
-            redo.held = Some(said);
             return;
         }
         let lock = if redo.files {
@@ -628,7 +647,15 @@ impl State {
 
     /// Goes on with what waited for files to be read.
     pub(super) fn go_on_with_redo(&mut self, session: &str) {
-        if let Some(said) = self.redo_mut(session).and_then(|redo| redo.held.take()) {
+        let waits = self.lives.get(session).is_some_and(|live| {
+            let held = live.redo.as_ref().and_then(|redo| redo.held.as_ref());
+            held.is_some_and(|(_, awaits)| live.awaits(awaits))
+        });
+        if waits {
+            return;
+        }
+        let held = self.redo_mut(session).and_then(|redo| redo.held.take());
+        if let Some((said, _)) = held {
             self.redo(session, said);
         }
     }

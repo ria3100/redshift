@@ -1138,7 +1138,8 @@ mod tests {
                     FromScreen::GiveBack { .. } => "give back".into(),
                     other => format!("{other:?}"),
                 },
-                Effect::Wire(Order::SendPicture { .. }) => "picture".into(),
+                Effect::Wire(Order::Bring { .. }) => "bring".into(),
+                Effect::Wire(Order::StopBringing(_)) => "stop bringing".into(),
                 Effect::Wire(Order::LookSoon { look, .. }) => format!("look {look:?}"),
                 Effect::Wire(order) => format!("{order:?}"),
                 Effect::Later(event) => match &**event {
@@ -1437,15 +1438,12 @@ mod tests {
     }
 
     #[test]
-    fn a_large_image_is_made_smaller_on_its_way() {
+    fn the_host_hears_of_an_image_before_what_is_sent_after_it() {
         let mut trial = Trial::connected();
-        let attach = |length| {
-            let session = "a".into();
-            let data = "a".repeat(length);
-            did(Action::AttachImage { session, data })
-        };
-        assert_eq!(trial.on(attach(100)), ["act"]);
-        assert_eq!(trial.on(attach(FROM_SCREEN)), ["picture"]);
+        let (session, data) = ("a".to_owned(), "a".to_owned());
+        let attach = Action::AttachImage { session, data };
+        assert_eq!(trial.on(did(attach.clone())), ["act", "bring"]);
+        assert_eq!(trial.on(did(attach)), ["act"]);
     }
 
     #[test]

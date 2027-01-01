@@ -14,6 +14,8 @@ private let nameWidth: CGFloat = 160
 /// Files that go, or went, with a message.
 struct AttachmentList: View {
     let files: [AttachmentItem]
+    /// Those that are still on their way.
+    var coming: [ComingItem] = []
     let session: String
     /// Those that the keys of the conversation go through, if they do.
     var row: RowModel?
@@ -21,6 +23,7 @@ struct AttachmentList: View {
     let show: ((AttachmentItem) -> Void)?
     /// Without it, the files stay.
     var remove: ((AttachmentItem) -> Void)?
+    var stop: (ComingItem) -> Void = { _ in }
 
     var body: some View {
         FlowRow(spacing: Spacing.standard) {
@@ -30,7 +33,39 @@ struct AttachmentList: View {
                     show: show.map { show in { show(file) } }, remove: remove.map { remove in { remove(file) } }
                 )
             }
+            ForEach(coming, id: \.id) { item in ComingChip(item: item) { stop(item) } }
         }
+    }
+}
+
+private struct ComingChip: View {
+    let item: ComingItem
+    let stop: () -> Void
+
+    var body: some View {
+        HStack(spacing: Spacing.standard) {
+            HStack(spacing: Spacing.standard) {
+                ProgressView().controlSize(.small)
+                    .frame(width: thumbnailSide, height: thumbnailSide)
+                    .background(Fill.hover)
+                    .clipShape(RoundedRectangle.rounded(Radius.row))
+                    .accessibilityHidden(true)
+                Text(item.name)
+                    .textRole(.caption)
+                    .foregroundStyle(ColorRole.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: nameWidth, alignment: .leading)
+                    .fixedSize()
+            }
+            .padding(.trailing, Spacing.standard)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L10n.attachOnWay(name: item.name))
+            IconButton(L10n.attachStop(name: item.name), symbol: "xmark", action: stop)
+        }
+        .padding(.trailing, Spacing.small)
+        .overlay { RoundedRectangle.rounded(Radius.row).stroke(Fill.border, lineWidth: 1) }
+        .help(L10n.attachOnWay(name: item.name))
     }
 }
 

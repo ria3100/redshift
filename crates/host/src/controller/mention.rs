@@ -37,6 +37,8 @@ pub(super) struct Outgoing {
     pub(super) then: Then,
     /// Names that two bots have and that the user meant neither with.
     plain: Vec<String>,
+    /// What came with it from its screen is here.
+    has_files: bool,
 }
 
 impl Outgoing {
@@ -46,6 +48,7 @@ impl Outgoing {
             waiting,
             then,
             plain: Vec::new(),
+            has_files: false,
         }
     }
 }
@@ -53,11 +56,14 @@ impl Outgoing {
 /// A message whose bots are all known, and agreed to where they are the project's.
 pub(super) struct Held {
     /// Where it was sent.
-    at: ScreenId,
+    pub(super) at: ScreenId,
     pub(super) waiting: Waiting,
     pub(super) when: When,
     known: Vec<BotRef>,
     plain: Vec<String>,
+    pub(super) has_files: bool,
+    /// The IDs of what it waits for.
+    pub(super) awaits: Vec<String>,
 }
 
 /// A message that waits until the user agreed to a bot.
@@ -337,6 +343,7 @@ impl State {
             waiting: held.waiting,
             then: Then::Say(held.when),
             plain: held.plain,
+            has_files: true,
         };
         self.say_or_redo(held.at, outgoing, held.known);
     }
@@ -353,6 +360,7 @@ impl State {
             waiting,
             then,
             plain,
+            has_files,
         } = outgoing;
         match then {
             Then::Say(when) => {
@@ -362,10 +370,12 @@ impl State {
                     when,
                     known,
                     plain,
+                    has_files,
+                    awaits: Vec::new(),
                 };
                 self.send(&session, held);
             }
-            Then::Redo => self.redo(&session, waiting.said),
+            Then::Redo => self.redo_with_files(at, &session, waiting.said),
         }
         self.save_workspace();
         self.save_drafts(&session);
@@ -735,12 +745,15 @@ mod tests {
     #[test]
     fn a_comment_with_such_a_name_that_comes_later_is_asked_about_too() {
         let twins = Twins::new();
-        on(|state| state.lives.get_mut("a").unwrap().attaching = 1);
+        on(|state| {
+            let files = super::super::bring::Coming::files("f".into(), AT);
+            state.lives.get_mut("a").unwrap().attaching.push(files);
+        });
         send("@Review");
         answer(OWN);
         assert_eq!((asked(), sent()), (None, vec![]), "its files are read");
         comment("@Review");
-        on(|state| state.attached(AT, "a", crate::attach::Attached::default()));
+        on(|state| state.attached(AT, "a", "f", crate::attach::Attached::default()));
         answer(OWN);
         assert_eq!(sent()[0].1, vec![twins.own(); 2]);
     }

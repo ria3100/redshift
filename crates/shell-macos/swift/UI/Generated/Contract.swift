@@ -1676,6 +1676,36 @@ nonisolated public struct AttachmentItem: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct ComingItem: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+nonisolated public struct MissingItem: Codable, Hashable, Sendable {
+    public var id: String
+    public var text: String
+
+    public init(id: String, text: String) {
+        self.id = id
+        self.text = text
+    }
+}
+
+nonisolated public struct HeldItem: Codable, Hashable, Sendable {
+    public var id: String
+    public var text: String
+
+    public init(id: String, text: String) {
+        self.id = id
+        self.text = text
+    }
+}
+
 nonisolated public struct BranchList: Codable, Hashable, Sendable {
     public var query: String
     public var items: [BranchItem]
@@ -1840,6 +1870,9 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var comments: UInt32
     public var quotes: [QuoteItem]
     public var attachments: [AttachmentItem]
+    public var coming: [ComingItem]
+    public var missing: [MissingItem]
+    public var held: [HeldItem]
     public var canShowFiles: Bool
     public var completion: CompletionList?
     public var branches: BranchList?
@@ -1862,7 +1895,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var isRecalled: Bool
     public var unsaved: String?
 
-    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, find: FindItem?, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, comments: UInt32, quotes: [QuoteItem], attachments: [AttachmentItem], canShowFiles: Bool, completion: CompletionList?, branches: BranchList?, pick: StartPick?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, retry: RetryItem?, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, takesMessage: Bool, canSendQueued: Bool, stop: StopItem?, departure: DepartureItem?, hearsWhileAsking: Bool, isRecalled: Bool, unsaved: String?) {
+    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, find: FindItem?, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, comments: UInt32, quotes: [QuoteItem], attachments: [AttachmentItem], coming: [ComingItem], missing: [MissingItem], held: [HeldItem], canShowFiles: Bool, completion: CompletionList?, branches: BranchList?, pick: StartPick?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, retry: RetryItem?, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, takesMessage: Bool, canSendQueued: Bool, stop: StopItem?, departure: DepartureItem?, hearsWhileAsking: Bool, isRecalled: Bool, unsaved: String?) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -1878,6 +1911,9 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.comments = comments
         self.quotes = quotes
         self.attachments = attachments
+        self.coming = coming
+        self.missing = missing
+        self.held = held
         self.canShowFiles = canShowFiles
         self.completion = completion
         self.branches = branches
@@ -6117,6 +6153,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case chooseFiles(session: String)
     case attach(session: String, paths: [String])
     case attachImage(session: String, data: String)
+    case bring(session: String, id: String)
+    case stopBringing(session: String, id: String)
     case removeAttachment(session: String, path: String)
     case showAttachment(session: String, path: String)
     case showFile(session: String, place: String)
@@ -6378,6 +6416,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .attach(session: try container.decode(String.self, forKey: .session), paths: try container.decode([String].self, forKey: .paths))
         case "attachImage":
             self = .attachImage(session: try container.decode(String.self, forKey: .session), data: try container.decode(String.self, forKey: .data))
+        case "bring":
+            self = .bring(session: try container.decode(String.self, forKey: .session), id: try container.decode(String.self, forKey: .id))
+        case "stopBringing":
+            self = .stopBringing(session: try container.decode(String.self, forKey: .session), id: try container.decode(String.self, forKey: .id))
         case "removeAttachment":
             self = .removeAttachment(session: try container.decode(String.self, forKey: .session), path: try container.decode(String.self, forKey: .path))
         case "showAttachment":
@@ -6893,6 +6935,14 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("attachImage", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(data, forKey: .data)
+        case let .bring(session, id):
+            try container.encode("bring", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(id, forKey: .id)
+        case let .stopBringing(session, id):
+            try container.encode("stopBringing", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(id, forKey: .id)
         case let .removeAttachment(session, path):
             try container.encode("removeAttachment", forKey: .type)
             try container.encode(session, forKey: .session)

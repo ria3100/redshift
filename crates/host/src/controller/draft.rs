@@ -448,7 +448,8 @@ impl State {
         let live = self.lives.get(session);
         is_plain
             && entry.is_some_and(|entry| !entry.adds_to_message())
-            && live.is_some_and(|live| live.attaching == 0 && live.exchange.inquiries.is_empty())
+            && live
+                .is_some_and(|live| live.attaching.is_empty() && live.exchange.inquiries.is_empty())
             && !self.is_removing(session)
     }
 
@@ -846,6 +847,7 @@ mod tests {
     use redshift_core::timeline::{Attachment, Item, Timeline};
     use redshift_core::workspace::{Look, message_with};
 
+    use super::super::bring::Coming;
     use super::super::mention::{Asking, Outgoing};
     use super::super::refusal::{act, take_back};
     use super::super::removal::Removal;
@@ -910,6 +912,12 @@ mod tests {
             drop(STATE.take());
             let _ = std::fs::remove_dir_all(&self.data);
         }
+    }
+
+    /// Files are read that the user added on the screen.
+    fn reads(state: &mut State, at: ScreenId) {
+        let files = Coming::files("f".into(), at);
+        state.lives.get_mut("a").unwrap().attaching.push(files);
     }
 
     fn on<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -1194,7 +1202,7 @@ mod tests {
         let app = App::new();
         hold_messages();
         on(|state| {
-            state.lives.get_mut("a").unwrap().attaching = 1;
+            reads(state, AT);
             state.write(AT, "a", message("one"), &revision("1", &[""]));
             state.send_written(AT, queues("one"), &revision("2", &["1"]));
         });
@@ -1331,7 +1339,7 @@ mod tests {
         let app = App::new();
         let redo = begin_redo();
         on(|state| {
-            state.lives.get_mut("a").unwrap().attaching = 1;
+            reads(state, AT);
             state.removals.push(Removal::begun("a"));
             let again = state.drafts.get("a").unwrap().again.as_ref().unwrap();
             let sent = revision("1", &[again.said.revision()]);
@@ -1344,7 +1352,7 @@ mod tests {
             state.send_written(AT, action, &sent);
             // The files are read now, and the session stays after all.
             state.removals.clear();
-            state.lives.get_mut("a").unwrap().attaching = 0;
+            state.lives.get_mut("a").unwrap().attaching.clear();
             state.go_on_with_redo("a");
             assert!(!state.is_rewinding("a"), "the user did not ask again");
         });
@@ -1354,6 +1362,43 @@ mod tests {
         save();
         app.start_again();
         assert_eq!(text(), "new", "also after a restart");
+    }
+
+    #[test]
+    fn a_message_to_start_over_with_waits_for_an_image_and_stays_without_it() {
+        for comes in [true, false] {
+            let app = App::new();
+            let redo = begin_redo();
+            on(|state| {
+                let session = || "a".to_owned();
+                for (at, id) in [(AT, "1"), (app.other, "2")] {
+                    let (session, id) = (session(), id.into());
+                    state.perform(at, Action::Bring { session, id });
+                }
+                let (text, mentions) = ("new".into(), Vec::new());
+                let session = session();
+                let action = Action::Redo {
+                    session,
+                    redo,
+                    text,
+                    mentions,
+                };
+                let again = state.drafts.get("a").unwrap().again.as_ref().unwrap();
+                let sent = revision("1", &[again.said.revision()]);
+                state.send_written(AT, action, &sent);
+                assert!(!state.is_rewinding("a"));
+                if comes {
+                    state.attached(AT, "a", "1", Attached::default());
+                } else {
+                    state.break_off_brings(AT);
+                }
+                assert_eq!(state.is_rewinding("a"), comes);
+                state.attached(app.other, "a", "2", Attached::default());
+                assert_eq!(state.is_rewinding("a"), comes);
+            });
+            let again = drafts(|drafts| drafts.again.as_ref().unwrap().said.value().text.clone());
+            assert_eq!(again, "new");
+        }
     }
 
     fn image(app: &App, name: &str) -> Attachment {
@@ -1614,11 +1659,11 @@ mod tests {
         hold_messages();
         let (first, second) = (app.bot("r", "Reviewer", 0), app.bot("c", "Critic", 0));
         let files_are_here = || {
-            on(|state| state.attached(AT, "a", Attached::default()));
+            on(|state| state.attached(AT, "a", "f", Attached::default()));
         };
         let send = |id, mark: &BotMention| {
             on(|state| {
-                state.lives.get_mut("a").unwrap().attaching = 1;
+                reads(state, AT);
                 let Action::Queue { session, text, .. } = queues("@Reviewer") else {
                     unreachable!()
                 };

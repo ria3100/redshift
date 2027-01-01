@@ -269,7 +269,7 @@ impl Departing {
 impl Live {
     fn has_other_work(&self) -> bool {
         self.judges
-            || self.attaching > 0
+            || !self.attaching.is_empty()
             || !self.held.is_empty()
             || self.publish.pushing
             || self.redo.as_ref().is_some_and(|redo| redo.runs)
@@ -406,7 +406,10 @@ mod tests {
         assert!(!app.goes_on());
         let cases: [Case; 5] = [
             ("an agent", |it| it.working_since = Some(1)),
-            ("files to attach", |it| it.attaching = 1),
+            ("files to attach", |it| {
+                let files = super::super::bring::Coming::files("f".into(), ScreenId::WINDOW);
+                it.attaching.push(files);
+            }),
             ("a push", |it| it.publish.pushing = true),
             ("what the watch left", |it| it.judges = true),
             ("starting over", |it| it.redo = Some(redo())),

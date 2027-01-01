@@ -13,7 +13,7 @@ use redshift_core::log::{self, Unusable};
 use redshift_shape::is_unknown;
 use serde::Serialize;
 
-/// Bytes of what a screen sends, with a pasted image.
+/// Bytes of what a screen sends, with a long text.
 pub const FROM_SCREEN: usize = 32 << 20;
 /// Bytes of what the host sends, with a whole conversation or many changes.
 pub const TO_SCREEN: usize = 256 << 20;

@@ -13,6 +13,7 @@ pub mod attention;
 mod awake;
 pub(crate) mod bots;
 mod branches;
+pub mod bring;
 mod clearing;
 mod cut_off;
 pub(crate) mod delegation;
@@ -95,6 +96,7 @@ use redshift_os::{after, on_main};
 use self::agents::{Agents, can_be_bot};
 use self::awake::Awake;
 use self::bots::Bots;
+use self::bring::Coming;
 use self::delegation::{Ended, delegation_of};
 pub use self::departure::{depart, in_use, user_acted, work};
 use self::draft::Drafting;
@@ -192,9 +194,9 @@ pub(crate) struct Live {
     unheard: Vec<Message>,
     /// The position of the first thing that the agent was told in the turn.
     said_from: usize,
-    /// Times that files are being read to attach.
-    attaching: usize,
-    /// Said by the user while files were being read; sent with them.
+    /// What is on its way to go with a message.
+    attaching: Vec<Coming>,
+    /// Said by the user while something was; sent with it.
     held: Vec<Held>,
     /// The tree of the session's folder before the request.
     before: Option<String>,
@@ -960,7 +962,8 @@ impl State {
             | Action::Decide { .. }) => self.attend(at, action),
             action @ (Action::Complete { .. }
             | Action::Attach { .. }
-            | Action::AttachImage { .. }
+            | Action::Bring { .. }
+            | Action::StopBringing { .. }
             | Action::RemoveAttachment { .. }
             | Action::AnswerQuestions { .. }
             | Action::SendQueued { .. }
@@ -1577,6 +1580,7 @@ impl State {
 
     /// Ends a removed session's agent and removes its data.
     fn forget(&mut self, session: &str) {
+        self.end_brings(session);
         self.lives.remove(session);
         self.drafts.forget(session);
         self.operations.forget(session);
@@ -1922,9 +1926,12 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return true;
         };
-        if live.attaching > 0 {
-            live.held.push(held);
-            return false;
+        if !held.has_files {
+            held.awaits = live.coming_from(held.at);
+            if !held.awaits.is_empty() {
+                live.held.push(held);
+                return false;
+            }
         }
         let length = live.exchange.timeline.items().len();
         let Held { waiting, when, .. } = held;
@@ -1975,11 +1982,8 @@ impl State {
             Action::Attach { session, paths } => {
                 self.attach_files(at, &session, paths);
             }
-            Action::AttachImage { session, data } => {
-                if let Ok(bytes) = BASE64.decode(data) {
-                    self.attach(at, &session, vec![Source::Image(bytes)]);
-                }
-            }
+            Action::Bring { session, id } => self.bring(at, &session, id),
+            Action::StopBringing { session, id } => self.stop_bringing(&session, &id),
             Action::RemoveAttachment { session, path } => {
                 self.remove_attachment(&session, Path::new(&path));
             }
@@ -2007,6 +2011,9 @@ impl State {
             }
             Action::EditQueued { session, id } => {
                 self.open(&session);
+                if self.take_held_back(at, &session, &id) {
+                    return;
+                }
                 if let Some(message) = self.take_queued(&session, &id) {
                     let (own, quotes) = split_message(&message.text, message.quotes.as_deref());
                     let said = Said {
@@ -2155,55 +2162,43 @@ impl State {
         if !self.lives.contains_key(session) {
             return;
         }
-        let drafts = self.drafts.get(session);
-        let attached = drafts.map_or(0, |drafts| drafts.attachments().len());
-        let room = MAX_ATTACHMENTS.saturating_sub(attached);
-        if sources.len() > room {
-            sources.truncate(room);
+        sources.truncate(self.room_to_attach(at, session, sources.len()));
+        if sources.is_empty() {
+            return;
+        }
+        let id = self.begin_reading(at, session);
+        let (owner, files) = (session.to_owned(), id.clone());
+        let begun = self.store.files_folder(session).and_then(|folder| {
+            attach::read(sources, folder, move |attached| {
+                with(|state| state.attached(at, &owner, &files, attached));
+                refresh_soon();
+            })
+        });
+        if report_error("attach files", begun).is_none() {
+            self.attached(at, session, &id, Attached::default());
+        }
+    }
+
+    /// How many more can go with the message. The user is told if `wanted` are too many.
+    fn room_to_attach(&mut self, at: ScreenId, session: &str, wanted: usize) -> usize {
+        let attached = self.drafts.get(session);
+        let attached = attached.map_or(0, |drafts| drafts.attachments().len());
+        let coming = self.lives.get(session);
+        let coming = coming.map_or(0, |live| live.attaching.len());
+        let room = MAX_ATTACHMENTS.saturating_sub(attached + coming);
+        if wanted > room {
             self.tell_user(Some(at), || {
                 let message = tr!("attach-many-message", count = MAX_ATTACHMENTS);
                 (tr!("attach-many-title"), message)
             });
         }
-        if sources.is_empty() {
-            return;
-        }
-        let owner = session.to_owned();
-        let begun = self.store.files_folder(session).and_then(|folder| {
-            attach::read(sources, folder, move |attached| {
-                with(|state| state.attached(at, &owner, attached));
-                refresh_soon();
-            })
-        });
-        if report_error("attach files", begun).is_some()
-            && let Some(live) = self.lives.get_mut(session)
-        {
-            live.attaching += 1;
-        }
+        room
     }
 
-    fn attached(&mut self, at: ScreenId, session: &str, attached: Attached) {
-        let Some(live) = self.lives.get_mut(session) else {
-            // The session is gone, and the folder with it unless a copy was made since.
-            if self.workspace.session(session).is_none() {
-                report_error("remove images", self.store.remove_session(session));
-            }
-            return;
-        };
-        live.attaching -= 1;
-        let held = (live.attaching == 0).then(|| std::mem::take(&mut live.held));
-        self.change_drafts(session, |drafts| {
-            drafts.attachments_mut().extend(attached.files);
-        });
-        if !attached.failed.is_empty() {
-            let names: Vec<_> = attached.failed.iter().map(|name| visible(name)).collect();
+    fn tell_not_attached(&mut self, at: ScreenId, names: &[String]) {
+        if !names.is_empty() {
+            let names: Vec<_> = names.iter().map(|name| visible(name)).collect();
             self.tell_user(Some(at), || (tr!("attach-failed-title"), names.join("\n")));
-        }
-        if let Some(held) = held {
-            for held in held {
-                self.send_held(session, held);
-            }
-            self.go_on_with_redo(session);
         }
     }
 
@@ -3402,6 +3397,10 @@ impl State {
             if self.can_choose_folder(screen.id, &session.project_id) {
                 moved::offer_folder(&session.project_id, &mut chat.rows);
             }
+            if let Some(live) = self.lives.get(&session.id) {
+                chat.coming = bring::coming_items(live, screen.id);
+                chat.held = bring::held_items(live);
+            }
             chat.takes_message = self.takes_message(&session.id);
             chat.is_recalled = self.recalled(&session.id).is_some();
             chat.can_send_queued = self.can_send_queued(&session.id);
@@ -3430,6 +3429,7 @@ impl State {
                 .iter()
                 .map(snapshot::attachment)
                 .collect();
+            chat.missing = drafts.missing.iter().map(bring::missing_item).collect();
         }
         chat
     }

@@ -24,7 +24,7 @@ use redshift_protocol::ssh::{
     Connected, Destination, Examined, Failure, Refusal, Running, Ssh, Stop, Wish,
 };
 
-use super::Post;
+use super::{Post, Sending};
 use crate::machine::{Event, Found, Order, Why};
 
 /// For a host to hear that the app leaves it.
@@ -44,6 +44,7 @@ enum Line {
 
 struct Open {
     link: Link<FromScreen>,
+    image: Sending,
     ssh: Running,
     stop: Stop,
 }
@@ -125,6 +126,18 @@ impl Machines {
             Order::Close { number } => self.close(number, FAREWELL, None),
             // The rest is done where that of the app is.
             Order::Wait { .. } | Order::Note(_) => {}
+        }
+    }
+
+    pub(super) fn bring(&self, number: u64, id: String, data: Arc<str>) {
+        if let Some(Line::Open(open)) = self.lines.lock().get_mut(&number) {
+            open.image = Sending::begin(&open.link, id, data);
+        }
+    }
+
+    pub(super) fn stop_bringing(&self, number: u64) {
+        if let Some(Line::Open(open)) = self.lines.lock().get_mut(&number) {
+            open.image = Sending::default();
         }
     }
 
@@ -352,7 +365,14 @@ fn open(
     match Link::new(&connected.stream, limits, None, trusts, hear) {
         Ok(link) => {
             let ssh = connected.ssh;
-            lines.insert(number, Line::Open(Open { link, ssh, stop }));
+            let image = Sending::default();
+            let open = Open {
+                link,
+                image,
+                ssh,
+                stop,
+            };
+            lines.insert(number, Line::Open(open));
         }
         Err(error) => {
             drop(lines);
@@ -371,7 +391,13 @@ fn seconds_now() -> i64 {
 }
 
 fn leave(open: Open, patience: Duration) {
-    let Open { link, mut ssh, .. } = open;
+    let Open {
+        link,
+        image,
+        mut ssh,
+        ..
+    } = open;
+    drop(image);
     let start = Instant::now();
     link.send(FromScreen::Leave);
     link.finish(patience);

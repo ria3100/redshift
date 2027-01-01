@@ -515,6 +515,22 @@ struct Moved {
     said: Said,
 }
 
+/// What was to go with the message and did not come.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Missing {
+    pub id: String,
+    pub name: String,
+    pub why: Lack,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Lack {
+    /// It could not be read, or the connection broke off.
+    Lost,
+    TooLarge,
+}
+
 /// All that is being written in a session.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -522,6 +538,8 @@ pub struct Drafts {
     pub message: Field<Said>,
     /// Go with the message.
     pub attachments: Vec<Attachment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<Missing>,
     pub again: Option<Again>,
     #[serde(alias = "remark", deserialize_with = "remarks")]
     pub remarks: Vec<Remarking>,
@@ -579,7 +597,7 @@ impl Drafts {
 
     /// Whether there is nothing to save.
     pub fn is_empty(&self) -> bool {
-        !self.has_any() && self.sent.is_empty()
+        !self.has_any() && self.sent.is_empty() && self.missing.is_empty()
     }
 
     /// Whether something would be lost with the session.
@@ -869,6 +887,7 @@ impl Drafts {
     /// the files that go with it.
     pub fn begin_to_say(&mut self, id: &str, length: usize) -> Vec<Attachment> {
         let attachments = std::mem::take(&mut self.attachments);
+        self.missing.clear();
         if let Some(waiting) = self.waiting.iter_mut().find(|waiting| waiting.id == id) {
             waiting.goes_after = Some(length);
             waiting.attachments.clone_from(&attachments);

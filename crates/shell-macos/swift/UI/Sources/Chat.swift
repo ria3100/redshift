@@ -25,6 +25,8 @@ private let tightBar: CGFloat = 380
 private let titleMinWidth: CGFloat = 48
 /// Of the text of a note beside its buttons; with less they go below it.
 private let noteMinWidth: CGFloat = 160
+/// A message waits for files of this Mac for less, and nothing is to flash up then.
+private let heldDelay = Duration.milliseconds(500)
 /// Puts what came of a call under its name.
 private let resultInset: CGFloat = Spacing.small + (Sizing.icon + Spacing.standard) * 2
 
@@ -1518,6 +1520,7 @@ private struct Composer: View {
     let rust: RustBridge
     /// The field shows a text of an input method, which the draft is without.
     @State private var isComposing = false
+    @State private var showsHeld = false
 
     var body: some View {
         let snapshot = model.snapshot
@@ -1546,15 +1549,26 @@ private struct Composer: View {
                         .readingSizes(onlyCode: true)
                 } else {
                     if !snapshot.queue.isEmpty { queue }
+                    if showsHeld, !snapshot.held.isEmpty {
+                        HeldList(items: snapshot.held) { rust.send(.editQueued(session: session.id, id: $0.id)) }
+                            .needsHost(rust.connection)
+                    }
                     if snapshot.comments > 0 { comments }
                 }
                 if snapshot.redo?.undoes != true {
                     QuoteList(quotes: snapshot.quotes) { rust.send(.removeQuote(session: session.id, quote: $0.id)) }
-                    if !snapshot.attachments.isEmpty {
-                        AttachmentList(files: snapshot.attachments, session: session.id, show: snapshot.canShowFiles ? {
+                    ForEach(snapshot.missing, id: \.id) { item in
+                        NoteLine(symbol: "exclamationmark.triangle", text: item.text) {
+                            Button(L10n.attachLostClose) { rust.send(.stopBringing(session: session.id, id: item.id)) }
+                        }
+                    }
+                    if !snapshot.attachments.isEmpty || !snapshot.coming.isEmpty {
+                        AttachmentList(files: snapshot.attachments, coming: snapshot.coming, session: session.id, show: snapshot.canShowFiles ? {
                             rust.send(.showAttachment(session: session.id, path: $0.path))
                         } : nil) {
                             rust.send(.removeAttachment(session: session.id, path: $0.path))
+                        } stop: {
+                            rust.send(.stopBringing(session: session.id, id: $0.id))
                         }
                     }
                     HStack(alignment: .bottom, spacing: Spacing.standard) {
@@ -1578,6 +1592,11 @@ private struct Composer: View {
         .padding(.horizontal, Spacing.section)
         .padding(.bottom, Spacing.large)
         .frame(maxWidth: columnWidth)
+        .task(id: snapshot.held.isEmpty) {
+            showsHeld = false
+            guard !snapshot.held.isEmpty, (try? await Task.sleep(for: heldDelay)) != nil else { return }
+            showsHeld = true
+        }
     }
 
     /// What is particular about the session.

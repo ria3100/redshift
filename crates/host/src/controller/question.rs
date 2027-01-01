@@ -1161,7 +1161,7 @@ mod tests {
         };
         choose();
         answered(AT, &asked().0, paths());
-        assert_eq!(on(|state| state.lives["a"].attaching), 1);
+        assert_eq!(on(|state| state.lives["a"].attaching.len()), 1);
         choose();
         let (id, _) = asked();
         drop_session("a");
@@ -1532,7 +1532,7 @@ mod tests {
             let told = state.for_screens.iter();
             let told = told.filter(|(at, what)| *at == far && *what == refused);
             assert_eq!(told.count(), 6);
-            assert_eq!(state.lives["a"].attaching, 0);
+            assert!(state.lives["a"].attaching.is_empty());
         });
     }
 }

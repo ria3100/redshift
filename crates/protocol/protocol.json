@@ -48,6 +48,10 @@
         "beginUndo": {
           "session": "text"
         },
+        "bring": {
+          "id": "text",
+          "session": "text"
+        },
         "cancelDeparture": {},
         "cancelRedo": {
           "session": "text"
@@ -603,6 +607,10 @@
           "session": "text"
         },
         "stopAddingMachine": {},
+        "stopBringing": {
+          "id": "text",
+          "session": "text"
+        },
         "stopCheckingMachine": {},
         "stopErrand": {
           "errand": "text",
@@ -1004,6 +1012,7 @@
         "branches": "BranchList?",
         "canSendQueued": "bool",
         "canShowFiles": "bool",
+        "coming": "[ComingItem]",
         "commands": "CommandSheet?",
         "comments": "u32",
         "completion": "CompletionList?",
@@ -1013,11 +1022,13 @@
         "grows": "Growth?",
         "hasProjects": "bool",
         "hearsWhileAsking": "bool",
+        "held": "[HeldItem]",
         "inquiries": "[InquiryItem]",
         "isRecalled": "bool",
         "keep": "u32",
         "keepEnd": "u32",
         "memory": "MemorySheet?",
+        "missing": "[MissingItem]",
         "panels": "Panels",
         "pick": "StartPick?",
         "progress": "SessionProgress",
@@ -1061,6 +1072,12 @@
       "fields": {
         "detail": "text",
         "label": "text"
+      }
+    },
+    "ComingItem": {
+      "fields": {
+        "id": "text",
+        "name": "text"
       }
     },
     "CommandSheet": {
@@ -1413,6 +1430,12 @@
         },
         "ping": {},
         "pong": {},
+        "portion": {
+          "at": "u64",
+          "data": "Bytes",
+          "id": "text",
+          "of": "u64"
+        },
         "return": {
           "ticket": "text"
         },
@@ -1510,6 +1533,12 @@
         "returnAnswers": "bool",
         "session": "text?",
         "settled": "[text]"
+      }
+    },
+    "HeldItem": {
+      "fields": {
+        "id": "text",
+        "text": "text"
       }
     },
     "HolderState": {
@@ -1827,6 +1856,12 @@
         "merged": {},
         "ready": {},
         "unclear": {}
+      }
+    },
+    "MissingItem": {
+      "fields": {
+        "id": "text",
+        "text": "text"
       }
     },
     "ModelItem": {
@@ -3252,6 +3287,9 @@
         "began": {
           "number": "u32",
           "session": "text"
+        },
+        "brought": {
+          "id": "text"
         },
         "callUser": {},
         "closePanel": {

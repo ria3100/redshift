@@ -125,6 +125,7 @@ fn may_ask(message: &ToScreen<Shown>, is_front: bool) -> bool {
         | ToScreen::Refused { .. }
         | ToScreen::Began { .. }
         | ToScreen::OpenUrl { .. }
+        | ToScreen::Brought { .. }
         | ToScreen::Copy { .. } => true,
         ToScreen::ToggleSidebar
         | ToScreen::TogglePanel { .. }

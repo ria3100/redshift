@@ -101,6 +101,8 @@ impl Seen {
 /// The user of a screen that is there now reads `language`.
 pub fn open_screen(at: ScreenId, language: &str) {
     with(|state| {
+        // The connection before this one may not be known to have ended.
+        state.break_off_brings(at);
         let Some(screen) = state.screens.get_mut(at) else {
             return;
         };
@@ -343,6 +345,7 @@ fn begin(rows: &[ChatRow], amount: Amount) -> usize {
 
 impl State {
     fn part_screen(&mut self, at: ScreenId) {
+        self.break_off_brings(at);
         if let Some(screen) = self.screens.get_mut(at) {
             screen.sight = Sight::default();
             screen.is_front = false;

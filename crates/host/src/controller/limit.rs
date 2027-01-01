@@ -270,7 +270,7 @@ impl State {
             can_hear
                 && live.activity() == Activity::Idle
                 && live.redo.is_none()
-                && live.attaching == 0
+                && live.attaching.is_empty()
                 && live.held.is_empty()
         })
     }

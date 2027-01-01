@@ -48,7 +48,7 @@ impl State {
     pub(super) fn renew_talk(&mut self, session: &str) {
         self.open(session);
         let is_idle = (self.lives.get(session))
-            .is_some_and(|live| live.activity() == Activity::Idle && live.attaching == 0);
+            .is_some_and(|live| live.activity() == Activity::Idle && live.attaching.is_empty());
         if !is_idle || self.agent_of(session).is_none() || self.is_closed(session) {
             return;
         }

@@ -8,15 +8,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use redshift_os::image::{FOR_AGENT, fitted, image_in};
 
-/// A pasted image in Base64, made smaller as it would be later. It stays as it is if that cannot
-/// be done.
-pub fn small_enough(data: String) -> String {
-    let bytes = BASE64.decode(&data).ok();
-    let image = bytes.and_then(|bytes| image_in(&bytes));
-    match image.and_then(|image| fitted(&image, &FOR_AGENT)) {
-        Some((bytes, _)) => BASE64.encode(bytes),
-        None => data,
-    }
+/// The bytes of a pasted image in Base64, made smaller as it would be later. They stay as they are
+/// if that cannot be done, and are none if it is no Base64.
+pub fn small_enough(data: &str) -> Vec<u8> {
+    let bytes = BASE64.decode(data).unwrap_or_default();
+    let image = image_in(&bytes).and_then(|image| fitted(&image, &FOR_AGENT));
+    image.map_or(bytes, |(small, _)| small)
 }
 
 #[cfg(test)]
@@ -37,11 +34,11 @@ mod tests {
 
     #[test]
     fn a_pasted_image_is_made_smaller_before_it_is_sent() {
-        let small = small_enough(BASE64.encode(bitmap(3000, 30)));
-        let png = BASE64.decode(small).unwrap();
+        let png = small_enough(&BASE64.encode(bitmap(3000, 30)));
         // Its width and height.
         let size = [2000_u32, 20].map(u32::to_be_bytes).concat();
         assert_eq!(&png[16..24], size);
-        assert_eq!(small_enough("no image".into()), "no image");
+        assert_eq!(small_enough(&BASE64.encode("no image")), b"no image");
+        assert_eq!(small_enough("not Base64"), b"");
     }
 }

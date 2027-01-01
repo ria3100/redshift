@@ -12,7 +12,7 @@ use objc2_core_foundation::{
 use objc2_core_graphics::CGImage;
 use objc2_image_io::{
     CGImageDestination, CGImageSource, kCGImageDestinationLossyCompressionQuality,
-    kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
+    kCGImagePropertyOrientation, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
     kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
     kCGImageSourceThumbnailMaxPixelSize,
 };
@@ -38,6 +38,9 @@ pub const FOR_CHAT: Limits = Limits {
 const MAX_PIXELS: i64 = 150_000_000;
 /// Tried in order until the image is small enough.
 const JPEG_QUALITIES: [f64; 3] = [0.85, 0.6, 0.3];
+
+/// The orientation of an image that is not turned.
+const UPRIGHT: i64 = 1;
 
 const PNG: &str = "public.png";
 const JPEG: &str = "public.jpeg";
@@ -87,6 +90,27 @@ pub fn fitted(source: &CGImageSource, limits: &Limits) -> Option<(Vec<u8>, &'sta
         .iter()
         .find_map(|quality| encoded(&image, JPEG, *quality).filter(fits))
         .map(|jpeg| (jpeg, "jpg"))
+}
+
+/// The extension of the format of an image that is upright and small enough, as [`fitted`] makes them.
+pub fn fits(source: &CGImageSource, bytes: usize, limits: &Limits) -> Option<&'static str> {
+    // SAFETY: Plain reads of a valid source.
+    let (kind, count) = unsafe { (source.r#type()?, source.count()) };
+    let extension = match &*kind.to_string() {
+        PNG => "png",
+        JPEG => "jpg",
+        _ => return None,
+    };
+    let (width, height) = size(source, 0)?;
+    // SAFETY: A constant of the framework.
+    let turned = number(source, 0, unsafe { kCGImagePropertyOrientation });
+    let is_fine = count == 1
+        && bytes <= limits.bytes
+        && width.max(height) <= limits.side
+        && turned.is_none_or(|turned| turned == UPRIGHT)
+        // Its head alone does not say that there is an image.
+        && reduced(source, 0, limits.side).is_some();
+    is_fine.then_some(extension)
 }
 
 /// An icon upright and at most `side` pixels wide and high, as PNG. Of one in several sizes the
@@ -151,12 +175,7 @@ pub fn pixels(source: &CGImageSource) -> Option<i64> {
 
 /// The width and the height, without reading the image itself.
 fn size(source: &CGImageSource, index: usize) -> Option<(i64, i64)> {
-    // SAFETY: No options are passed. ImageIO returns a dictionary with string keys.
-    let properties = unsafe {
-        let properties = source.properties_at_index(index, None)?;
-        CFRetained::cast_unchecked::<CFDictionary<CFString, CFType>>(properties)
-    };
-    let side = |key: &CFString| properties.get(key)?.downcast::<CFNumber>().ok()?.as_i64();
+    let side = |key| number(source, index, key);
     // SAFETY: Constants of the framework.
     unsafe {
         Some((
@@ -166,9 +185,33 @@ fn size(source: &CGImageSource, index: usize) -> Option<(i64, i64)> {
     }
 }
 
+fn number(source: &CGImageSource, index: usize, key: &CFString) -> Option<i64> {
+    // SAFETY: No options are passed. ImageIO returns a dictionary with string keys.
+    let properties = unsafe {
+        let properties = source.properties_at_index(index, None)?;
+        CFRetained::cast_unchecked::<CFDictionary<CFString, CFType>>(properties)
+    };
+    properties.get(key)?.downcast::<CFNumber>().ok()?.as_i64()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bytes of a PNG before the image itself.
+    const HEAD: usize = 33;
+
+    #[test]
+    fn an_image_stays_as_it_is_only_if_it_can_be_read_and_is_small() {
+        let fits = |bytes: &[u8], limits: &Limits| fits(&*image_in(bytes)?, bytes.len(), limits);
+        let image = png(200);
+        assert_eq!(fits(&image, &FOR_AGENT), Some("png"));
+        let sides = |side, bytes| Limits { side, bytes };
+        assert_eq!(fits(&image, &sides(200, image.len())), Some("png"));
+        assert_eq!(fits(&image, &sides(199, image.len())), None);
+        assert_eq!(fits(&image, &sides(200, image.len() - 1)), None);
+        assert_eq!(fits(&image[..HEAD], &FOR_AGENT), None);
+    }
 
     /// A PNG of one color.
     fn png(side: u32) -> Vec<u8> {

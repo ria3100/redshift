@@ -666,6 +666,9 @@ fn take(at: ScreenId, message: FromScreen) {
         FromScreen::GoOn => question::go_on_asking(at),
         FromScreen::Ack { number } => controller::shown(at, number),
         FromScreen::Lost => controller::lost(at),
+        FromScreen::Portion { id, at: from, of, data } => {
+            controller::bring::take_portion(at, &id, from, of, data);
+        }
         FromScreen::AskPicture { session, path } => {
             if let Some(outlet) = outlet(at) {
                 controller::ask_picture(&session, path, &outlet);
