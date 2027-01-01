@@ -189,6 +189,39 @@ mod tests {
     }
 
     #[test]
+    fn what_a_program_leaves_behind_writes_on_and_the_end_is_whole() {
+        let folder = Folder::new();
+        let (path, goes) = (folder.0.join("log"), folder.0.join("goes"));
+        std::fs::write(&goes, "").unwrap();
+        let limits = Limits {
+            most: 1 << 14,
+            kept: 1 << 12,
+            ..small()
+        };
+        let log = ErrorLog::with(&path, limits).unwrap();
+        // It ends by itself once the folder is gone.
+        let script = format!(
+            "while [ -e '{}' ]; do echo 1234567 >&2; done &",
+            goes.display()
+        );
+        assert!(run(&log, &script).wait().unwrap().success());
+        let length = || path.metadata().unwrap().len();
+        let waits_for = |is: &dyn Fn() -> bool| {
+            let began = Instant::now();
+            while !is() {
+                assert!(began.elapsed().as_secs() < 60, "{} bytes", length());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        waits_for(&|| length() > 1 << 16);
+        let end = log.finish();
+        assert_ne!(end, "");
+        assert!(end.lines().skip(1).all(|line| line == "1234567"), "{end}");
+        let after = length();
+        waits_for(&|| length() > after);
+    }
+
+    #[test]
     fn a_short_one_stays_as_it_is_and_is_begun_anew() {
         let folder = Folder::new();
         let path = folder.0.join("log");
