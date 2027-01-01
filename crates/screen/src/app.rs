@@ -515,6 +515,7 @@ mod tests {
                 speaks: Speaks::own(),
                 version: "1".into(),
                 working: 0,
+                machine: None,
             };
             self.hear(number, welcome)
         }
@@ -962,6 +963,7 @@ mod tests {
             },
             version: "2".into(),
             working: 1,
+            machine: None,
         };
         assert_eq!(trial.hear(number, welcome), ["Close", "later trouble"]);
         let asks = trial.app.on(Event::OpensTrouble(other_host()), trial.now);

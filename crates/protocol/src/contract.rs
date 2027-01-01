@@ -255,6 +255,9 @@ redshift_shape::contract! {
     struct Sharing {
         on: bool,
         state: SharingState,
+        /// Of the key by which other machines know this one, for the user to compare. `None` if it has
+        /// none yet.
+        fingerprint: Option<String>,
     }
 
     /// The model of an agent's new sessions, and how much it thinks. `None` leaves it to the agent.

@@ -317,6 +317,7 @@ pub(crate) enum Said {
     Ticket(String),
     Welcome {
         version: String,
+        machine: Option<String>,
     },
     /// The host is of another version.
     OtherVersion {
@@ -332,8 +333,11 @@ impl From<ToScreen<Shown>> for Said {
             ToScreen::Greet { key } => Self::Greeting { key },
             ToScreen::Ticket { ticket } => Self::Ticket(ticket),
             ToScreen::Welcome {
-                speaks, version, ..
-            } if Speaks::own().understands(&speaks) => Self::Welcome { version },
+                speaks,
+                version,
+                machine,
+                ..
+            } if Speaks::own().understands(&speaks) => Self::Welcome { version, machine },
             ToScreen::Welcome {
                 version, working, ..
             } => Self::OtherVersion { version, working },
@@ -626,7 +630,7 @@ impl Connection {
                 does.extend(says.map(Effect::Send));
             }
             Said::Ticket(ticket) => self.ticket = Some(ticket),
-            Said::Welcome { version } => {
+            Said::Welcome { version, .. } => {
                 self.version = Some(Version::of(&version));
                 self.is_lost = false;
                 if let Some(open) = &mut self.open {
@@ -1013,6 +1017,7 @@ mod tests {
             speaks,
             version: "1.2.3".into(),
             working: 2,
+            machine: None,
         }
     }
 

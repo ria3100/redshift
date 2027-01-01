@@ -8,6 +8,7 @@
 use std::time::{Duration, Instant};
 
 use redshift_core::log::Entry as Note;
+use redshift_core::text::visible;
 use redshift_protocol::link::Heard;
 use redshift_protocol::machines::Machine;
 use redshift_protocol::message::{FromScreen, Shown, ToScreen};
@@ -35,6 +36,9 @@ const REST: Duration = Duration::from_secs(4);
 /// Looks without an answer until that shows, and until the connection is given up.
 const LATE: u32 = 4;
 const SILENT: u32 = 15;
+
+/// Characters of what a machine calls itself.
+const LONGEST_NAME: usize = 64;
 
 /// Why there is no connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,6 +314,16 @@ pub struct Machines {
     last_number: u64,
     last_slot: u64,
     alarms: Alarms<(u64, Timer)>,
+}
+
+/// What another machine says it is called, as far as it can be shown in a line.
+fn name_to_show(said: &str) -> Option<String> {
+    let words: Vec<_> = said.split_whitespace().collect();
+    let name = visible(&words.join(" "))
+        .chars()
+        .take(LONGEST_NAME)
+        .collect::<String>();
+    (!name.is_empty()).then_some(name)
 }
 
 fn pause(failures: u32) -> Duration {
@@ -760,9 +774,12 @@ impl Machines {
                     does.extend(says.map(|message| Order::Send { number, message }));
                 }
                 Said::Ticket(ticket) => line.ticket = Some(ticket),
-                Said::Welcome { .. } => {
+                Said::Welcome { machine, .. } => {
                     open.is_welcome = true;
                     (line.was_open, line.unclear, line.why) = (true, 0, None);
+                    if let Some(name) = machine.as_deref().and_then(name_to_show) {
+                        self.named(at, name, does);
+                    }
                 }
                 Said::OtherVersion { .. } => self.refused(at, Why::OtherVersion, does),
                 Said::Rest(message) => {
@@ -775,6 +792,15 @@ impl Machines {
             Heard::Unreadable if !open.is_welcome => self.refused(at, Why::OtherVersion, does),
             Heard::Unreadable | Heard::Unsent | Heard::Part => {}
             Heard::Closed => self.lost(at, now, does),
+        }
+    }
+
+    /// The first name is what the machine calls itself.
+    fn named(&mut self, at: usize, name: String, does: &mut Vec<Order>) {
+        let machine = &mut self.listed[at].machine;
+        if !machine.is_named() && machine.name != name {
+            machine.name = name;
+            self.save(does);
         }
     }
 

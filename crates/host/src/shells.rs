@@ -146,6 +146,7 @@ mod tests {
             speaks: Speaks::own(),
             version: String::new(),
             working: 0,
+            machine: None,
         });
         let welcome = heard.recv_timeout(PATIENCE);
         assert!(matches!(

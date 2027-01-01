@@ -102,6 +102,10 @@ impl Trial {
     }
 
     fn comes_in(&mut self) {
+        assert_eq!(self.comes_in_as(None), [""; 0]);
+    }
+
+    fn comes_in_as(&mut self, machine: Option<&str>) -> Vec<String> {
         self.tried(Ok(()));
         let greets = self.hear(ToScreen::Greet { key: "k".into() });
         assert_eq!(greets.last().unwrap(), "hello");
@@ -109,7 +113,18 @@ impl Trial {
             speaks: Speaks::own(),
             version: "1".into(),
             working: 0,
-        });
+            machine: machine.map(Into::into),
+        })
+    }
+
+    fn name(&self) -> &str {
+        &self
+            .machines
+            .seen()
+            .next()
+            .expect("there is one")
+            .machine
+            .name
     }
 
     fn closes(&mut self) -> Vec<String> {
@@ -268,6 +283,24 @@ fn a_key_is_kept_while_another_entry_is_the_same_machine() {
         ["close", "save ", "forget key of mac"]
     );
     assert_eq!(trial.on(removes("me@mac")), [""; 0]);
+}
+
+#[test]
+fn a_machine_is_called_as_it_calls_itself_at_first() {
+    let (mut trial, _) = Trial::with(&["me@mac"]);
+    assert_eq!(trial.name(), "mac");
+    assert_eq!(trial.comes_in_as(Some(" \n")), [""; 0]);
+    trial.closes();
+    trial.pass(Timer::Retry);
+    let does = trial.comes_in_as(Some("My\n Mini\u{202e}"));
+    assert_eq!(
+        (does, trial.name()),
+        (vec!["save me@mac".into()], "My Mini⟨U+202E⟩")
+    );
+    trial.closes();
+    trial.pass(Timer::Retry);
+    assert_eq!(trial.comes_in_as(Some("Other")), [""; 0]);
+    assert_eq!(trial.name(), "My Mini⟨U+202E⟩");
 }
 
 #[test]

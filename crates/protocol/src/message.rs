@@ -652,6 +652,8 @@ redshift_shape::contract! {
                 version: String,
                 /// Sessions that an agent works in.
                 working: usize,
+                /// What the user calls the machine, for an app on another one.
+                machine: Option<String>,
             },
             /// With this the app gets its screen back if the connection breaks off, once and for a while. It
             /// is a secret of the two.
@@ -1153,13 +1155,14 @@ mod tests {
             speaks: speaks.clone(),
             version: "1.2.3".into(),
             working: 2,
+            machine: None,
         };
         let greet = ToScreen::Greet { key: "k".into() };
         let to_screen = [
             (greet, r#"{"type":"greet","key":"k"}"#),
             (
                 welcome,
-                r#"{"type":"welcome","speaks":{"protocol":7,"accepts":6,"shape":"s","abilities":["a"]},"version":"1.2.3","working":2}"#,
+                r#"{"type":"welcome","speaks":{"protocol":7,"accepts":6,"shape":"s","abilities":["a"]},"version":"1.2.3","working":2,"machine":null}"#,
             ),
             (ToScreen::Ended, r#"{"type":"ended"}"#),
         ];

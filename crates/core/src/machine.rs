@@ -21,16 +21,24 @@ pub struct Machine {
     pub key_name: Option<String>,
 }
 
+/// Without the user.
+fn address(destination: &str) -> &str {
+    destination.rsplit('@').next().unwrap_or_default()
+}
+
 impl Machine {
     /// It is called by its address until it is named.
     pub fn new(destination: impl Into<String>) -> Self {
         let destination = destination.into();
-        let name = destination.rsplit('@').next().unwrap_or_default();
         Self {
             id: new_id(),
-            name: name.to_owned(),
+            name: address(&destination).to_owned(),
             destination,
             key_name: None,
         }
+    }
+
+    pub fn is_named(&self) -> bool {
+        self.name != address(&self.destination)
     }
 }

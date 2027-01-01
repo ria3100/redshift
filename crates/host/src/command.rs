@@ -174,6 +174,7 @@ fn find() -> Found {
                 speaks,
                 version,
                 working,
+                ..
             }) => {
                 if Speaks::own().understands(&speaks) {
                     asked.version = version;
@@ -652,6 +653,7 @@ mod tests {
             sharing: Some(Shared::told(&Sharing {
                 on: true,
                 state: SharingState::NeedsApproval,
+                fingerprint: None,
             })),
             ..Status::default()
         };

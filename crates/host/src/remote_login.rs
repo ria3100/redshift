@@ -11,6 +11,7 @@ use std::path::Path;
 
 use redshift_os::ancestry::{Ancestor, LOGIN_SERVERS, ancestor, far_ends, own_addresses};
 use redshift_os::process::own_user;
+use redshift_protocol::known_hosts::HostKey;
 
 const ROOT: [u32; 2] = [0; 2];
 /// Processes above another one that are looked at.
@@ -22,6 +23,30 @@ const OWN_MAC: Option<&str> = if cfg!(debug_assertions) {
 } else {
     None
 };
+
+/// Where Remote Login has the keys of this Mac, the one first that `ssh` asks for first.
+const KEYS: [&str; 3] = [
+    "/etc/ssh/ssh_host_ed25519_key.pub",
+    "/etc/ssh/ssh_host_ecdsa_key.pub",
+    "/etc/ssh/ssh_host_rsa_key.pub",
+];
+
+/// What `ssh` on another machine shows of the key of this one. There is none before Remote Login was
+/// turned on once.
+pub(crate) fn fingerprint() -> Option<String> {
+    let mut keys = KEYS
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok());
+    keys.find_map(|key| fingerprint_of(&key))
+}
+
+fn fingerprint_of(public: &str) -> Option<String> {
+    const NAME: &str = "this";
+    // After the key there may be a comment.
+    let (kind, rest) = public.trim_ascii().split_once(' ')?;
+    let key = rest.split(' ').next()?;
+    Some(HostKey::read(&format!("{NAME} {kind} {key}"), NAME)?.fingerprint())
+}
 
 /// Why a process does not count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +163,17 @@ mod tests {
     use super::*;
 
     const USER: u32 = 501;
+
+    #[test]
+    fn the_fingerprint_is_what_ssh_shows() {
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+        let shown = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
+        for public in [format!("{key}\n"), format!("{key} me@example.com\n")] {
+            assert_eq!(fingerprint_of(&public).as_deref(), Some(shown));
+        }
+        assert_eq!(fingerprint_of("ssh-ed25519 ?"), None);
+    }
 
     type Change = fn(&mut Vec<Ancestor>);
 

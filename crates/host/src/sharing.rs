@@ -15,7 +15,7 @@ use redshift_os::{after, soon};
 use redshift_protocol::marks;
 
 use crate::registration::Standing;
-use crate::{controller, registration, serve};
+use crate::{controller, registration, remote_login, serve};
 use redshift_protocol::contract::{Sharing, SharingState};
 
 /// Seconds between looks at what may change outside of the host.
@@ -75,6 +75,7 @@ pub(crate) fn item() -> Option<Sharing> {
             State::Kept => SharingState::Kept,
             State::Missing => SharingState::Missing,
         },
+        fingerprint: remote_login::fingerprint(),
     })
 }
 

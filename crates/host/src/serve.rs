@@ -15,7 +15,7 @@ use redshift_core::id::new_id;
 use redshift_os::local::UnixStream;
 use redshift_os::peer::Token;
 use redshift_os::process::{info, own_program, when_asked_to_end};
-use redshift_os::{after, run_main_loop, soon};
+use redshift_os::{after, computer, run_main_loop, soon};
 
 use crate::admit::{self, Door, Lock, Role};
 use crate::controller::screen::ScreenId;
@@ -538,12 +538,14 @@ fn welcome(guest: u64, theirs: &Speaks, language: &str) {
     }
     let speaks = Speaks::own();
     let is_understood = speaks.understands(theirs);
+    let is_far = role_of(guest) == Some(Role::Far);
     send(
         guest,
         ToScreen::Welcome {
             speaks,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             working: controller::work().agents,
+            machine: (is_understood && is_far).then(computer::name).flatten(),
         },
     );
     let at = match role_of(guest) {

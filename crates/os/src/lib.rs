@@ -6,6 +6,7 @@
 //! screen calls Apple's APIs or goes by where macOS has things.
 
 pub mod ancestry;
+pub mod computer;
 pub mod files;
 pub mod group;
 pub mod image;

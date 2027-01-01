@@ -359,10 +359,12 @@ nonisolated public struct NotificationSettings: Codable, Hashable, Sendable {
 nonisolated public struct Sharing: Codable, Hashable, Sendable {
     public var on: Bool
     public var state: SharingState
+    public var fingerprint: String?
 
-    public init(on: Bool, state: SharingState) {
+    public init(on: Bool, state: SharingState, fingerprint: String?) {
         self.on = on
         self.state = state
+        self.fingerprint = fingerprint
     }
 }
 
