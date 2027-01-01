@@ -237,6 +237,7 @@ mod ffi {
             has_sidebar: bool,
         ) -> *mut c_void;
         pub(super) fn redshift_ui_forget_completions();
+        pub(super) fn redshift_ui_has_unsaved_text() -> bool;
         pub(super) fn redshift_ui_preview(host: *mut c_void, path: *const u8, len: usize);
         pub(super) fn redshift_ui_preview_text(
             host: *mut c_void,
@@ -392,6 +393,12 @@ pub(crate) fn make_blank(title: &str, has_sidebar: bool) -> Option<Retained<NSVi
 pub(crate) fn forget_completions() {
     // SAFETY: Takes nothing and is called on the main thread, where the queue runs.
     unsafe { ffi::redshift_ui_forget_completions() };
+}
+
+/// Whether a sheet has something that the user typed and did not save.
+pub(crate) fn has_unsaved_text() -> bool {
+    // SAFETY: Takes nothing and is called on the main thread, as AppKit asks the app to quit there.
+    unsafe { ffi::redshift_ui_has_unsaved_text() }
 }
 
 /// Shows the file at `path` in a view of [`make_preview`].

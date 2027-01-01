@@ -5,6 +5,7 @@
 //! Safe wrappers for Apple APIs that objc2 marks unsafe but whose preconditions always hold
 //! given the argument types and AppKit guarantees.
 
+use std::cell::RefCell;
 use std::mem;
 use std::ptr::{self, NonNull};
 
@@ -18,9 +19,7 @@ use objc2_app_kit::{
     NSEventModifierFlags, NSFont, NSFontWeightRegular, NSMenuItem, NSPasteboard,
     NSPasteboardTypeString, NSTextField, NSTextInputClient as _, NSTextView, NSView, NSWindow,
 };
-use objc2_foundation::{
-    NSAppleEventDescriptor, NSAppleEventManager, NSDate, NSRange, NSSize, NSString,
-};
+use objc2_foundation::{NSAppleEventDescriptor, NSDate, NSRange, NSSize, NSString};
 use redshift_i18n::tr;
 use redshift_os::after;
 use redshift_protocol::message::Choice;
@@ -64,12 +63,7 @@ pub(crate) fn menu_item(
 }
 
 /// Whether the app is asked to quit as the user logs out, restarts the Mac or shuts it down.
-pub(crate) fn ends_login() -> bool {
-    let event = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent();
-    event.is_some_and(|event| says_end_of_login(&event))
-}
-
-fn says_end_of_login(event: &NSAppleEventDescriptor) -> bool {
+pub(crate) fn says_end_of_login(event: &NSAppleEventDescriptor) -> bool {
     // SAFETY: Takes a keyword, which is a `u32`, and returns a descriptor or nil.
     let reason: Option<Retained<NSAppleEventDescriptor>> =
         unsafe { msg_send![event, attributeDescriptorForKeyword: QUIT_REASON] };
@@ -112,6 +106,31 @@ pub(crate) fn tell(mtm: MainThreadMarker, title: &str, message: &str) {
     run_with_cancel(mtm, &alert, ok);
 }
 
+/// While it is there, the dialog of it is open.
+struct Typed;
+
+thread_local! {
+    /// Whether the user changed what each open dialog had at first. One can open over another.
+    static TYPED: RefCell<Vec<Box<dyn Fn() -> bool>>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Typed {
+    fn watch(is_other: impl Fn() -> bool + 'static) -> Self {
+        TYPED.with_borrow_mut(|all| all.push(Box::new(is_other)));
+        Self
+    }
+}
+
+impl Drop for Typed {
+    fn drop(&mut self) {
+        TYPED.with_borrow_mut(Vec::pop);
+    }
+}
+
+pub(crate) fn has_typed() -> bool {
+    TYPED.with_borrow(|all| all.iter().any(|is_other| is_other()))
+}
+
 /// Asks for a time after `first`; times are seconds since 1970. Runs a nested event loop, so hold
 /// no borrow.
 #[expect(
@@ -143,6 +162,11 @@ pub(crate) fn ask_time(
     let cancel = alert.addButtonWithTitle(&NSString::from_str(&tr!("dialog-cancel")));
     cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
     alert.window().setInitialFirstResponder(Some(&picker));
+    let _typed = Typed::watch({
+        let picker = picker.clone();
+        let at_first = picker.dateValue();
+        move || picker.dateValue() != at_first
+    });
     (run_with_cancel(mtm, &alert, Some(cancel)) == NSAlertFirstButtonReturn)
         .then(|| picker.dateValue().timeIntervalSince1970() as i64)
 }
@@ -170,6 +194,10 @@ pub(crate) fn ask_text(
     let cancel = alert.addButtonWithTitle(&NSString::from_str(&tr!("dialog-cancel")));
     cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
     alert.window().setInitialFirstResponder(Some(&field));
+    let _typed = Typed::watch({
+        let (field, at_first) = (field.clone(), text.to_owned());
+        move || field.stringValue().to_string() != at_first
+    });
     (run_with_cancel(mtm, &alert, Some(cancel)) == NSAlertFirstButtonReturn)
         .then(|| field.stringValue().to_string())
 }
@@ -203,10 +231,10 @@ fn run_with_cancel(
     alert: &NSAlert,
     cancel: Option<Retained<NSButton>>,
 ) -> isize {
+    let window = alert.window();
     let Some(cancel) = cancel else {
         return alert.runModal();
     };
-    let window = alert.window();
     let press = RcBlock::new(move |event: NonNull<NSEvent>| {
         // SAFETY: AppKit passes a valid event.
         let key = unsafe { event.as_ref() };

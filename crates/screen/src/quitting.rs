@@ -115,9 +115,16 @@ impl Quitting {
         matches!(self.stage, Stage::Stops | Stage::Leaves)
     }
 
+    /// Whether [`Self::asked`] would have the user asked.
+    pub fn asks(&self, parts: bool, work: &Work) -> bool {
+        let is_open = matches!(self.stage, Stage::No | Stage::Asks);
+        is_open && !parts && work.needs_consent() && self.agreed.is_none()
+    }
+
     /// macOS asks the app to quit. `parts` is whether the host goes on without it, else
     /// `work` would be cut off.
     pub fn asked(&mut self, parts: bool, work: &Work) -> Reply {
+        let asks = self.asks(parts, work);
         let agreed = self.agreed.take();
         let (stage, step) = match self.stage {
             Stage::Ends | Stage::Parts => return Reply::Wait,
@@ -128,7 +135,7 @@ impl Quitting {
                 self.wish = None;
                 (Stage::Parts, Reply::Part)
             }
-            _ if work.needs_consent() && agreed.is_none() => {
+            _ if asks => {
                 self.told = work.programs();
                 (Stage::Asks, Reply::Ask)
             }

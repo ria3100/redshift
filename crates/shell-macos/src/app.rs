@@ -30,7 +30,7 @@ use redshift_protocol::place;
 use redshift_screen::app::{App, Event, To};
 use redshift_screen::connection;
 use redshift_screen::hosts::HostId;
-use redshift_screen::leaving::{self, How, Reply};
+use redshift_screen::leaving;
 use redshift_screen::log;
 use redshift_screen::machine::{self, Wake};
 use redshift_screen::menus::{Command, OnQuestion};
@@ -87,8 +87,6 @@ thread_local! {
     static AWAITS_SETTINGS: Cell<bool> = const { Cell::new(false) };
     /// The chat that had it went away for one that is to come.
     static LOST_KEYBOARD: Cell<bool> = const { Cell::new(false) };
-    /// The user wants all work to end with the app, also if the host is shared.
-    static ENDS_ALL: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Where what shows of a session is.
@@ -169,6 +167,7 @@ define_class!(
             DELEGATE.set(Some(self.retain()));
             run::connect();
             watch_surroundings(self);
+            crate::application::take_quit_events(&NSApplication::sharedApplication(self.mtm()));
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]
@@ -196,15 +195,7 @@ define_class!(
 
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
-            let how = How {
-                ends_all: ENDS_ALL.take(),
-                is_logout: crate::cocoa::ends_login(),
-            };
-            match run::asked_to_quit(self.mtm(), how) {
-                Reply::Now => NSApplicationTerminateReply::TerminateNow,
-                Reply::Later => NSApplicationTerminateReply::TerminateLater,
-                Reply::No | Reply::Ask(_) => NSApplicationTerminateReply::TerminateCancel,
-            }
+            crate::application::decided()
         }
 
         #[unsafe(method(applicationWillTerminate:))]
@@ -212,6 +203,7 @@ define_class!(
             run::finish();
             preview::clear();
             log::finish(log::Entry::Ended);
+            crate::application::ends();
         }
     }
 
@@ -691,10 +683,7 @@ fn choose(mtm: MainThreadMarker, item: Option<&AnyObject>) {
         Command::ReportProblem => run::tell(Event::Reports),
         Command::ShowLogs => front::open_folder(&place::logs()),
         Command::QuitAndStop => {
-            ENDS_ALL.set(true);
-            NSApplication::sharedApplication(mtm).terminate(None);
-            // It was not asked for if that quits already.
-            ENDS_ALL.set(false);
+            crate::application::quit(mtm, true);
         }
         Command::FindInChat => views::find(&front, Finding::Begin),
         Command::FindNext => views::find(&front, Finding::Next),

@@ -39,12 +39,29 @@ pub struct Host {
 }
 
 /// How the app was asked to quit.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct How {
     /// The user wants all work to end with the app, also if the host is shared.
     pub ends_all: bool,
     /// macOS asks, to end the login.
     pub is_logout: bool,
+    /// What the user typed in a sheet or a dialog would be lost.
+    pub loses_text: bool,
+}
+
+/// What the user said to losing what they typed in a sheet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Text {
+    #[default]
+    Unasked,
+    /// They are asked about the work first.
+    Next,
+    /// They are asked, after they agreed to cut off the work if it `follows` that.
+    Asked {
+        how: How,
+        follows: bool,
+    },
+    Goes,
 }
 
 /// What macOS hears when it asks the app to quit.
@@ -166,6 +183,7 @@ pub struct Leaving {
     is_awaited: bool,
     /// The dialog about [`About::Parting`] is open.
     asks_about_parting: bool,
+    text: Text,
     alarms: Alarms<Timer>,
 }
 
@@ -190,6 +208,7 @@ impl Leaving {
             is_far,
             is_awaited: false,
             asks_about_parting: false,
+            text: Text::default(),
             alarms: Alarms::new(),
         }
     }
@@ -206,16 +225,24 @@ impl Leaving {
     /// `work` is what the host told of last. The effects come before the dialog.
     pub fn asked_to_quit(&mut self, how: How, host: Host, work: &Work) -> (Reply, Vec<Effect>) {
         let mut effects = Vec::new();
-        if self.is_far && !self.quitting.has_begun() {
-            self.quitting.leave();
-            effects.push(Effect::Send(FromScreen::Bye));
-        }
         let mut work = cut_off(host.own, work);
         // A disk that is full is not to hold up macOS.
         if how.is_logout && !work.goes_on() {
             work.is_unsaved = false;
         }
         let parts = !how.ends_all && goes_on(host.own);
+        let waits = self.quitting.is_ending() || self.quitting.is_parting();
+        if how.loses_text && self.text != Text::Goes && !waits {
+            if self.is_far || !self.quitting.asks(parts, &work) {
+                effects.push(Effect::Send(FromScreen::Hold));
+                return (self.ask_about_text(how, false), effects);
+            }
+            self.text = Text::Next;
+        }
+        if self.is_far && !self.quitting.has_begun() {
+            self.quitting.leave();
+            effects.push(Effect::Send(FromScreen::Bye));
+        }
         let reply = match self.quitting.asked(parts, &work) {
             quitting::Reply::Ask => {
                 effects.push(Effect::Send(FromScreen::Hold));
@@ -226,14 +253,43 @@ impl Leaving {
         (reply, effects)
     }
 
-    /// To [`Reply::Ask`]. The host may be another by now.
-    pub fn answered(&mut self, answer: Answer, host: Host) -> (Reply, Vec<Effect>) {
+    fn ask_about_text(&mut self, how: How, follows: bool) -> Reply {
+        self.text = Text::Asked { how, follows };
+        Reply::Ask(Dialog::before_discarding())
+    }
+
+    /// To [`Reply::Ask`]. The host may be another by now, and its `work` too.
+    pub fn answered(&mut self, answer: Answer, host: Host, work: &Work) -> (Reply, Vec<Effect>) {
         let mut effects = Vec::new();
+        match self.text {
+            Text::Next if answer == Answer::Now => {
+                return (self.ask_about_text(How::default(), true), effects);
+            }
+            Text::Asked {
+                how,
+                follows: false,
+            } if answer == Answer::Now => {
+                self.text = Text::Goes;
+                return self.asked_to_quit(how, host, work);
+            }
+            Text::Asked { follows: false, .. } => {
+                self.text = Text::Unasked;
+                self.quitting.set_agreed(None);
+                effects.extend([Effect::Send(FromScreen::GoOn), Effect::ForgetUpdate]);
+                return (Reply::No, effects);
+            }
+            Text::Asked { .. } if answer == Answer::Now => self.text = Text::Goes,
+            _ => {}
+        }
         let reply = self.quitting.answered(answer);
         (self.reply(reply, host, &mut effects), effects)
     }
 
     fn reply(&mut self, reply: quitting::Reply, host: Host, does: &mut Vec<Effect>) -> Reply {
+        use quitting::Reply::{Depart, Stay};
+        if matches!(reply, Depart(_) | Stay) {
+            self.text = Text::Unasked;
+        }
         match reply {
             quitting::Reply::Quit => Reply::Now,
             quitting::Reply::Wait => Reply::Later,
@@ -516,7 +572,7 @@ mod tests {
         }
 
         fn answer(&mut self, answer: Answer) -> (Reply, Vec<String>) {
-            let (reply, effects) = self.leaving.answered(answer, self.host);
+            let (reply, effects) = self.leaving.answered(answer, self.host, &works());
             (reply, self.done(effects))
         }
 
@@ -669,6 +725,93 @@ mod tests {
         };
         assert_eq!(dialog, Dialog::before_quitting(&both, true));
         assert!(matches!(Trial::new().quit(&unsaved()).0, Reply::Ask(_)));
+    }
+
+    /// However the app comes to quit, with something typed in a sheet.
+    #[test]
+    fn what_was_typed_is_lost_only_if_the_user_agrees() {
+        let asks = || Reply::Ask(Dialog::before_discarding());
+        let none = Work::default();
+        let menu = How {
+            loses_text: true,
+            ..How::default()
+        };
+        let all = How {
+            ends_all: true,
+            ..menu
+        };
+        let logout = How {
+            is_logout: true,
+            ..menu
+        };
+        let stay = (Reply::No, strings(&["GoOn", "ForgetUpdate"]));
+        for how in [menu, all, logout] {
+            for trial in [Trial::new, Trial::shared] {
+                let mut trial = trial();
+                assert_eq!(trial.asked(how, &none), (asks(), strings(&["Hold"])));
+                assert_eq!(trial.answer(Answer::Cancel), stay);
+                assert_eq!(trial.asked(how, &none).0, asks(), "it is asked anew");
+                // The user closed the sheet, or changed nothing in it.
+                let mut without = trial;
+                without.leaving = Leaving::new(false);
+                let how = How {
+                    loses_text: false,
+                    ..how
+                };
+                assert_eq!(without.asked(how, &none).0, Reply::Later);
+            }
+            let mut trial = Trial::new();
+            trial.asked(how, &none);
+            let (reply, effects) = trial.leaving.answered(Answer::Now, trial.host, &none);
+            assert_eq!(
+                (reply, trial.done(effects)),
+                (Reply::Later, strings(&["Bye"]))
+            );
+            assert_eq!(trial.asked(how, &none).0, Reply::Later, "once is enough");
+
+            // First the question about the work.
+            let mut trial = Trial::new();
+            let about_work = Dialog::before_quitting(&works(), how.is_logout);
+            assert_eq!(trial.asked(how, &works()).0, Reply::Ask(about_work));
+            assert_eq!(trial.answer(Answer::Now).0, asks());
+            assert_eq!(
+                trial.answer(Answer::Cancel),
+                (Reply::No, strings(&["GoOn"]))
+            );
+            trial.asked(how, &works());
+            assert_eq!(trial.answer(Answer::Now).0, asks());
+            assert_eq!(trial.answer(Answer::Now), (Reply::Later, strings(&["Bye"])));
+        }
+        // The work is waited for, and the sheet after it.
+        let mut trial = Trial::new();
+        trial.asked(menu, &works());
+        assert_eq!(trial.answer(Answer::WhenDone).0, Reply::No);
+        trial.is_busy = true;
+        assert_eq!(trial.on(Event::WorkIsDone { is_busy: true }), ["InUse"]);
+    }
+
+    #[test]
+    fn what_was_typed_is_not_lost_as_the_host_goes() {
+        let how = How {
+            loses_text: true,
+            ..How::default()
+        };
+        let asks = || Reply::Ask(Dialog::before_discarding());
+        for event in [Event::Leaves, Event::Stopped, Event::Taken { app: 1 }] {
+            let mut trial = Trial::new();
+            trial.on(event);
+            assert_eq!(trial.asked(how, &Work::default()).0, asks());
+            assert_eq!(trial.answer(Answer::Cancel).0, Reply::No);
+            assert_eq!(trial.asked(how, &Work::default()).0, asks());
+            assert_eq!(trial.answer(Answer::Now).0, Reply::Now);
+        }
+        // For an update that the user agreed to. Without it the next time is not for that.
+        let mut trial = Trial::new();
+        trial.on(Event::AgreesToUpdate);
+        assert_eq!(trial.asked(how, &works()).0, asks());
+        trial.answer(Answer::Cancel);
+        let about_work = Dialog::before_quitting(&works(), false);
+        assert_eq!(trial.quit(&works()).0, Reply::Ask(about_work));
     }
 
     #[test]

@@ -84,6 +84,22 @@ impl Dialog {
         }
     }
 
+    /// What the user typed in a sheet or a dialog of the app would be lost.
+    pub fn before_discarding() -> Self {
+        let keep = Choice::Cancel {
+            label: tr!("dialog-discard-keep"),
+        };
+        let discard = Choice::Destructive {
+            label: tr!("dialog-discard-button"),
+        };
+        Self {
+            title: tr!("dialog-discard-title"),
+            message: tr!("dialog-discard-quit"),
+            choices: vec![(keep, Answer::Cancel), (discard, Answer::Now)],
+            otherwise: Answer::Cancel,
+        }
+    }
+
     /// Some changes cannot be saved, and would be lost.
     pub fn before_losing(work: &Work, purpose: &Departure) -> Self {
         match purpose {

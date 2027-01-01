@@ -5,7 +5,7 @@
 //! Holds the [`App`] and the [`Wire`], tells the first what happens, and does what it wants, in that
 //! order. Neither is borrowed meanwhile: a dialog lets more happen.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use objc2::MainThreadMarker;
@@ -26,6 +26,8 @@ use crate::swift_ui::{defer_to_swift, is_queued};
 use crate::{app, front, menu, shells, updates, views};
 
 thread_local! {
+    /// The user is asked whether to quit.
+    static ASKS: Cell<bool> = const { Cell::new(false) };
     static APP: RefCell<App> = RefCell::new(App::new(language(), crate::debug::is_far()));
     static WIRE: RefCell<Wire> = RefCell::new(Wire::new(arrive));
 }
@@ -112,12 +114,18 @@ pub(crate) fn user() -> User {
 
 /// Asks the user if need be. The answer is never [`Reply::Ask`].
 pub(crate) fn asked_to_quit(mtm: MainThreadMarker, how: How) -> Reply {
+    // The user has that question before them.
+    if ASKS.get() {
+        return Reply::No;
+    }
     let own = own_host();
     let asked = |app: &mut App| app.asked_to_quit(how, own, Instant::now());
     let (mut reply, effects) = APP.with_borrow_mut(asked);
     carry_out(effects);
     while let Reply::Ask(dialog) = reply {
+        ASKS.set(true);
         let answer = front::ask(mtm, &dialog);
+        ASKS.set(false);
         let own = own_host();
         let answered = |app: &mut App| app.answered(answer, own, Instant::now());
         let (next, effects) = APP.with_borrow_mut(answered);

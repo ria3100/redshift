@@ -28,7 +28,9 @@ use redshift_screen::log;
 use redshift_screen::put_away::{KeysAt, Pressed};
 
 use crate::app::main_window;
-use crate::cocoa::{ask_text, ask_time, choose, confirm, is_composing, tell, watch_keys};
+use crate::cocoa::{
+    ask_text, ask_time, choose, confirm, has_typed, is_composing, tell, watch_keys,
+};
 use crate::shortcuts::is_undo;
 use crate::{run, shells};
 
@@ -129,6 +131,14 @@ pub(crate) fn is_busy(mtm: MainThreadMarker) -> bool {
         || app.modalWindow().is_some()
         || has_sheet()
         || is_composing()
+}
+
+/// Whether the user typed something in a sheet or a dialog that quitting would lose. What they write to
+/// an agent is with the host.
+pub(crate) fn has_unsaved_text(mtm: MainThreadMarker) -> bool {
+    let windows = NSApplication::sharedApplication(mtm).windows();
+    let mut sheets = windows.iter().filter_map(|window| window.attachedSheet());
+    sheets.any(|sheet| is_composing(&sheet)) || has_typed() || crate::swift_ui::has_unsaved_text()
 }
 
 /// Tells the user once if an app without a host has the same data: it does not know of the lock, and

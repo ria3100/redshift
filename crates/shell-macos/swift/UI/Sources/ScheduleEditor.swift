@@ -133,6 +133,8 @@ struct ScheduleEditor: View {
     private var project: ScheduleProject? { sheet.projects.first { $0.id == choices.project } }
     private var agent: ScheduleAgent? { sheet.agents.first { $0.id == choices.agent } }
 
+    private var isChanged: Bool { choices != atFirst }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.large) {
             Text(item == nil ? L10n.schedulesNew : L10n.schedulesEdit)
@@ -166,6 +168,7 @@ struct ScheduleEditor: View {
             refused = nil
             if (old.bot, old.project) != (new.bot, new.project) { choices.follow(old, in: sheet) }
         }
+        .holdsText(isChanged)
         .asksToDiscard(isPresented: $asksToDiscard, discard: leave)
         .sheet(item: $agreement) { shown in
             BotAgreement(sheet: shown, project: sheet.projects.first { $0.id == shown.project }?.name ?? "", send: send)
@@ -179,7 +182,7 @@ struct ScheduleEditor: View {
     }
 
     private func cancel() {
-        if choices == atFirst { leave() } else { asksToDiscard = true }
+        if isChanged { asksToDiscard = true } else { leave() }
     }
 
     private func leave() { send(.closeSchedule(sheet: sheet.id)) }

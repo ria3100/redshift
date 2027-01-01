@@ -675,7 +675,9 @@ impl App {
         own: OwnHost,
         now: Instant,
     ) -> (Reply, Vec<Effect>) {
-        let (reply, done) = self.leaving.answered(answer, self.host(own));
+        let (reply, done) = self
+            .leaving
+            .answered(answer, self.host(own), &self.own.menus().work);
         let mut effects = Vec::new();
         self.do_all(done, now, &mut effects);
         (reply, effects)
@@ -1108,6 +1110,7 @@ mod tests {
             let how = How {
                 ends_all: false,
                 is_logout: false,
+                loses_text: false,
             };
             let (reply, effects) = self.app.asked_to_quit(how, self.own, self.now);
             (reply, brief(&effects))

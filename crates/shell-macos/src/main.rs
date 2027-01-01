@@ -5,6 +5,7 @@
 //! Redshift: coding agents by project and session. The macOS app (AppKit windows, SwiftUI screens).
 
 mod app;
+mod application;
 mod cocoa;
 mod copies;
 mod debug;
@@ -23,7 +24,7 @@ mod window_glass;
 
 use objc2::MainThreadMarker;
 use objc2::runtime::ProtocolObject;
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+use objc2_app_kit::NSApplicationActivationPolicy;
 use redshift_protocol::place;
 use redshift_screen::log::{self, Who};
 
@@ -34,7 +35,7 @@ fn main() {
     redshift_host::leave_sockets();
     log::open(place::logs(), Who::App);
     let mtm = MainThreadMarker::new().expect("must run on the main thread");
-    let app = NSApplication::sharedApplication(mtm);
+    let app = application::make(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     // NSApplication holds its delegate weakly, so it is kept here until exit.
     let delegate = app::AppDelegate::new(mtm);

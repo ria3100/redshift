@@ -64,6 +64,8 @@ struct BotEditor: View {
         self.send = send
     }
 
+    private var isChanged: Bool { !draft.hasSameContent(as: atFirst) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.large) {
             Text(draft.bot == nil ? L10n.botsEditorNew : L10n.botsEditorEdit)
@@ -103,6 +105,7 @@ struct BotEditor: View {
         }
         .padding(Spacing.section)
         .frame(width: editorWidth)
+        .holdsText(isChanged)
         .asksToDiscard(isPresented: $asksToDiscard) { dismiss() }
         .onChange(of: isAway) { isSaving = false }
         .onChange(of: host?.botSaved) { _, saved in
@@ -199,7 +202,7 @@ struct BotEditor: View {
     }
 
     private func cancel() {
-        if draft.hasSameContent(as: atFirst) { dismiss() } else { asksToDiscard = true }
+        if isChanged { asksToDiscard = true } else { dismiss() }
     }
 
     /// The editor stays until the file is written.

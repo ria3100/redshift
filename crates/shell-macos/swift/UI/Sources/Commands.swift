@@ -134,6 +134,8 @@ struct CommandEditor: View {
     @State private var setup: String
     @State private var cleanup: String
     @State private var operations: [OperationDraft]
+    /// The user is asked whether what they changed is to go.
+    @State private var asksToDiscard = false
     @Environment(\.isAway) private var isAway
     @Environment(\.sheetMachine) private var machine
 
@@ -144,6 +146,12 @@ struct CommandEditor: View {
         _cleanup = State(initialValue: sheet.cleanup)
         _operations = State(initialValue: sheet.operations)
     }
+
+    private var isChanged: Bool {
+        setup != sheet.setup || cleanup != sheet.cleanup || operations != sheet.operations
+    }
+
+    private func close() { send(.closeCommands(sheet: sheet.id)) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.large) {
@@ -172,7 +180,7 @@ struct CommandEditor: View {
             if let problem = sheet.problem { Problem(problem).padding(.horizontal, Spacing.section) }
             HStack(spacing: Spacing.standard) {
                 Spacer()
-                Button(L10n.dialogCancel) { send(.closeCommands(sheet: sheet.id)) }
+                Button(L10n.dialogCancel) { if isChanged { asksToDiscard = true } else { close() } }
                     .buttonStyle(.normal)
                     .keyboardShortcut(.cancelAction)
                 Button(L10n.botsEditorSave) {
@@ -187,6 +195,8 @@ struct CommandEditor: View {
         }
         .padding(.vertical, Spacing.section)
         .frame(width: editorWidth)
+        .holdsText(isChanged)
+        .asksToDiscard(isPresented: $asksToDiscard, discard: close)
     }
 
     private var list: some View {

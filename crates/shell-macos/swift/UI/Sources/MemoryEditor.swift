@@ -15,8 +15,16 @@ struct MemoryEditor: View {
     let send: (Action) -> Void
     @State private var texts: [String: String] = [:]
     @State private var shown: String?
+    /// The user is asked whether what they changed is to go.
+    @State private var asksToDiscard = false
     @Environment(\.isAway) private var isAway
     @Environment(\.sheetMachine) private var machine
+
+    private var isChanged: Bool {
+        sheet.pages.contains { page in texts[page.file].map { $0 != page.text } ?? false }
+    }
+
+    private func close() { send(.closeMemory(sheet: sheet.id)) }
 
     var body: some View {
         let page = sheet.pages.first { $0.file == shown } ?? sheet.pages[0]
@@ -61,7 +69,7 @@ struct MemoryEditor: View {
             }
             HStack(spacing: Spacing.standard) {
                 Spacer()
-                Button(L10n.dialogCancel) { send(.closeMemory(sheet: sheet.id)) }
+                Button(L10n.dialogCancel) { if isChanged { asksToDiscard = true } else { close() } }
                     .buttonStyle(.normal)
                     .keyboardShortcut(.cancelAction)
                 Button(L10n.botsEditorSave) {
@@ -73,6 +81,8 @@ struct MemoryEditor: View {
             }
             .controlSize(.large)
         }
+        .holdsText(isChanged)
+        .asksToDiscard(isPresented: $asksToDiscard, discard: close)
         .padding(Spacing.section)
         .frame(width: editorWidth)
     }

@@ -343,9 +343,31 @@ private struct OnMachine: ViewModifier {
     }
 }
 
+/// The open views with something that the user typed and did not save.
+@MainActor private var unsaved: Set<UUID> = []
+
+@_cdecl("redshift_ui_has_unsaved_text")
+public func redshiftUIHasUnsavedText() -> Bool { !unsaved.isEmpty }
+
+private struct HoldsText: ViewModifier {
+    let isChanged: Bool
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isChanged, initial: true) {
+                if isChanged { unsaved.insert(id) } else { unsaved.remove(id) }
+            }
+            .onDisappear { unsaved.remove(id) }
+    }
+}
+
 extension View {
     /// For a sheet of that machine; `nil` is this Mac.
     func isOn(_ machine: SidebarMachine?, isAway: Bool) -> some View { modifier(OnMachine(machine: machine, isAway: isAway)) }
+
+    /// Quitting asks before what the user typed in this is lost.
+    func holdsText(_ isChanged: Bool) -> some View { modifier(HoldsText(isChanged: isChanged)) }
 
     /// Asks whether what the user entered is to go. Return and Esc keep it.
     func asksToDiscard(isPresented: Binding<Bool>, discard: @escaping () -> Void) -> some View {

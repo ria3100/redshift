@@ -58,6 +58,7 @@ struct MachinesSection: View {
         .sheet(isPresented: Binding { snapshot.check != nil } set: { if !$0 { send(.stopCheckingMachine) } }) {
             CheckSheet(send: send)
         }
+        .holdsText(renamed.map { $0.name != name } ?? false)
         .alert(L10n.machinesRename, isPresented: isShown($renamed), presenting: renamed) { machine in
             TextField(L10n.machinesName, text: $name)
             Button(L10n.machinesRenameDone) { send(.renameMachine(machine: machine.id, name: name)) }
@@ -297,6 +298,7 @@ private struct AddSheet: View {
                 }
             }
         }
+        .holdsText(!isEmpty)
         .onChange(of: added) { old, new in
             // It is in the list.
             if old != nil, new == nil { return dismiss() }
