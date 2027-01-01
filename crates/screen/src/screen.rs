@@ -6,6 +6,7 @@
 
 use std::time::Instant;
 
+use redshift_core::log::Entry;
 use redshift_protocol::contract::{Action, ApprovalKey, ComposePlace, Field, GuardState, Writing};
 use redshift_protocol::envelope::FROM_SCREEN;
 use redshift_protocol::message::{Answer, FromScreen, Menus, Revision, Shown, ToScreen};
@@ -181,8 +182,8 @@ impl Screen {
                 self.menus = *menus;
             }
             ToScreen::Refused { number, why } => {
-                let note = format!("the host does not do action {number}: {why:?}");
-                does.push(Order::Note(note).into());
+                let (what, reason) = ("an action by the host", Some(why.word()));
+                does.push(Order::Note(Entry::Refused { what, why: reason }).into());
                 self.show_not_done(NotDone::Refused(why), does);
                 self.put_back(number, does);
             }
@@ -411,11 +412,11 @@ impl Screen {
         does: &mut Vec<Effect>,
     ) {
         if let Some(chat) = chat {
-            match serde_json::from_str(chat) {
-                Ok(chat) => self.guard.show(chat, now),
-                Err(error) => does.push(
-                    Order::Note(format!("could not read what waits for the user: {error}")).into(),
-                ),
+            if let Ok(chat) = serde_json::from_str(chat) {
+                self.guard.show(chat, now);
+            } else {
+                let what = "read what waits for the user";
+                does.push(Order::Note(Entry::CouldNot { what, fault: None }).into());
             }
             self.look_at_guard(now, does);
         }

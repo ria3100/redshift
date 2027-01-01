@@ -25,6 +25,7 @@ use crate::swift_ui::{
 };
 use crate::{app, cocoa, front, keys, run};
 use redshift_screen::app::App;
+use redshift_screen::log;
 use redshift_screen::paste;
 use redshift_screen::pointer::{Pointer, Turn};
 use redshift_screen::replica::{Cell, FoundSpan, Miss, News, Next, Replica, Row, argb};
@@ -391,7 +392,7 @@ pub unsafe extern "C" fn redshift_shell_open(
         let replica = match Replica::new() {
             Ok(replica) => replica,
             Err(error) => {
-                eprintln!("redshift: could not show a terminal: {error}");
+                log::could_not_for("show a terminal", error);
                 return 0;
             }
         };

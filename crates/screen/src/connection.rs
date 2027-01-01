@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use redshift_core::log::{Entry, Fault, Version};
 use redshift_protocol::link::Heard;
 use redshift_protocol::message::{FromScreen, Shown, Speaks, ToScreen};
 
@@ -136,7 +137,7 @@ pub type Alarm = alarms::Alarm<Timer>;
 /// Why [`Effect::Open`] did not work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unreached {
-    NoHost(String),
+    NoHost(Fault),
     /// Something that is not Redshift.
     Stranger,
     /// A host of another build.
@@ -159,7 +160,7 @@ pub enum Event {
         why: Unreached,
         own: OwnHost,
     },
-    NotLaunched(String),
+    NotLaunched(Fault),
     /// From the connection with this number.
     Heard {
         number: u64,
@@ -230,7 +231,7 @@ pub enum Effect {
     /// It is quitting, and there is no host to wait for.
     QuitWithoutHost,
     /// For the log.
-    Note(String),
+    Note(Entry),
 }
 
 /// Why there is no connection.
@@ -414,7 +415,7 @@ impl Connection {
                 self.not_opened(why, own, quits, now, does);
             }
             Event::NotLaunched(error) => {
-                does.push(Effect::Note(format!("could not start the host: {error}")));
+                does.push(could_not("start the host", Some(error)));
                 self.give_up(Trouble::NoHost, quits, does);
             }
             Event::Heard { number, what } if self.number == number && self.is_open() => {
@@ -549,7 +550,7 @@ impl Connection {
         };
         let is_late = now.duration_since(attempt.began) > PATIENCE;
         if is_late || (attempt.starts == MOST_STARTS && own.has_failed) {
-            does.push(Effect::Note(format!("could not reach the host: {error}")));
+            does.push(could_not("reach the host", Some(error)));
             return self.give_up(Trouble::NoHost, quits, does);
         }
         if quits == Quits::Ends && !own.runs {
@@ -629,15 +630,15 @@ impl Connection {
                 self.state.is_open = true;
                 self.state.is_missing = false;
                 does.extend([
+                    Effect::Note(Entry::Host { is: "connected" }),
                     Effect::Show(self.state),
                     Effect::WatchShells,
                     Effect::Greeted,
                 ]);
             }
             Said::OtherVersion { version, working } => {
-                does.push(Effect::Note(format!(
-                    "the host is of another version: {version}"
-                )));
+                let version = Version::of(&version);
+                does.push(Effect::Note(Entry::OtherHost { version }));
                 self.refuse(Agents::Working(working), quits, does);
             }
             Said::Rest(message) => does.push(Effect::Pass(message)),
@@ -673,7 +674,7 @@ impl Connection {
             Quits::Ends => return does.push(Effect::QuitOnceGone),
             Quits::No | Quits::Begins => {}
         }
-        does.push(Effect::Note("the connection with the host is lost".into()));
+        does.push(Effect::Note(Entry::Host { is: "lost" }));
         self.show_closed(does);
         does.push(Effect::LoseShells);
         let is_steady = now.duration_since(open.since) > STEADY;
@@ -700,6 +701,12 @@ impl Connection {
 
     fn show_silence(&mut self, silence: Silence, does: &mut Vec<Effect>) {
         if self.state.silence != silence {
+            let is = match (self.state.silence, silence) {
+                (_, Silence::None) => Some("answering again"),
+                (Silence::None, _) => Some("silent"),
+                _ => None,
+            };
+            does.extend(is.map(|is| Effect::Note(Entry::Host { is })));
             self.state.silence = silence;
             does.push(Effect::Show(self.state));
         }
@@ -770,9 +777,9 @@ impl Connection {
         does.push(Effect::Close);
         self.state.silence = Silence::None;
         self.show_closed(does);
-        does.push(Effect::Note(
-            "the host does not answer, and is ended".into(),
-        ));
+        does.push(Effect::Note(Entry::Host {
+            is: "ended as it is silent",
+        }));
         does.push(Effect::End(Who::Last));
         self.await_end(Who::Last, true, now);
         self.look_at_end(own, quits, now, does);
@@ -829,7 +836,7 @@ impl Connection {
         let Some(ending) = self.ending.take() else {
             return;
         };
-        does.push(Effect::Note("a host could not be ended".into()));
+        does.push(could_not("end a host", None));
         let trouble = if ending.is_silent {
             Trouble::Stuck
         } else {
@@ -849,6 +856,10 @@ fn ends_silence(what: &Heard<ToScreen<Shown>>) -> bool {
     }
 }
 
+fn could_not(what: &'static str, fault: Option<Fault>) -> Effect {
+    Effect::Note(Entry::CouldNot { what, fault })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -859,6 +870,10 @@ mod tests {
 
     const START: u64 = 1_000;
 
+    fn gone() -> Fault {
+        Fault::from(&std::io::Error::from(std::io::ErrorKind::NotFound))
+    }
+
     /// A connection with what is around it, whose clock only goes on when it is told to.
     struct Trial {
         connection: Connection,
@@ -868,6 +883,7 @@ mod tests {
         quits: Quits,
         /// The last wait for each.
         waits: HashMap<Timer, (Alarm, Instant)>,
+        notes: Vec<String>,
     }
 
     impl Trial {
@@ -882,6 +898,7 @@ mod tests {
                 },
                 quits: Quits::No,
                 waits: HashMap::new(),
+                notes: Vec::new(),
             }
         }
 
@@ -891,7 +908,9 @@ mod tests {
             for effect in self.connection.on(event, self.quits, self.now) {
                 if let Effect::Wait { alarm, after } = &effect {
                     self.waits.insert(alarm.timer, (*alarm, self.now + *after));
-                } else if !matches!(effect, Effect::Note(_)) {
+                } else if let Effect::Note(entry) = effect {
+                    self.notes.push(entry.to_string());
+                } else {
                     done.push(brief(&effect));
                 }
             }
@@ -918,7 +937,7 @@ mod tests {
         }
 
         fn no_host(&mut self) -> Vec<String> {
-            self.not_opened(Unreached::NoHost("none".into()))
+            self.not_opened(Unreached::NoHost(gone()))
         }
 
         fn hear(&mut self, what: Heard<ToScreen<Shown>>) -> Vec<String> {
@@ -1045,7 +1064,7 @@ mod tests {
         // The user tries again.
         assert_eq!(trial.on(Event::Connects), ["open"]);
         assert_eq!(trial.no_host(), ["Launch"]);
-        assert_eq!(trial.on(Event::NotLaunched("gone".into())), ["Ask(NoHost)"]);
+        assert_eq!(trial.on(Event::NotLaunched(gone())), ["Ask(NoHost)"]);
         assert_eq!(trial.pass(Timer::Retry), [""; 0], "nobody waits any more");
     }
 
@@ -1121,6 +1140,24 @@ mod tests {
             trial.say(ToScreen::Pong)[..2],
             ["show open None", "EndAskingAboutSilence"]
         );
+    }
+
+    #[test]
+    fn the_log_tells_how_it_went_with_the_host() {
+        let mut trial = Trial::connected();
+        trial.silent_for(SILENT);
+        trial.on(Event::Waits);
+        trial.say(ToScreen::Pong);
+        trial.hear(Heard::Closed);
+        trial.on(Event::NotLaunched(gone()));
+        let expected = [
+            "host is=connected",
+            "host is=silent",
+            "host is=answering-again",
+            "host is=lost",
+            "could-not what=start-the-host kind=NotFound",
+        ];
+        assert_eq!(trial.notes, expected);
     }
 
     #[test]

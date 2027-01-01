@@ -470,13 +470,14 @@ A build that is signed without a certificate is the same only as itself, so an a
 
 ## The log
 
-`core/log.rs` notes what the host does in `logs` of the data folder, for the user to look at and to give along with a report. Redshift sends it nowhere.
+`core/log.rs` notes what the host and the app do in `logs` of the data folder, for the user to look at and to give along with a report. Redshift sends it nowhere.
 
 - **Only an `Entry` can be noted,** and none of its fields takes text or a path: numbers, words from the code, and types that let nothing else through. An error loses its words (`Fault`), as those can be Git's or another program's; a session is known by the first 8 digits of its random ID (`Tag`); a panic keeps the line of the code (`Spot`), and its text only if that is a constant. So nothing has to be searched for secrets later. What a developer needs besides goes along as words (`log::tell`, `could_not`, `refused`), which only the standard error output gets, and only in a debug build or from a process that has no log, such as a command.
 - There is one file a day for each kind of process, with the dates of UTC, for 14 days and with 1 MB at most; all together have at most 4 MB, and the oldest go first. Only the user can read them.
 - A thread of its own writes, and who notes something never waits. Only the last entry of a process and a panic wait, for a second at most. What cannot wait in line or be written is counted, and the next line that is written says how many there were.
 - **With less than 64 MB free on the disk, nothing is written,** so that the log does not take the room for what the user has to save. After a write that failed it rests for a minute.
 - The same entry again within a minute is only counted.
+- The app notes what the host cannot: that there is none, that it does not answer, that the connection is lost. What `crates/screen` decides comes out as `Order::Note`. “Show Logs in Finder” of the Help menu opens the folder, also without a host.
 - A process that did not note its end is told of by the next one (`vanished`).
 
 ## Updates

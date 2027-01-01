@@ -25,9 +25,11 @@ use redshift_i18n::tr;
 use redshift_os::after;
 use redshift_protocol::contract::{Action, SidePanel};
 use redshift_protocol::message::{FromScreen, Part, Shown, Sight, ToScreen};
+use redshift_protocol::place;
 use redshift_screen::app::Event;
 use redshift_screen::connection;
 use redshift_screen::leaving::{self, How, Reply};
+use redshift_screen::log;
 use redshift_screen::menus::Command;
 
 use crate::cocoa::{fill, keep_tab_order, keep_when_closed};
@@ -38,6 +40,7 @@ use crate::{front, menu, run, views};
 
 /// The app name as shown to the user (menus, window titles).
 pub(crate) const APP_NAME: &str = "Redshift";
+const HELP: &str = "https://github.com/ria3100/redshift#readme";
 
 const WINDOW_SIZE: NSSize = NSSize::new(1180.0, 780.0);
 const WINDOW_MIN_SIZE: NSSize = NSSize::new(760.0, 480.0);
@@ -149,6 +152,11 @@ define_class!(
                 Reply::No | Reply::Ask(_) => NSApplicationTerminateReply::TerminateCancel,
             }
         }
+
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _notification: &NSNotification) {
+            log::finish(log::Entry::Ended);
+        }
     }
 
     unsafe impl NSWindowDelegate for AppDelegate {
@@ -217,6 +225,16 @@ define_class!(
 
         #[unsafe(method(openLicenses:))]
         fn open_licenses(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
+        #[unsafe(method(openHelp:))]
+        fn open_help(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
+        #[unsafe(method(showLogs:))]
+        fn show_logs(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);
         }
 
@@ -562,6 +580,8 @@ fn choose(mtm: MainThreadMarker, item: Option<&AnyObject>) {
     }
     match command {
         Command::OpenLicenses => open_licenses(),
+        Command::OpenHelp => front::open_url(HELP),
+        Command::ShowLogs => front::open_folder(&place::logs()),
         Command::QuitAndStop => {
             ENDS_ALL.set(true);
             NSApplication::sharedApplication(mtm).terminate(None);
@@ -922,7 +942,7 @@ fn open_licenses() {
         Some(url) => {
             NSWorkspace::sharedWorkspace().openURL(&url);
         }
-        None => eprintln!("redshift: there are no licenses outside of the .app"),
+        None => log::could_not_for("open the licenses", "they are only in the .app"),
     }
 }
 

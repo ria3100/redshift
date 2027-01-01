@@ -6,6 +6,7 @@
 //! Finder and the Dock.
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::time::Instant;
 
 use objc2::rc::Retained;
@@ -21,6 +22,7 @@ use redshift_protocol::message::{Answer, Question};
 use redshift_protocol::place;
 use redshift_screen::about_host;
 use redshift_screen::dialog::Dialog;
+use redshift_screen::log;
 
 use crate::cocoa::{ask_text, ask_time, choose, confirm, is_composing, tell, watch_keys};
 
@@ -211,7 +213,7 @@ fn paths_of(panel: &NSOpenPanel) -> Answer {
 /// Opens a page or a mail. The address can be from what others wrote.
 pub(crate) fn open_url(url: &str) {
     if !redshift_screen::address::can_open(url) {
-        eprintln!("redshift: not opened: {url:?}");
+        log::could_not_for("open an address", format_args!("{url:?}"));
     } else if crate::debug::reads_actions() {
         eprintln!("redshift: opened: {url}");
     } else {
@@ -223,6 +225,18 @@ pub(crate) fn open_url(url: &str) {
 pub(crate) fn open_own(url: &str) {
     if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
         NSWorkspace::sharedWorkspace().openURL(&url);
+    }
+}
+
+/// Opens it in the Finder.
+pub(crate) fn open_folder(path: &Path) {
+    if crate::debug::reads_actions() {
+        eprintln!("redshift: opened: {}", path.display());
+        return;
+    }
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    if !NSWorkspace::sharedWorkspace().openURL(&url) {
+        log::could_not_for("open a folder", path.display());
     }
 }
 

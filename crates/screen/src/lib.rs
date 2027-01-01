@@ -9,6 +9,7 @@
 // One in each line, as `scripts/check.sh` reads them.
 pub use redshift_core::address;
 pub use redshift_core::fold;
+pub use redshift_core::log;
 pub use redshift_core::text::visible;
 
 pub mod about_host;

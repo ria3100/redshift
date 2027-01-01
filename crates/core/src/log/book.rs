@@ -9,7 +9,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use redshift_os::files::{Opening as _, free_space, make_folder};
+use redshift_os::files::{Opening as _, free_space, make_folders};
 
 use super::Who;
 use super::entry::{Entry, Version, date, is_cut_off, line};
@@ -88,8 +88,8 @@ impl Book {
     }
 
     pub(super) fn begin(&mut self, at: SystemTime) {
-        // Not with all above it: what holds it is there, unless it is being removed.
-        let _ = make_folder(&self.folder);
+        // The app may be the first to need it. Later it is not made again, as the data may have gone.
+        let _ = make_folders(&self.folder);
         let is_cut_off = self.newest().is_some_and(|lines| is_cut_off(&lines));
         self.note(
             at,

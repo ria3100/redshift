@@ -50,3 +50,6 @@ menu-full-screen = Enter or Exit Full Screen
 menu-window = Window
 menu-minimize = Minimize
 menu-zoom = Zoom
+menu-help = Help
+menu-open-help = { $app } Help
+menu-show-logs = Show Logs in Finder

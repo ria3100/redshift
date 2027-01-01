@@ -38,7 +38,7 @@ impl State {
         if let Some(why) = why {
             log::refused(
                 "an action",
-                Some(word(why)),
+                Some(why.word()),
                 format_args!("a screen: {why:?}"),
             );
             self.send_to(at, ToScreen::Refused { number, why });
@@ -94,17 +94,6 @@ impl State {
         let session = self.workspace.session(session);
         let is_there = session.is_some_and(|it| it.queue.items().iter().any(|item| item.id == id));
         (!is_there).then_some(Refusal::Gone)
-    }
-}
-
-/// For the log.
-fn word(why: Refusal) -> &'static str {
-    match why {
-        Refusal::Unknown => "unknown",
-        Refusal::Gone => "gone",
-        Refusal::Elsewhere => "elsewhere",
-        Refusal::NotShown => "not shown",
-        Refusal::Busy => "busy",
     }
 }
 

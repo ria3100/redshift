@@ -1037,6 +1037,20 @@ pub enum Part {
     Unknown,
 }
 
+impl Refusal {
+    /// For the log.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Gone => "gone",
+            Self::Elsewhere => "elsewhere",
+            Self::NotShown => "not shown",
+            Self::Busy => "busy",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use redshift_shape::Readable as _;

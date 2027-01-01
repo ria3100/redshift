@@ -20,6 +20,8 @@ use crate::guard::{Guard, Target};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     OpenLicenses,
+    OpenHelp,
+    ShowLogs,
     OpenSettings,
     QuitAndStop,
     NewSession,
@@ -340,8 +342,7 @@ impl Answering {
 
 pub fn item(command: &Command, seen: Seen<'_>) -> Item {
     if !seen.is_open {
-        // Only this one is not about the host.
-        return Item::enabled(*command == Command::OpenLicenses);
+        return Item::enabled(command.needs_no_host());
     }
     let menus = seen.menus;
     // Without a session, its items are as for one that nothing can be done with.
@@ -349,6 +350,8 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
     let selected = menus.selected.as_ref().unwrap_or(&none);
     let is_enabled = match command {
         Command::OpenLicenses
+        | Command::OpenHelp
+        | Command::ShowLogs
         | Command::OpenSettings
         | Command::QuitAndStop
         | Command::AddProject
@@ -503,6 +506,10 @@ fn send_next_queued(selected: &Selected) -> Vec<Action> {
 }
 
 impl Command {
+    fn needs_no_host(&self) -> bool {
+        matches!(self, Self::OpenLicenses | Self::OpenHelp | Self::ShowLogs)
+    }
+
     /// Its result is in the window, which may be closed.
     pub fn shows_window(&self) -> bool {
         matches!(
@@ -645,6 +652,8 @@ impl Command {
             | Self::EditCommands => return self.on_runs(selected),
             // The window does these, or `actions` did.
             Self::OpenLicenses
+            | Self::OpenHelp
+            | Self::ShowLogs
             | Self::OpenSettings
             | Self::QuitAndStop
             | Self::NewSession
@@ -722,9 +731,11 @@ mod tests {
 
     use super::*;
 
-    fn all() -> [Command; 64] {
+    fn all() -> [Command; 66] {
         [
             Command::OpenLicenses,
+            Command::OpenHelp,
+            Command::ShowLogs,
             Command::OpenSettings,
             Command::QuitAndStop,
             Command::NewSession,
@@ -800,8 +811,10 @@ mod tests {
     ];
 
     /// Those that can be chosen whenever there is a connection.
-    const ALWAYS: [Command; 10] = [
+    const ALWAYS: [Command; 12] = [
         Command::OpenLicenses,
+        Command::OpenHelp,
+        Command::ShowLogs,
         Command::OpenSettings,
         Command::QuitAndStop,
         Command::AddProject,
@@ -893,7 +906,8 @@ mod tests {
         trial.menus.projects = projects();
         trial.is_closed = true;
         for command in &all() {
-            let expected = Item::enabled(*command == Command::OpenLicenses);
+            let needs_none = [Command::OpenLicenses, Command::OpenHelp, Command::ShowLogs];
+            let expected = Item::enabled(needs_none.contains(command));
             assert_eq!(trial.item(command), expected, "{command:?}");
         }
     }
@@ -1338,6 +1352,8 @@ mod tests {
         // The window does these, or no approval waits.
         let expected = [
             Command::OpenLicenses,
+            Command::OpenHelp,
+            Command::ShowLogs,
             Command::QuitAndStop,
             Command::FindInChat,
             Command::FindNext,

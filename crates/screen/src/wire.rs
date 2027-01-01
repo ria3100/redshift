@@ -8,6 +8,7 @@
 use std::process::Child;
 use std::time::Duration;
 
+use redshift_core::log::{self, Entry};
 use redshift_os::{after, soon};
 use redshift_protocol::contract::Action;
 use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
@@ -64,7 +65,7 @@ pub enum Order {
         after: Duration,
     },
     /// For the log.
-    Note(String),
+    Note(Entry),
 }
 
 pub struct Wire {
@@ -107,7 +108,7 @@ impl Wire {
             }
             Order::Launch => match reach::launch(std::env::args_os().skip(1)) {
                 Ok(child) => self.child = Some(child),
-                Err(error) => return Some(Event::NotLaunched(error.to_string())),
+                Err(error) => return Some(Event::NotLaunched((&error).into())),
             },
             Order::Send(message) => self.send(message),
             Order::SendPicture {
@@ -139,7 +140,7 @@ impl Wire {
             }
             Order::Wait { alarm, after: wait } => self.post_after(wait, Post::Time(alarm)),
             Order::LookSoon { look, after: wait } => self.post_after(wait, Post::Looks(look)),
-            Order::Note(note) => eprintln!("redshift: {note}"),
+            Order::Note(entry) => log::tell(entry.clone(), &entry),
         }
         None
     }
@@ -171,7 +172,7 @@ impl Wire {
 
     fn unreached(&mut self, refusal: Refusal) -> Unreached {
         match refusal {
-            Refusal::NoHost(error) => Unreached::NoHost(error.to_string()),
+            Refusal::NoHost(error) => Unreached::NoHost((&error).into()),
             Refusal::Stranger(None) => Unreached::Stranger,
             Refusal::Stranger(Some(host)) => {
                 let program = host.program().to_owned();

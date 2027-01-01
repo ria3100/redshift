@@ -54,6 +54,14 @@ pub enum Entry {
         is: Unusable,
         bytes: usize,
     },
+    /// How the app has its host.
+    Host {
+        is: &'static str,
+    },
+    /// The app and its host do not understand each other.
+    OtherHost {
+        version: Version,
+    },
     AgentEnded {
         session: Tag,
         agent: &'static str,
@@ -89,6 +97,8 @@ impl Entry {
             Self::CouldNot { .. } => "could-not",
             Self::Refused { .. } => "refused",
             Self::Message { .. } => "message",
+            Self::Host { .. } => "host",
+            Self::OtherHost { .. } => "other-host",
             Self::AgentEnded { .. } => "agent-ended",
             Self::Again { .. } => "again",
             Self::LeftOut { .. } => "left-out",
@@ -127,6 +137,8 @@ impl fmt::Display for Entry {
                 why.map_or(Ok(()), |why| write!(out, " why={}", Joined(why)))
             }
             Self::Message { is, bytes } => write!(out, " {is} bytes={bytes}"),
+            Self::Host { is } => write!(out, " is={}", Joined(is)),
+            Self::OtherHost { version } => write!(out, " version={version}"),
             Self::AgentEnded {
                 session,
                 agent,
@@ -421,6 +433,13 @@ mod tests {
                     bytes: 70,
                 },
                 "message is=unreadable at=3 bytes=70",
+            ),
+            (Entry::Host { is: "connected" }, "host is=connected"),
+            (
+                Entry::OtherHost {
+                    version: Version::of("0.2 /Users/me"),
+                },
+                "other-host version=0.2",
             ),
             (
                 Entry::AgentEnded {

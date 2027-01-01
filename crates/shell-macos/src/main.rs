@@ -22,12 +22,15 @@ mod window_glass;
 use objc2::MainThreadMarker;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+use redshift_protocol::place;
+use redshift_screen::log::{self, Who};
 
 fn main() {
     if let Some(code) = redshift_host::run(std::env::args_os().skip(1)) {
         std::process::exit(code);
     }
     redshift_host::leave_sockets();
+    log::open(place::logs(), Who::App);
     let mtm = MainThreadMarker::new().expect("must run on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);

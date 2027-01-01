@@ -29,11 +29,13 @@ thread_local! {
 
 /// What the items are for, by the action that each sends. Without those of a [`List`], which have
 /// theirs with them.
-fn commands() -> [(Sel, Command); 63] {
+fn commands() -> [(Sel, Command); 65] {
     [
         (sel!(openSettings:), Command::OpenSettings),
         (sel!(quitAndStop:), Command::QuitAndStop),
         (sel!(openLicenses:), Command::OpenLicenses),
+        (sel!(openHelp:), Command::OpenHelp),
+        (sel!(showLogs:), Command::ShowLogs),
         (sel!(newSession:), Command::NewSession),
         (sel!(newSessionInFolder:), Command::NewSessionInFolder),
         (sel!(newSchedule:), Command::NewSchedule),
@@ -268,8 +270,10 @@ pub(crate) fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
     if let (Some(app), Some(updates)) = (at(0), updates::command(mtm)) {
         app.insertItem_atIndex(&updates, 1);
     }
-    let window = at(main.numberOfItems() - 1);
-    NSApplication::sharedApplication(mtm).setWindowsMenu(window.as_deref());
+    let last = main.numberOfItems() - 1;
+    let app = NSApplication::sharedApplication(mtm);
+    app.setWindowsMenu(at(last - 1).as_deref());
+    app.setHelpMenu(at(last).as_deref());
     main
 }
 
@@ -319,7 +323,7 @@ fn add(mtm: MainThreadMarker, menu: &NSMenu, title: &str, action: Sel, seen: usi
     }
 }
 
-/// The menus from left to right.
+/// The menus from left to right. [`build`] tells macOS which the last two are.
 fn bar() -> Vec<Entry> {
     vec![
         app_entries(),
@@ -385,6 +389,14 @@ fn bar() -> Vec<Entry> {
             vec![
                 item(tr!("menu-minimize"), sel!(performMiniaturize:)),
                 item(tr!("menu-zoom"), sel!(performZoom:)),
+            ],
+        ),
+        Entry::Menu(
+            tr!("menu-help"),
+            vec![
+                item(tr!("menu-open-help", app = APP_NAME), sel!(openHelp:)),
+                Entry::Line,
+                item(tr!("menu-show-logs"), sel!(showLogs:)),
             ],
         ),
     ]

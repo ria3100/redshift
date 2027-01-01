@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use redshift_core::log::Entry;
 use redshift_protocol::contract::Departure;
 use redshift_protocol::message::{FromScreen, Wish, Work};
 
@@ -154,7 +155,7 @@ pub enum Effect {
     /// Tells the host how the window is.
     TellWindow,
     /// For the log.
-    Note(String),
+    Note(Entry),
 }
 
 pub struct Leaving {
@@ -318,7 +319,9 @@ impl Leaving {
     fn time(&mut self, timer: Timer, host: Host, is_busy: bool, does: &mut Vec<Effect>) {
         match timer {
             Timer::End => {
-                does.push(Effect::Note("the host does not end".into()));
+                does.push(Effect::Note(Entry::Host {
+                    is: "killed as it does not end",
+                }));
                 does.push(Effect::Kill);
                 self.wait(Timer::Killed, KILL_PATIENCE, does);
                 self.wait(Timer::Gone, Duration::ZERO, does);
@@ -327,7 +330,10 @@ impl Leaving {
             // Nothing of Redshift runs once the app is gone.
             Timer::Gone => self.leave(does),
             Timer::Killed => {
-                does.push(Effect::Note("the host could not be ended".into()));
+                does.push(Effect::Note(Entry::CouldNot {
+                    what: "end the host",
+                    fault: None,
+                }));
                 self.leave(does);
             }
             Timer::Part => {

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use redshift_core::address::{is_page, page_at};
 use redshift_core::fold::byte_ranges;
+use redshift_core::log;
 use redshift_i18n::tr;
 use redshift_protocol::message::{
     Bytes, Display, Fit, Found, FromShell, Grid, Input, Loss, Outcome, ToShell, Typed,
@@ -467,12 +468,12 @@ impl Replica {
             }
             _ => Ok(()),
         };
-        report("select in", done);
+        report("select in a terminal", done);
     }
 
     /// The page that is at a place, where it really leads.
     pub fn page_at(&self, at: (f32, f32)) -> Option<Page> {
-        let line = report("read", self.terminal.as_ref()?.line_at(at)).flatten()?;
+        let line = report("read a terminal", self.terminal.as_ref()?.line_at(at)).flatten()?;
         if let Some((address, spans)) = line.link() {
             return is_page(address).then(|| Page {
                 address: address.to_owned(),
@@ -489,7 +490,7 @@ impl Replica {
 
     pub fn select_all(&mut self) {
         if let Some(terminal) = &mut self.terminal {
-            report("select in", terminal.select_all());
+            report("select in a terminal", terminal.select_all());
         }
     }
 
@@ -548,7 +549,7 @@ impl Replica {
             let place = terminal.place();
             if let Some(row) = place.total.checked_sub(at.below + 1) {
                 let is_full_screen = terminal.is_full_screen();
-                let mark = report("mark", terminal.mark(row, at.column));
+                let mark = report("mark a terminal", terminal.mark(row, at.column));
                 self.search.here = mark.map(|mark| (mark, is_full_screen));
                 if goes {
                     self.search.going = Going::No;
@@ -610,7 +611,7 @@ impl Replica {
 
     pub fn selected_text(&self) -> Option<String> {
         let text = self.terminal.as_ref()?.selected_text();
-        report("read", text).flatten()
+        report("read a terminal", text).flatten()
     }
 
     /// The selection, if it is not to stay once a program writes something else there.
@@ -643,7 +644,7 @@ impl Replica {
         match self.view.update(terminal) {
             Ok(change) => self.draw(change),
             Err(error) => {
-                eprintln!("redshift: could not draw a terminal: {error}");
+                log::could_not_for("draw a terminal", error);
                 Next::Same
             }
         }
@@ -696,7 +697,7 @@ impl Replica {
                 (Display::Size { grid }, Some(terminal)) => {
                     let (size, cell) = grid.into();
                     if let Err(error) = terminal.resize(size, cell) {
-                        eprintln!("redshift: could not resize a terminal: {error}");
+                        log::could_not_for("resize a terminal", error);
                     }
                     self.see_size();
                 }
@@ -735,7 +736,7 @@ impl Replica {
                 self.recolor();
                 self.see_size();
             }
-            Err(error) => eprintln!("redshift: could not take over a terminal: {error}"),
+            Err(error) => log::could_not_for("take over a terminal", error),
         }
     }
 
@@ -749,7 +750,7 @@ impl Replica {
         if let (Some(terminal), Some(fit)) = (&mut self.terminal, &self.asks.wanted)
             && let Err(error) = terminal.set_colors(&fit.colors())
         {
-            eprintln!("redshift: a terminal did not take its colors: {error}");
+            log::could_not_for("give a terminal its colors", error);
         }
     }
 
@@ -769,7 +770,8 @@ impl Replica {
             return Next::Same;
         }
         self.search.is_new = false;
-        self.frame.found = report("look through", self.found_spans()).unwrap_or_default();
+        self.frame.found =
+            report("look through a terminal", self.found_spans()).unwrap_or_default();
         self.contrast.set_background(argb(background), own != 0);
         let under = (cursor.and_then(|cursor| cursor.color))
             .or_else(|| (self.asks.wanted.as_ref()).map(|fit| Rgb(fit.foreground)));
@@ -831,7 +833,7 @@ impl Replica {
         });
         self.known = known;
         if let Err(error) = done {
-            eprintln!("redshift: could not draw a terminal: {error}");
+            log::could_not_for("draw a terminal", error);
             self.is_all_new = true;
         }
         Next::Draw
@@ -840,13 +842,16 @@ impl Replica {
 
 /// The line that has the row, as far as it is near.
 fn line_of(terminal: &Terminal, row: u64) -> Option<String> {
-    let first = report("read", terminal.start_of(row, MOST_AROUND))?;
-    let line = report("read", terminal.read_line(first, row + MOST_AROUND))?;
+    let first = report("read a terminal", terminal.start_of(row, MOST_AROUND))?;
+    let line = report(
+        "read a terminal",
+        terminal.read_line(first, row + MOST_AROUND),
+    )?;
     Some(line.part().trim_start().to_owned())
 }
 
-fn report<T>(what: &str, done: Result<T, Error>) -> Option<T> {
-    done.inspect_err(|error| eprintln!("redshift: could not {what} a terminal: {error}"))
+fn report<T>(what: &'static str, done: Result<T, Error>) -> Option<T> {
+    done.inspect_err(|error| log::could_not_for(what, error))
         .ok()
 }
 

@@ -20,6 +20,7 @@ use redshift_protocol::message::{Wish, Work};
 use redshift_screen::app::Event;
 use redshift_screen::dialog::Dialog;
 use redshift_screen::leaving;
+use redshift_screen::log;
 use redshift_screen::quitting::Answer;
 
 use crate::cocoa::menu_item;
@@ -247,7 +248,7 @@ fn load(mtm: MainThreadMarker) -> Option<Updates> {
     let framework = NSBundle::bundleWithURL(&url)?;
     // SAFETY: Sparkle's code may be loaded at any time; it is never unloaded.
     if !unsafe { framework.load() } {
-        eprintln!("redshift: Sparkle could not be loaded");
+        log::could_not_for("load Sparkle", "macOS refuses it");
         return None;
     }
     let class = AnyClass::get(c"SPUUpdater")?;
@@ -280,7 +281,7 @@ pub(crate) fn start(mtm: MainThreadMarker) {
         let has_started: bool =
             unsafe { msg_send![&updates.updater, startUpdater: None::<NonNull<*mut NSError>>] };
         if !has_started {
-            eprintln!("redshift: Sparkle could not be started");
+            log::could_not_for("start Sparkle", "it refuses");
         }
     });
 }

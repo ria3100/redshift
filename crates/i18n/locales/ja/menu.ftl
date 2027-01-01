@@ -50,3 +50,6 @@ menu-full-screen = フルスクリーンの切り替え
 menu-window = ウインドウ
 menu-minimize = しまう
 menu-zoom = 拡大／縮小
+menu-help = ヘルプ
+menu-open-help = { $app } の使い方
+menu-show-logs = 記録を Finder に表示

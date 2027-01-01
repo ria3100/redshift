@@ -29,6 +29,7 @@ use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
 use redshift_protocol::contract::{Action, GuardState, Writing};
 use redshift_protocol::message::Part;
+use redshift_screen::log;
 
 /// Identifies one Swift view, so its actions reach its handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -150,7 +151,7 @@ pub(crate) unsafe fn passed<'a>(bytes: *const u8, length: usize) -> &'a [u8] {
 /// Runs `f`, turning a panic into `fallback` and a log line.
 pub(crate) fn guarded<R>(what: &str, fallback: R, f: impl FnOnce() -> R) -> R {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
-        eprintln!("swift_ui: a panic in {what} was caught at the boundary");
+        log::could_not_for("do what Swift asked", format_args!("a panic in {what}"));
         fallback
     })
 }
@@ -277,7 +278,7 @@ pub(crate) fn show_draft(view: &NSView, session: &str, writing: Writing, goes_on
             ffi::redshift_ui_show_draft(pointer(view), json.as_ptr(), json.len(), goes_on)
         },
         Err(error) => {
-            eprintln!("swift_ui: could not write a draft: {error}");
+            log::could_not_for("show a draft", error);
             false
         }
     }
@@ -291,7 +292,7 @@ pub(crate) fn show_guard(chat: &NSView, state: &GuardState) -> bool {
             ffi::redshift_ui_show_guard(pointer(chat), json.as_ptr(), json.len())
         },
         Err(error) => {
-            eprintln!("swift_ui: could not write what guards approvals: {error}");
+            log::could_not_for("show what guards approvals", error);
             false
         }
     }
@@ -382,7 +383,7 @@ impl SwiftView {
             Retained::from_raw(constructor(id.0, json.as_ptr(), json.len()).cast::<NSView>())
         };
         let Some(view) = view else {
-            eprintln!("swift_ui: no view for {part:?}");
+            log::could_not_for("make a view", format_args!("{part:?}"));
             close_view(id);
             return None;
         };
@@ -403,9 +404,9 @@ pub unsafe extern "C" fn redshift_ui_action(view: u64, json: *const u8, len: usi
         // SAFETY: The caller passes `len` readable bytes.
         let bytes = unsafe { passed(json, len) };
         match serde_json::from_slice::<Action>(bytes) {
-            Ok(Action::Unknown) => eprintln!("swift_ui: unknown action"),
+            Ok(Action::Unknown) => log::could_not_for("read an action of Swift", "it is unknown"),
             Ok(action) => enqueue(Queued::Action(ViewId(view), Box::new(action))),
-            Err(error) => eprintln!("swift_ui: unreadable action: {error}"),
+            Err(error) => log::could_not_for("read an action of Swift", error),
         }
     });
 }
