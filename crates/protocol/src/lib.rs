@@ -17,3 +17,4 @@ pub mod place;
 pub mod reach;
 #[cfg(test)]
 mod samples;
+pub mod ssh;

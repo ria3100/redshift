@@ -183,6 +183,8 @@ This does not protect against an agent that can act as the user elsewhere: one t
 
 The keys of other machines that the user agreed to are in `~/.redshift/known_hosts` (`protocol/src/known_hosts.rs`), which is looked at before each use: it and its folder have to be the user's, no links, and closed to others. Nothing is written to `~/.ssh`. `ssh` lets in a machine that either file knows, so one that the user's own files know is never added here, and a key is never replaced, only removed with its machine.
 
+The app runs `/usr/bin/ssh` (`protocol/src/ssh.rs`), so what the user set for it holds, but for what would weaken the check of the key, share a connection or pass on more than this one (`OPTIONS`). One socket is its input and its output, so a `Link` takes it like the one of the host here. `ssh` checks the machine by the user's files, or by the app's own file if only that knows it, never by both. If nobody knows it, `Ssh::look` gets its key into a file of its own, the user compares the fingerprint, and that same key is kept. Whether `ssh` itself failed shows by whether the line came; its English words, which are the same in every language, tell why.
+
 ### Pieces and lanes
 
 An envelope goes in pieces of at most 32 KB (`envelope.rs`), so that a large one does not hold up what is small on a slow connection. Each piece begins with four bytes: the number of its lane, its flags (the lowest bit: more of the envelope follows; no other has a meaning yet), and its length in two bytes, the higher first. A small envelope is one piece, which any version reads. There are three lanes, and only within one everything stays in order (`link::Way`):

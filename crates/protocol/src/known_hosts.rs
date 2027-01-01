@@ -166,6 +166,11 @@ pub struct KnownHosts {
 }
 
 impl KnownHosts {
+    #[cfg(test)]
+    pub(crate) fn of(folder: PathBuf) -> Self {
+        Self { folder }
+    }
+
     #[must_use]
     pub fn own() -> Self {
         let folder = place::other_folder().unwrap_or_else(|| place::home().join(FOLDER));
@@ -180,6 +185,18 @@ impl KnownHosts {
     pub fn path(&self) -> Result<PathBuf> {
         self.load()
             .map(|(path, _)| path)
+            .map_err(|trouble| trouble.note("use the keys of other machines"))
+    }
+
+    /// Whether it has a key of the machine.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be used.
+    pub fn has(&self, name: &str) -> Result<bool> {
+        let loaded = self.load();
+        loaded
+            .map(|(_, text)| text.lines().any(|line| HostKey::read(line, name).is_some()))
             .map_err(|trouble| trouble.note("use the keys of other machines"))
     }
 
@@ -381,6 +398,7 @@ mod tests {
         own.add(&a).unwrap();
         let both = format!("a.example ssh-ed25519 {ONE}\n[a.example]:2222 ssh-ed25519 {OTHER}\n");
         assert_eq!(trial.text(), both);
+        assert!(own.has("a.example").unwrap() && !own.has("b.example").unwrap());
         let changed = own.add(&key("a.example", OTHER));
         assert!(matches!(changed, Err(Trouble::OtherKey)));
         assert_eq!(trial.text(), both);

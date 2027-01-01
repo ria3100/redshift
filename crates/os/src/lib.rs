@@ -20,6 +20,11 @@ pub mod wait;
 /// Sockets between processes of this Mac.
 pub mod local {
     pub use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+
+    /// What a program that is started has as its input or output.
+    pub fn stdio(stream: UnixStream) -> std::process::Stdio {
+        std::os::fd::OwnedFd::from(stream).into()
+    }
 }
 
 use std::cell::Cell;
