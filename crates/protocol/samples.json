@@ -271,6 +271,7 @@
     {"id":7,"note":"a","file":"a","type":"remembered"},
     {"id":7,"note":"a","reason":"a","type":"notRemembered"},
     {"id":7,"text":"a","type":"notAsked"},
+    {"id":7,"text":"a","type":"noWorkers"},
     {"id":7,"seconds":7,"tokens":{"short":"a","total":7,"input":7,"cacheWritten":7,"cacheRead":7,"output":7},"changes":{"files":7,"added":7,"removed":7},"hasAnswer":true,"type":"turnEnd"},
     {"id":7,"type":"unreadable"}
   ],

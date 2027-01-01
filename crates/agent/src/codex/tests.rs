@@ -9,10 +9,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use redshift_core::delegation::Delegation;
+use redshift_core::delegation::{Delegation, UNAVAILABLE};
 use redshift_core::detail::Detail;
 use redshift_core::spent::Tokens;
-use redshift_core::timeline::ToolKind;
+use redshift_core::timeline::{NoWorkers, ToolKind};
 
 use super::*;
 use crate::health::tests::program;
@@ -96,6 +96,7 @@ fn open(talk: &mut Talk) -> (Vec<Value>, Vec<Event>) {
         let result = match request["method"].as_str().unwrap() {
             "initialize" => hello("0.180.0"),
             "account/read" => plus(),
+            "hooks/list" => listed(&[own_hook()]),
             "config/read" => json!({ "config": { "developer_instructions": "Be brief.\n" } }),
             "thread/start" | "thread/resume" | "thread/fork" => thread(&request["params"]),
             _ => continue,
@@ -1948,4 +1949,188 @@ fn it_is_no_bot_as_long_as_that_is_not_safe() {
     let abilities = Codex.abilities();
     assert!(!abilities.instructions && !abilities.tools);
     assert!(!Codex.launch(&launch(Mode::Ask), &host()).relays);
+}
+
+/// `HookMetadata` of the app's own hook.
+fn own_hook() -> Value {
+    json!({
+        "key": "/<session-flags>/config.toml:pre_tool_use:0:0", "eventName": "preToolUse",
+        "handlerType": "command", "command": hook::command(&host()), "async": false,
+        "matcher": "apply_patch", "timeoutSec": 60, "source": "sessionFlags",
+        "sourcePath": "/<session-flags>/config.toml", "displayOrder": 0, "enabled": true,
+        "isManaged": false, "currentHash": "sha256:own", "trustStatus": "untrusted",
+    })
+}
+
+/// `HooksListResponse`
+fn listed(hooks: &[Value]) -> Value {
+    json!({ "data": [{ "cwd": "/w", "hooks": hooks, "warnings": [], "errors": [] }] })
+}
+
+fn delegating(delegation: Delegation) -> Launch {
+    Launch {
+        role: Role::Session(delegation),
+        ..launch(Mode::AcceptEdits)
+    }
+}
+
+/// Opens it with these answers. Returns what the conversation is opened with, and what was told.
+fn begun_with(version: &str, hooks: &Value) -> (Talk, Value, Vec<Event>) {
+    let mut talk = Talk::new(&delegating(Delegation::Always), &host()).with_tools();
+    let mut all = sent(&talk.start());
+    let mut events = Vec::new();
+    loop {
+        let request = all.last().unwrap().clone();
+        let mut answer = match request["method"].as_str().unwrap() {
+            "initialize" => json!({ "result": hello(version) }),
+            "account/read" => json!({ "result": plus() }),
+            "hooks/list" => {
+                assert_eq!(request["params"], json!({ "cwds": ["/w"] }));
+                assert!(talk.awaits().is_some());
+                hooks.clone()
+            }
+            "config/read" => json!({ "result": { "config": {} } }),
+            _ => return (talk, request["params"].clone(), events),
+        };
+        answer["id"] = request["id"].clone();
+        let output = hear(&mut talk, &answer);
+        all.extend(sent(&output));
+        events.extend(output.events);
+    }
+}
+
+#[test]
+fn codex_asks_the_app_before_edits_where_workers_make_them() {
+    let start = |delegation| {
+        let launch = delegating(delegation);
+        equipped(Talk::new(&launch, &host()).with_tools(), &launch, &host())
+    };
+    let plain = start(Delegation::Off);
+    assert_eq!(
+        (plain.arguments, plain.gate),
+        (vec!["app-server".to_owned()], None)
+    );
+    for delegation in [Delegation::Auto, Delegation::Always] {
+        let start = start(delegation);
+        assert_eq!(start.gate, Some(hook::gate()));
+        assert!(start.relays);
+        let [flag, setting, last] = &start.arguments[..] else {
+            panic!("{:?}", start.arguments);
+        };
+        assert_eq!((&**flag, &**last), ("--config", "app-server"));
+        let hook = setting.strip_prefix("hooks.PreToolUse=").unwrap();
+        assert!(hook.starts_with("[{matcher=\"apply_patch\",hooks=[{type=\"command\",command=\""));
+        assert!(hook.ends_with("timeout=60,onFailure=\"block\"}]}]"));
+        assert!(hook.contains(&json!(hook::command(&host())).to_string()));
+    }
+}
+
+#[test]
+fn only_the_apps_own_hook_is_trusted() {
+    let mut other = own_hook();
+    other["command"] = json!("./format");
+    other["key"] = json!("other");
+    let mut copied = own_hook();
+    copied["source"] = json!("project");
+    copied["key"] = json!("copied");
+    let hooks = json!({ "result": listed(&[other, copied, own_hook()]) });
+    let (talk, params, events) = begun_with("0.180.0", &hooks);
+    assert_eq!(events, []);
+    let key = "/<session-flags>/config.toml:pre_tool_use:0:0";
+    assert_eq!(
+        params["config"]["hooks.state"],
+        json!({ key: { "enabled": true, "trusted_hash": "sha256:own" } })
+    );
+    assert_eq!(params["config"].as_object().unwrap().len(), 2);
+    let told = params["developerInstructions"].as_str().unwrap();
+    assert!(told.contains("start_worker") && !told.contains(UNAVAILABLE));
+    assert!(
+        talk.server()
+            .unwrap()
+            .tools()
+            .any(|tool| tool == "start_worker")
+    );
+}
+
+#[test]
+fn without_a_hook_that_holds_back_edits_there_are_no_workers() {
+    let hook = |key: &str, value: Value| {
+        let mut hook = own_hook();
+        hook[key] = value;
+        json!({ "result": listed(&[hook]) })
+    };
+    let own = json!({ "result": listed(&[own_hook()]) });
+    let too_old = NoWorkers::TooOld {
+        needed: "0.173.0".into(),
+    };
+    for (version, hooks, why) in [
+        ("0.172.0", own, too_old),
+        (
+            "0.180.0",
+            json!({ "result": listed(&[]) }),
+            NoWorkers::NoHook,
+        ),
+        ("0.180.0", json!({ "result": {} }), NoWorkers::NoHook),
+        (
+            "0.180.0",
+            json!({ "error": { "code": -1, "message": "No" } }),
+            NoWorkers::NoHook,
+        ),
+        ("0.180.0", hook("command", json!("true")), NoWorkers::NoHook),
+        ("0.180.0", hook("source", json!("user")), NoWorkers::NoHook),
+        ("0.180.0", hook("matcher", Value::Null), NoWorkers::NoHook),
+        (
+            "0.180.0",
+            hook("eventName", json!("postToolUse")),
+            NoWorkers::NoHook,
+        ),
+        ("0.180.0", hook("async", json!(true)), NoWorkers::NoHook),
+        (
+            "0.180.0",
+            hook("currentHash", Value::Null),
+            NoWorkers::NoHook,
+        ),
+    ] {
+        let (talk, params, events) = begun_with(version, &hooks);
+        assert_eq!(events, [Event::NoWorkers(why)], "{version}: {hooks}");
+        assert!(params["config"].get("hooks.state").is_none());
+        assert_eq!(params["developerInstructions"], UNAVAILABLE);
+        let tools: Vec<_> = talk.server().unwrap().tools().collect();
+        assert_eq!(tools, ["ask_bot"]);
+    }
+}
+
+#[test]
+fn an_edit_that_the_hook_lets_through_is_asked_about_as_ever() {
+    let launch = Launch {
+        mode: Mode::Ask,
+        ..delegating(Delegation::Auto)
+    };
+    let mut talk = Talk::new(&launch, &host()).with_tools();
+    let (all, _) = open(&mut talk);
+    let params = method(&all, "thread/start").unwrap();
+    assert!(params["config"].get("hooks.state").is_some());
+    let turn = sent(&talk.prompt(None, "Go", &[])).remove(0);
+    for params in [params, &turn["params"]] {
+        assert_eq!(params["approvalPolicy"], "untrusted");
+        assert_eq!(params["approvalsReviewer"], "user");
+    }
+    hear(&mut talk, &begun("u1"));
+    let edit = change(&json!([update("/w/a")]));
+    hear(&mut talk, &item("started", "t", &edit));
+    let output = hear(&mut talk, &ask(FILES, &json!({})));
+    assert_eq!(approval(&output).detail, "/w/a");
+    assert_eq!(output.send, [""; 0], "nothing is answered for the user");
+}
+
+#[test]
+fn a_session_without_workers_needs_no_hook() {
+    let launch = delegating(Delegation::Off);
+    let (all, events) = open(&mut Talk::new(&launch, &host()).with_tools());
+    assert_eq!(method(&all, "hooks/list"), None);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::NoWorkers(_)))
+    );
 }

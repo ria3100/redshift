@@ -14,15 +14,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
+use redshift_core::delegation::{Delegation, UNAVAILABLE};
 use redshift_core::rewind::Cut;
-use redshift_core::timeline::ToolKind;
+use redshift_core::timeline::{NoWorkers, ToolKind};
 use redshift_core::usage::Usage;
 use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
 use super::count::Count;
 use super::item::{Item, Shown, command};
-use super::{OLDEST, OLDEST_NAME, rules};
+use super::{OLDEST, OLDEST_NAME, hook, rules};
 use crate::form::{Field, filled, form};
 use crate::health::{capitalized, numbers};
 use crate::mcp::{RELAY_TOKEN, Server, relay_arguments};
@@ -63,11 +64,29 @@ struct Conversation {
     places: Places,
     /// The app's tools.
     server: Option<Server>,
+    /// What the settings of the conversation say of hooks, so that Codex asks before edits.
+    hooks: Option<Value>,
+    /// It should have workers, but goes on without them.
+    lacks_workers: bool,
 }
 
 impl Conversation {
     fn instructions(&self) -> Option<String> {
-        self.launch.instructions(self.server.as_ref())
+        let told = self.launch.instructions(self.server.as_ref());
+        let missing = self.lacks_workers.then(|| UNAVAILABLE.to_owned());
+        let parts: Vec<String> = told.into_iter().chain(missing).collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+
+    /// Workers and the agent would edit in the same folder if nothing held the agent back.
+    fn needs_hook(&self) -> bool {
+        self.server.is_some() && self.launch.delegation() != Delegation::Off
+    }
+
+    fn leave_out_workers(&mut self) {
+        self.lacks_workers = true;
+        self.launch.role = Role::Session(Delegation::Off);
+        self.server = Server::of(&self.launch, None);
     }
 
     /// Codex would edit the bot's own files, or run commands that can, without asking.
@@ -94,6 +113,8 @@ enum Stage {
 enum Sent {
     Hello,
     Account,
+    /// For the app's hook.
+    Hooks,
     /// For the user's own instructions, which the app's would take the place of.
     Settings,
     /// With the rules of this mode.
@@ -183,6 +204,8 @@ impl Talk {
             launch: launch.clone(),
             host: host.clone(),
             server: None,
+            hooks: None,
+            lacks_workers: false,
         })))
     }
 
@@ -301,6 +324,10 @@ impl Talk {
                 let told = error.is_none().then_some(result);
                 self.limit_told(told, output);
             }
+            (Sent::Hooks, error) => {
+                let told = error.is_none().then_some(result);
+                self.hooks_told(told, output);
+            }
             (sent, Some(error)) => {
                 let text = reason(error);
                 let trouble = if matches!(sent, Sent::Open(_)) && text.starts_with(NO_RECORD) {
@@ -331,16 +358,22 @@ impl Talk {
         let agent = result["userAgent"].as_str().unwrap_or_default();
         let version = agent.split_once('/').map(|(_, rest)| rest);
         let version = version.and_then(|rest| rest.split_whitespace().next());
-        let is_new = version
-            .and_then(numbers)
-            .is_some_and(|version| version >= OLDEST);
-        if !is_new {
+        let is_since = |first| {
+            version
+                .and_then(numbers)
+                .is_some_and(|found| found >= first)
+        };
+        if !is_since(OLDEST) {
             let trouble = Trouble::TooOld {
                 found: version.map(str::to_owned),
                 needed: OLDEST_NAME,
             };
             self.breaks(trouble, output);
             return;
+        }
+        if !is_since(hook::SINCE) {
+            let needed = hook::SINCE_NAME.to_owned();
+            self.leave_out_workers(NoWorkers::TooOld { needed }, output);
         }
         output
             .send
@@ -356,14 +389,46 @@ impl Talk {
             return;
         }
         match &self.purpose {
+            Purpose::Talk(talk) if talk.needs_hook() => {
+                let params = json!({ "cwds": [talk.host.folder] });
+                self.request(Sent::Hooks, "hooks/list", &params, output);
+            }
+            Purpose::Talk(_) | Purpose::Try(..) => self.prepare(output),
+            Purpose::Look(_) if needs_account.is_none() => self.breaks(Trouble::NoAnswer, output),
+            Purpose::Look(_) => self.list(None, output),
+            Purpose::Allowance => self.ask_for_allowance(output),
+        }
+    }
+
+    /// `None` if Codex did not say.
+    fn hooks_told(&mut self, told: Option<&Value>, output: &mut Output) {
+        if let Purpose::Talk(talk) = &mut self.purpose {
+            talk.hooks = told.and_then(|told| hook::trusted(told, &talk.host));
+            if talk.hooks.is_none() {
+                self.leave_out_workers(NoWorkers::NoHook, output);
+            }
+        }
+        self.prepare(output);
+    }
+
+    /// Does nothing if there are to be none.
+    fn leave_out_workers(&mut self, why: NoWorkers, output: &mut Output) {
+        if let Purpose::Talk(talk) = &mut self.purpose
+            && talk.needs_hook()
+        {
+            talk.leave_out_workers();
+            output.events.push(Event::NoWorkers(why));
+        }
+    }
+
+    /// Opens the conversation, once the user's own instructions are known if they are needed.
+    fn prepare(&mut self, output: &mut Output) {
+        match &self.purpose {
             Purpose::Talk(talk) if talk.instructions().is_some() => {
                 let params = json!({ "cwd": talk.host.folder, "includeLayers": false });
                 self.request(Sent::Settings, "config/read", &params, output);
             }
-            Purpose::Talk(_) | Purpose::Try(..) => self.open(None, output),
-            Purpose::Look(_) if needs_account.is_none() => self.breaks(Trouble::NoAnswer, output),
-            Purpose::Look(_) => self.list(None, output),
-            Purpose::Allowance => self.ask_for_allowance(output),
+            _ => self.open(None, output),
         }
     }
 
@@ -429,6 +494,9 @@ impl Talk {
             if let Some(server) = &talk.server {
                 let name = format!("mcp_servers.{}", server.name);
                 params["config"] = json!({ name: tools(&talk.host) });
+            }
+            if let Some(hooks) = &talk.hooks {
+                params["config"]["hooks.state"] = hooks.clone();
             }
             if talk.launch.role == Role::Errand {
                 params["ephemeral"] = json!(true);
@@ -1226,6 +1294,7 @@ impl Connection for Talk {
                 sent,
                 Sent::Hello
                     | Sent::Account
+                    | Sent::Hooks
                     | Sent::Settings
                     | Sent::Open(_)
                     | Sent::Models

@@ -24,3 +24,5 @@ delegation-continue = 続ける
 delegation-end = ここで停止
 delegation-continue-menu = Worker とのやり取りを続ける
 delegation-working = Worker { $count } 件が作業中
+delegation-too-old = { $agent } が古いため Worker を使えず、すべて自分で作業します。Worker を使うには、{ $agent } を { $needed } 以降に更新してから、新しいセッションを始めてください。
+delegation-no-hook = { $agent } と Worker が同時に編集しないようにする仕組みが動かないため、Worker を使えません。すべて自分で作業します。{ $agent } の設定で hooks をオフにしている場合は、オンにしてから新しいセッションを始めると使えます。組織の設定で制限されている場合は、管理者にご確認ください。

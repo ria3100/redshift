@@ -6,10 +6,12 @@
 //! output, a message a line.
 
 mod count;
+mod hook;
 mod item;
 mod shell;
 mod talk;
 
+use redshift_core::delegation::Delegation;
 use redshift_core::rewind::Cut;
 use redshift_core::usage::Usage;
 use redshift_core::workspace::Mode;
@@ -149,14 +151,10 @@ impl Agent for Codex {
 
     fn launch(&self, launch: &Launch, host: &Host) -> Start {
         let talk = Talk::new(launch, host);
-        if !WORKS_AS_BOT {
-            return start(talk);
-        }
-        let talk = talk.with_tools();
-        let relays = talk.server().is_some();
-        Start {
-            relays,
-            ..start(talk)
+        if WORKS_AS_BOT {
+            equipped(talk.with_tools(), launch, host)
+        } else {
+            start(talk)
         }
     }
 
@@ -207,6 +205,19 @@ fn start(connection: Talk) -> Start {
         relays: false,
         gate: None,
     }
+}
+
+/// With the app's tools and, where workers may edit in its place, the hook for that.
+fn equipped(talk: Talk, launch: &Launch, host: &Host) -> Start {
+    let relays = talk.server().is_some();
+    let mut start = start(talk);
+    start.relays = relays;
+    if launch.delegation() != Delegation::Off {
+        let hook = settings(&[&hook::setting(host)]);
+        start.arguments.splice(0..0, hook);
+        start.gate = Some(hook::gate());
+    }
+    start
 }
 
 fn settings(all: &[&str]) -> Vec<String> {

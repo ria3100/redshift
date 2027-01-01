@@ -7,7 +7,8 @@
 //! agent started, and on a thread of its own, so a busy app does not hold up the answer. Whatever
 //! goes wrong is a refusal.
 //!
-//! The agent is given a folder with the file that has it ask, and nothing else is there. The file
+//! An agent has the program from its arguments, or from a file: then it is given a folder with that
+//! file and nothing else. The file
 //! is written for each start, with the place that the program has then, and cannot be written to.
 //! An agent that runs commands could still change that, as it could change the files themselves.
 
@@ -18,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-use redshift_agent::{Edits, Gate};
+use redshift_agent::{Edits, Gate, GateFile};
 use redshift_os::files::{Folder, Opening as _, make_folder, make_folders, set_folder};
 use redshift_os::local::{UnixListener, UnixStream};
 use redshift_os::peer::Token;
@@ -53,7 +54,7 @@ pub(crate) struct Attended {
     state: Arc<State>,
     socket: PathBuf,
     files: PathBuf,
-    file: &'static str,
+    file: Option<&'static str>,
 }
 
 /// Tells the gate whom to answer.
@@ -75,12 +76,14 @@ impl Attended {
             }),
             socket,
             files,
-            file: gate.file,
+            file: gate.file.as_ref().map(|file| file.path),
         };
         if let Some(folder) = attended.socket.parent() {
             make_folder(folder)?;
         }
-        attended.write(&gate.text)?;
+        if let Some(file) = &gate.file {
+            attended.write(file)?;
+        }
         let listener = UnixListener::bind(&attended.socket)?;
         let own = own_program()?;
         let state = attended.state.clone();
@@ -91,23 +94,23 @@ impl Attended {
     }
 
     /// Writes the file so that neither it nor the folders are open to changes.
-    fn write(&self, text: &str) -> std::io::Result<()> {
-        let path = self.files.join(self.file);
+    fn write(&self, file: &GateFile) -> std::io::Result<()> {
+        let path = self.files.join(file.path);
         if let Some(folder) = path.parent() {
             make_folders(folder)?;
         }
         let mut options = std::fs::OpenOptions::new();
-        let mut file = options
+        let mut written = options
             .write(true)
             .create_new(true)
             .read_only_later()
             .open(&path)?;
-        file.write_all(text.as_bytes())?;
-        self.set_folders(Folder::Closed)
+        written.write_all(file.text.as_bytes())?;
+        self.set_folders(file.path, Folder::Closed)
     }
 
-    fn set_folders(&self, to: Folder) -> std::io::Result<()> {
-        let path = self.files.join(self.file);
+    fn set_folders(&self, file: &str, to: Folder) -> std::io::Result<()> {
+        let path = self.files.join(file);
         let folders = path.ancestors().skip(1);
         let folders = folders.take_while(|folder| folder.starts_with(&self.files));
         // From the outside in, as one that is closed cannot be opened from within.
@@ -127,14 +130,23 @@ impl Attended {
     }
 }
 
+#[cfg(test)]
+impl Attended {
+    pub(crate) fn refuses(&self) -> bool {
+        self.state.refuses.load(Ordering::Acquire)
+    }
+}
+
 impl Drop for Attended {
     fn drop(&mut self) {
         self.state.ended.store(true, Ordering::Release);
         // Wakes the thread.
         let _ = UnixStream::connect(&self.socket);
         let _ = std::fs::remove_file(&self.socket);
-        let _ = self.set_folders(Folder::Open);
-        let _ = std::fs::remove_dir_all(&self.files);
+        if let Some(file) = self.file {
+            let _ = self.set_folders(file, Folder::Open);
+            let _ = std::fs::remove_dir_all(&self.files);
+        }
         if let Some(folder) = self.socket.parent() {
             let _ = std::fs::remove_dir(folder);
         }
@@ -214,8 +226,10 @@ mod tests {
     fn only_the_agent_gets_an_answer() {
         let (socket, files) = place();
         let gate = Gate {
-            file: ".agents/hooks.json",
-            text: "{}".into(),
+            file: Some(GateFile {
+                path: ".agents/hooks.json",
+                text: "{}".into(),
+            }),
             allows: "yes".into(),
             refuses: "no".into(),
         };
@@ -231,6 +245,23 @@ mod tests {
         for _ in 0..50 {
             assert_eq!(answer(&socket).unwrap(), "yes\n");
         }
+        attended.set(Edits::Refused);
+        assert_eq!(answer(&socket).unwrap(), "no\n");
+        drop(attended);
+        assert!(!socket.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn an_agent_can_have_it_from_its_arguments() {
+        let (socket, files) = place();
+        let gate = Gate {
+            file: None,
+            allows: "yes".into(),
+            refuses: "no".into(),
+        };
+        let attended = Attended::open(socket.clone(), files.clone(), gate).unwrap();
+        assert!(!files.exists());
+        attended.guard().admit(std::os::unix::process::parent_id());
         attended.set(Edits::Refused);
         assert_eq!(answer(&socket).unwrap(), "no\n");
         drop(attended);

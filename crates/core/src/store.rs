@@ -931,7 +931,9 @@ mod tests {
         {"type":"app","text":"Every day","reason":"schedule"},
         {"type":"hologram","text":"?"},
         {"type":"user","text":"thanks","point":{"origin":{"after":{"conversation":"c","at":"m"}}}},
-        {"type":"notice","notice":"notAsked","why":"otherBranch"}
+        {"type":"notice","notice":"notAsked","why":"otherBranch"},
+        {"type":"notice","notice":"noWorkers","why":{"tooOld":{"needed":"1.2"}}},
+        {"type":"notice","notice":"noWorkers","why":"noHook"}
     ]"#;
 
     fn put(store: &Store, name: &str, text: &str) -> PathBuf {
@@ -946,7 +948,7 @@ mod tests {
             text: text.into(),
             reason,
         };
-        assert_eq!(items.len(), 15, "each keeps its position");
+        assert_eq!(items.len(), 17, "each keeps its position");
         assert_eq!(items[6], app("CI failed", Reason::Watch));
         assert_eq!(items[9], app("Go on", Reason::Limit));
         assert_eq!(items[11], app("Every day", Reason::Schedule));

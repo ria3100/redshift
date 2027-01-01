@@ -3251,6 +3251,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case remembered(id: UInt32, note: String, file: String?)
     case notRemembered(id: UInt32, note: String, reason: String)
     case notAsked(id: UInt32, text: String)
+    case noWorkers(id: UInt32, text: String)
     case turnEnd(id: UInt32, seconds: UInt32, tokens: TokenCounts?, changes: ChangeCounts?, hasAnswer: Bool)
     case unreadable(id: UInt32)
 
@@ -3287,6 +3288,8 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             self = .notRemembered(id: try container.decode(UInt32.self, forKey: .id), note: try container.decode(String.self, forKey: .note), reason: try container.decode(String.self, forKey: .reason))
         case "notAsked":
             self = .notAsked(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text))
+        case "noWorkers":
+            self = .noWorkers(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text))
         case "turnEnd":
             self = .turnEnd(id: try container.decode(UInt32.self, forKey: .id), seconds: try container.decode(UInt32.self, forKey: .seconds), tokens: try container.decodeIfPresent(TokenCounts.self, forKey: .tokens), changes: try container.decodeIfPresent(ChangeCounts.self, forKey: .changes), hasAnswer: try container.decode(Bool.self, forKey: .hasAnswer))
         default:
@@ -3361,6 +3364,10 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             try container.encode(reason, forKey: .reason)
         case let .notAsked(id, text):
             try container.encode("notAsked", forKey: .type)
+            try container.encode(id, forKey: .id)
+            try container.encode(text, forKey: .text)
+        case let .noWorkers(id, text):
+            try container.encode("noWorkers", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(text, forKey: .text)
         case let .turnEnd(id, seconds, tokens, changes, hasAnswer):

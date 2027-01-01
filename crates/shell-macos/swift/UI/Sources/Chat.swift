@@ -211,7 +211,7 @@ extension ChatRow {
     var id: UInt32 {
         switch self {
         case let .user(id, _, _, _, _), let .errand(id, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _, _), let .interrupted(id, _, _),
-             let .failed(id, _, _, _, _), let .renewed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .notAsked(id, _), let .turnEnd(id, _, _, _, _): id
+             let .failed(id, _, _, _, _), let .renewed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .notAsked(id, _), let .noWorkers(id, _), let .turnEnd(id, _, _, _, _): id
         case let .compacted(id): id
         }
     }
@@ -833,6 +833,8 @@ struct RowView: View, Equatable {
             RequestRow(title: reason.title, symbol: reason.symbol, text: text, isOpen: model.showsRequest, stop: model.stop(.main)) { press(.main) }
         case let .notAsked(_, text):
             note(text, symbol: "xmark.circle")
+        case let .noWorkers(_, text):
+            note(text, symbol: "exclamationmark.triangle")
         case .compacted:
             note(L10n.contextCompacted, symbol: "arrow.down.right.and.arrow.up.left")
         case .unreadable:

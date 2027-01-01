@@ -1359,6 +1359,8 @@ redshift_shape::contract! {
         NotRemembered { id: u32, note: String, reason: String },
         /// What waited in the queue was not said to the agent.
         NotAsked { id: u32, text: String },
+        /// The agent goes on without the workers that it should have.
+        NoWorkers { id: u32, text: String },
         /// `tokens` only if all that the request took is known.
         TurnEnd { id: u32, seconds: u32, tokens: Option<TokenCounts>, changes: Option<ChangeCounts>, has_answer: bool },
         /// Something was here that this version cannot read.
@@ -1789,6 +1791,7 @@ impl ChatRow {
             | Self::Remembered { id, .. }
             | Self::NotRemembered { id, .. }
             | Self::NotAsked { id, .. }
+            | Self::NoWorkers { id, .. }
             | Self::TurnEnd { id, .. }
             | Self::Unreadable { id, .. } => *id,
         }

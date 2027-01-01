@@ -24,6 +24,7 @@ use super::bots::Asked;
 use super::errand::{Commission, Reports, Talk};
 use super::limit::RESUME;
 use super::{From, Live, Message, State, edits, go_on_soon, now};
+use crate::agent::Running;
 use redshift_protocol::contract::Action;
 
 /// For the agent.
@@ -169,11 +170,21 @@ impl State {
             (live.began, live.ended, live.before) = (None, None, None);
             live.spent = Tally::default();
         }
-        let delegation = delegation_of(agent, entry);
+        let agent_now = live.exchange.agent.as_ref();
+        let lacks_workers = agent_now.is_some_and(Running::lacks_workers);
+        let delegation = if lacks_workers {
+            Delegation::Off
+        } else {
+            delegation_of(agent, entry)
+        };
         let can_edit_again = live.request.renew(delegation, live.doing());
         let edits = edits(&live.request);
         if let Some(agent) = &mut live.exchange.agent {
             agent.set_edits(edits);
+        }
+        if lacks_workers {
+            // It knows that it has none. The next one hears the rest.
+            return None;
         }
         // In the middle of a turn the agent has the tools that it began with.
         if live.working_since.is_none() && std::mem::take(&mut entry.delegation_news) {
@@ -581,6 +592,8 @@ mod tests {
 
     use super::super::testing::with_sessions;
     use super::*;
+    use crate::agent::testing::caller;
+    use crate::process::testing::idle;
 
     fn errand(title: &str, state: errand::State) -> Item {
         Item::Errand(Errand {
@@ -712,5 +725,24 @@ mod tests {
         assert!(!was_at_limit(&[limit(), end(), end()]));
         assert!(!was_at_limit(&[end()]));
         assert!(!was_at_limit(&[]));
+    }
+
+    #[test]
+    fn an_agent_that_goes_on_without_workers_is_told_nothing_of_them() {
+        let (mut state, data) = with_sessions();
+        let entry = state.workspace.session_mut("a").unwrap();
+        (entry.delegation, entry.delegation_news) = (Delegation::Always, true);
+        let (mut agent, _heard) = caller(idle());
+        agent.lose_workers();
+        let live = state.lives.entry("a".into()).or_default();
+        live.exchange.agent = Some(agent);
+        live.request.renew(Delegation::Always, Doing::default());
+        assert!(live.request.refuses_edits());
+        assert_eq!(state.renew_request("a"), None);
+        assert!(!state.lives["a"].request.refuses_edits());
+        let entry = state.workspace.session("a").unwrap();
+        assert!(entry.delegation_news, "the next agent hears of it");
+        state.lives.clear();
+        std::fs::remove_dir_all(data).unwrap();
     }
 }

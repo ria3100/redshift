@@ -62,6 +62,8 @@ pub(crate) struct Running {
     report: Rc<dyn Fn(Report)>,
     /// The last answer that a timer was set for.
     timed: Option<u64>,
+    /// It should have workers, but works without them.
+    lacks_workers: bool,
 }
 
 /// What an agent that works in `folder` has to know.
@@ -172,6 +174,7 @@ impl Running {
             gate,
             report: Rc::new(report),
             timed: None,
+            lacks_workers: false,
         };
         let output = running.connection.start();
         let events = running.pass(output);
@@ -231,12 +234,21 @@ impl Running {
         self.pass(output)
     }
 
-    /// Holds from the next edit on, also in a turn that goes on.
+    /// Holds from the next edit on, also in a turn that goes on. Without workers nobody else edits.
     pub(crate) fn set_edits(&mut self, edits: Edits) {
+        let edits = if self.lacks_workers {
+            Edits::Allowed
+        } else {
+            edits
+        };
         self.connection.set_edits(edits);
         if let Some(gate) = &self.gate {
             gate.set(edits);
         }
+    }
+
+    pub(crate) fn lacks_workers(&self) -> bool {
+        self.lacks_workers
     }
 
     /// Whether the conversation is certainly where it was before the turn that `trouble` ended.
@@ -296,11 +308,15 @@ impl Running {
         self.process.write(output.send);
         self.process.write_to_relay(output.relay);
         for event in &output.events {
-            if let Event::Ready {
-                conversation: Some(id),
-            } = event
-            {
-                self.launch.conversation = Some(id.clone());
+            match event {
+                Event::Ready {
+                    conversation: Some(id),
+                } => self.launch.conversation = Some(id.clone()),
+                Event::NoWorkers(_) => {
+                    self.lacks_workers = true;
+                    self.set_edits(Edits::Allowed);
+                }
+                _ => {}
             }
         }
         if let Some((awaited, limit)) = self.connection.awaits()
@@ -370,6 +386,10 @@ pub(crate) mod testing {
         pub(crate) fn is_working(&self) -> bool {
             self.process.is_working()
         }
+
+        pub(crate) fn lose_workers(&mut self) {
+            self.lacks_workers = true;
+        }
     }
 
     /// An agent that runs as `process`, and what its calls return.
@@ -396,6 +416,39 @@ pub(crate) mod testing {
             gate: None,
             report: Rc::new(|_| {}),
             timed: None,
+            lacks_workers: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use redshift_agent::Gate;
+    use redshift_core::timeline::NoWorkers;
+
+    use super::testing::caller;
+    use super::*;
+    use crate::process::testing::idle;
+
+    #[test]
+    fn an_agent_without_workers_can_edit_at_once() {
+        let (mut agent, _returned) = caller(idle());
+        let (socket, files) = gate::place();
+        let gate = Gate {
+            file: None,
+            allows: "yes".into(),
+            refuses: "no".into(),
+        };
+        agent.gate = Some(gate::Attended::open(socket, files, gate).unwrap());
+        let refuses = |agent: &Running| agent.gate.as_ref().unwrap().refuses();
+        agent.set_edits(Edits::Refused);
+        assert!(refuses(&agent));
+        agent.pass(Output {
+            events: vec![Event::NoWorkers(NoWorkers::NoHook)],
+            ..Output::default()
+        });
+        assert!(!refuses(&agent));
+        agent.set_edits(Edits::Refused);
+        assert!(!refuses(&agent), "there is nobody to leave them to");
     }
 }

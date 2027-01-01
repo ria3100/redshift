@@ -22,7 +22,8 @@ use redshift_core::settings::{Choice, Notifications};
 use redshift_core::spent;
 use redshift_core::text::visible;
 use redshift_core::timeline::{
-    AppEnd, Attachment, NotAsked, Notice, Reason, Row, Tool, ToolKind, ToolStatus, WorkCounts,
+    AppEnd, Attachment, NoWorkers, NotAsked, Notice, Reason, Row, Tool, ToolKind, ToolStatus,
+    WorkCounts,
 };
 use redshift_core::watch::{Ended, Remark, Subject, Wait, Watch};
 use redshift_core::workspace::{
@@ -1290,7 +1291,26 @@ fn notice_row(id: u32, notice: &Notice, agent: Option<&AgentId>) -> ChatRow {
                 NotAsked::OtherBranch => tr!("publish-not-asked-branch"),
             },
         },
+        Notice::NoWorkers { why } => ChatRow::NoWorkers {
+            id,
+            text: without_workers(why, agent),
+        },
         Notice::Compacted => ChatRow::Compacted { id },
+    }
+}
+
+fn without_workers(why: &NoWorkers, agent: Option<&AgentId>) -> String {
+    let agent = agent.and_then(redshift_agent::agent);
+    let agent = agent.map_or_default(redshift_agent::Agent::name);
+    match why {
+        NoWorkers::TooOld { needed } => {
+            tr!(
+                "delegation-too-old",
+                agent = agent,
+                needed = visible(needed).into_owned()
+            )
+        }
+        NoWorkers::NoHook => tr!("delegation-no-hook", agent = agent),
     }
 }
 

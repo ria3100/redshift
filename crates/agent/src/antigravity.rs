@@ -27,8 +27,8 @@ use crate::acp::{Acp, Call, Dialect};
 use crate::health::{listed, numbers, tried, version};
 use crate::quota;
 use crate::{
-    Abilities, Accepts, Agent, Ask, Denial, Event, Gate, Guide, Health, Host, Launch, Model,
-    Offers, Program, Standing, Start, Trouble,
+    Abilities, Accepts, Agent, Ask, Denial, Event, Gate, GateFile, Guide, Health, Host, Launch,
+    Model, Offers, Program, Standing, Start, Trouble, quoted,
 };
 
 /// Earlier ones have not been tried.
@@ -200,16 +200,13 @@ fn gate(host: &Host) -> Gate {
         "redshift": { "PreToolUse": [{ "matcher": EDITORS, "hooks": [hook] }] },
     });
     Gate {
-        file: HOOKS,
-        text: hooks.to_string(),
+        file: Some(GateFile {
+            path: HOOKS,
+            text: hooks.to_string(),
+        }),
         allows: json!({ "decision": "allow" }).to_string(),
         refuses,
     }
-}
-
-/// For the shell.
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 impl Dialect for Antigravity {

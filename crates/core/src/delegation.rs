@@ -57,6 +57,10 @@ pub const REFUSED: &str = "A worker makes the changes for this request, so you c
      Tell the worker what to change with `tell_worker`, or start one with `start_worker` if there \
      is none.";
 
+/// Told to an agent whose session should have workers, when the app cannot have them.
+pub const UNAVAILABLE: &str = "There are no workers in this session for now, whatever else you are \
+     told of them. Do all work yourself, and edit files yourself.";
+
 /// Goes with the user's message after which the agent can edit files again.
 pub const EDITS_AGAIN: &str = "You can edit files again. Decide anew for the message below whether \
      you do it yourself or leave it to a worker.";

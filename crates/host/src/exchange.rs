@@ -143,6 +143,13 @@ impl Exchange {
                 self.context = None;
                 self.timeline.push(Item::Notice(Notice::Compacted));
             }
+            Event::NoWorkers(why) => {
+                let notice = Item::Notice(Notice::NoWorkers { why });
+                // It is found out again each time the agent starts.
+                if !self.timeline.items().contains(&notice) {
+                    self.timeline.push(notice);
+                }
+            }
             Event::ToolStarted {
                 id,
                 name,
@@ -228,7 +235,7 @@ impl Exchange {
 #[cfg(test)]
 mod tests {
     use redshift_core::detail::Excerpt;
-    use redshift_core::timeline::ToolKind;
+    use redshift_core::timeline::{NoWorkers, ToolKind};
 
     use super::*;
 
@@ -275,5 +282,17 @@ mod tests {
         assert!(opened.details.is_empty(), "it was closed meanwhile");
         let unknown = exchange.take(finished("c"));
         assert!(matches!(unknown, Taken::Tool(None)));
+    }
+
+    #[test]
+    fn that_there_are_no_workers_is_said_once() {
+        let mut exchange = Exchange::default();
+        let old = || NoWorkers::TooOld { needed: "2".into() };
+        for why in [old(), old(), NoWorkers::NoHook] {
+            exchange.take(Event::NoWorkers(why));
+        }
+        let notices = [old(), NoWorkers::NoHook];
+        let notices = notices.map(|why| Item::Notice(Notice::NoWorkers { why }));
+        assert_eq!(exchange.timeline.items(), notices);
     }
 }

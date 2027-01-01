@@ -2821,6 +2821,7 @@ impl State {
             // Taken already.
             Event::Context(_)
             | Event::Compacted
+            | Event::NoWorkers(_)
             | Event::Text(_)
             | Event::TextEnd
             | Event::ToolStarted { .. }

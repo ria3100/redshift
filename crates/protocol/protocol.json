@@ -764,6 +764,10 @@
           "canContinue": "bool",
           "id": "u32"
         },
+        "noWorkers": {
+          "id": "u32",
+          "text": "text"
+        },
         "notAsked": {
           "id": "u32",
           "text": "text"

@@ -27,3 +27,5 @@ delegation-working = { $count ->
     [one] { $count } Worker working
    *[other] { $count } Workers working
 }
+delegation-too-old = { $agent } is too old to have Workers and does everything itself. To use Workers, update { $agent } to { $needed } or later, then start a new session.
+delegation-no-hook = { $agent } has no Workers and does everything itself, as Redshift cannot keep both from editing at the same time. If hooks are turned off in its settings, turn them on and start a new session. If your organization restricts them, ask your administrator.

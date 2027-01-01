@@ -93,7 +93,7 @@ final class RowModel {
         case let .failed(_, _, _, remedy, _): remedy == nil ? [] : [.main]
         case let .turnEnd(_, _, tokens, changes, hasAnswer):
             (tokens == nil ? [] : [.tokens]) + (hasAnswer ? [.answer] : []) + (changes == nil ? [] : [.main])
-        case .unreadable, .notRemembered, .notAsked, .compacted: []
+        case .unreadable, .notRemembered, .notAsked, .noWorkers, .compacted: []
         }
     }
 

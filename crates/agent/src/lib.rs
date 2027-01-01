@@ -32,7 +32,7 @@ use redshift_core::delegation::Delegation;
 use redshift_core::detail::Detail;
 use redshift_core::rewind::Cut;
 use redshift_core::spent::Tokens;
-use redshift_core::timeline::ToolKind;
+use redshift_core::timeline::{NoWorkers, ToolKind};
 use redshift_core::usage::Usage;
 use redshift_core::workspace::{Activity, Mode};
 
@@ -159,12 +159,24 @@ pub struct Start {
 /// so edits can be refused while the agent works.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gate {
-    /// The file in [`Host::gate_files`] that has the agent run the program, from there on.
-    pub file: &'static str,
-    pub text: String,
+    /// What has the agent run the program, unless its arguments do.
+    pub file: Option<GateFile>,
     /// What the program says for each answer.
     pub allows: String,
     pub refuses: String,
+}
+
+/// The only file in [`Host::gate_files`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateFile {
+    /// From that folder on.
+    pub path: &'static str,
+    pub text: String,
+}
+
+/// A word for any shell.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// Whether the agent can use its tools for edits now. Commands are not held back.
@@ -457,6 +469,8 @@ pub enum Event {
     Efforts(Vec<Effort>),
     /// The model it works with, which is its default if none was chosen.
     Using(String),
+    /// It begins without workers and their tools, although it should have them.
+    NoWorkers(NoWorkers),
     Context(Context),
     /// The agent put a summary in the place of what was said before.
     Compacted,

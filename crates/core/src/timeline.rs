@@ -96,6 +96,18 @@ pub enum Notice {
     Compacted,
     /// What a button asked for waited in the queue, and was not said to the agent in the end.
     NotAsked { why: NotAsked },
+    /// The session should have workers, but its agent goes on without them.
+    NoWorkers { why: NoWorkers },
+}
+
+/// The app cannot hold back the agent's edits, so both could work in the same folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoWorkers {
+    /// The agent is older than this version.
+    TooOld { needed: String },
+    /// It does not run the app's hook.
+    NoHook,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
