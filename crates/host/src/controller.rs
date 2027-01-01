@@ -3311,7 +3311,6 @@ impl State {
             item.can_remove = self.can_remove(&item.id);
             item.is_missing = self.can_choose_folder(screen.id, &item.id);
         }
-        sidebar.put_away = self.put_away_notice(screen);
         sidebar.others_wait = self.next_waiting(screen.id).is_some();
         sidebar.place = screen.place.clone();
         sidebar.schedule_trouble = self.has_schedule_trouble();

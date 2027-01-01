@@ -149,6 +149,10 @@ fn do_one(effect: Effect) {
         Effect::EndAskingAboutSilence => front::end_asking_about_silence(),
         Effect::ShowShared(on) => menu::set_shared(mtm, on),
         Effect::ShowNotDone(words) => crate::swift_ui::show_not_done(words.as_deref()),
+        Effect::ShowPutAway(shown) => {
+            menu::set_undo(mtm, shown.as_ref().map(|shown| shown.has_keys));
+            crate::swift_ui::show_put_away(shown.as_ref());
+        }
         Effect::LoseShells => shells::lost(),
         Effect::WatchShells => shells::watch_again(),
         Effect::WatchForOlder => front::watch_for_older(),

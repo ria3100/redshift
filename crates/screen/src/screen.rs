@@ -20,6 +20,7 @@ use crate::guard::{self, Guard};
 use crate::leaving;
 use crate::not_done::NotDone;
 use crate::pictures::{self, Pictures};
+use crate::put_away::{self, Pressed, PutAway};
 use crate::questions::{Asked, Questions};
 use crate::wire::Order;
 
@@ -40,6 +41,7 @@ pub(crate) struct Screen {
     pictures: Pictures,
     /// As the host told of them last.
     menus: Menus,
+    put_away: PutAway,
     has_window: bool,
     /// The user reads why something was not done.
     shows_not_done: bool,
@@ -62,6 +64,14 @@ fn is_too_large(action: &Action) -> bool {
     serde_json::to_vec(action).is_ok_and(|bytes| bytes.len() > FROM_SCREEN - ACTION_ROOM)
 }
 
+/// Or is about to.
+fn changes_text(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Write { .. } | Action::WriteOwnAnswer { .. } | Action::Compose { on: true, .. }
+    )
+}
+
 impl Screen {
     pub(crate) fn new(language: impl Into<String>, is_far: bool) -> Self {
         Self {
@@ -74,6 +84,7 @@ impl Screen {
             asking: Asking::default(),
             pictures: Pictures::default(),
             menus: Menus::default(),
+            put_away: PutAway::default(),
             has_window: false,
             shows_not_done: false,
             awaits_drafts: false,
@@ -107,6 +118,16 @@ impl Screen {
 
     pub(crate) fn menus(&self) -> &Menus {
         &self.menus
+    }
+
+    pub(crate) fn pressed(&mut self, key: Pressed) {
+        self.put_away.pressed(key);
+    }
+
+    /// Nothing can be undone without the host.
+    pub(crate) fn put_away(&self) -> Option<put_away::Shown> {
+        let shown = self.put_away.shown();
+        shown.filter(|_| self.connection.is_welcome())
     }
 
     pub(crate) fn guard_to_show(&self, now: Instant) -> Option<GuardState> {
@@ -221,6 +242,7 @@ impl Screen {
             }
             ToScreen::Menus { menus } => {
                 does.push(Effect::ShowShared(menus.is_shared));
+                self.put_away.came(menus.put_away.as_ref());
                 self.menus = *menus;
                 self.has_window = true;
             }
@@ -282,6 +304,9 @@ impl Screen {
     }
 
     pub(crate) fn act(&mut self, action: Action, now: Instant, does: &mut Vec<Effect>) {
+        if changes_text(&action) || matches!(action, Action::UndoPutAway { .. }) {
+            self.put_away.leave_keys();
+        }
         match action {
             Action::Write { session, writing } => {
                 return self.write(&session, writing, now, does);

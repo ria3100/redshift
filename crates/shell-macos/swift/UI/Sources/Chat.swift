@@ -349,6 +349,7 @@ struct ChatScreen: View {
                                 if model.finder.isOpen { FindBar(finder: model.finder).transition(.opacity) }
                             }
                             .animation(.fade, value: model.finder.isOpen)
+                            .overlay(alignment: .bottomLeading) { undoNote }
                             .onChange(of: Connection.shared.isOpen) { _, isOpen in if isOpen { model.finder.look() } }
                             .needsHost()
                         // Takes what it needs first, and is lower where that is more than there is.
@@ -368,7 +369,7 @@ struct ChatScreen: View {
                         }
                     }
                 } else {
-                    empty.needsHost()
+                    empty.overlay(alignment: .bottomLeading) { undoNote }.needsHost()
                     if Connection.shared.notDone != nil || model.snapshot.unsaved != nil {
                         VStack(spacing: Spacing.standard) {
                             NotDoneNote()
@@ -489,6 +490,11 @@ struct ChatScreen: View {
             title.frame(minWidth: titleMinWidth, idealWidth: titleMinWidth, alignment: .leading)
             Color.clear.frame(width: 0, height: 0)
         }
+    }
+
+    /// Where the sidebar would have it.
+    private var undoNote: some View {
+        FloatingUndoNote(isShown: !model.snapshot.panels.sidebar) { rust.send($0) }
     }
 
     private var empty: some View {

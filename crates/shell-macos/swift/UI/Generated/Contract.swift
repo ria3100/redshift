@@ -296,9 +296,8 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var scheduleHistory: ScheduleHistory?
     public var projects: [ProjectItem]
     public var selected: String?
-    public var putAway: PutAwayNotice?
 
-    public init(tab: SidebarTab, othersWait: Bool, inbox: [InboxList], botsExpanded: Bool, bots: [BotEntry], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, botAgents: [BotAgentItem], place: SidebarPlace, scheduleTrouble: Bool, schedules: ScheduleList?, scheduleSheet: ScheduleSheet?, scheduleHistory: ScheduleHistory?, projects: [ProjectItem], selected: String?, putAway: PutAwayNotice?) {
+    public init(tab: SidebarTab, othersWait: Bool, inbox: [InboxList], botsExpanded: Bool, bots: [BotEntry], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, botAgents: [BotAgentItem], place: SidebarPlace, scheduleTrouble: Bool, schedules: ScheduleList?, scheduleSheet: ScheduleSheet?, scheduleHistory: ScheduleHistory?, projects: [ProjectItem], selected: String?) {
         self.tab = tab
         self.othersWait = othersWait
         self.inbox = inbox
@@ -316,7 +315,6 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
         self.scheduleHistory = scheduleHistory
         self.projects = projects
         self.selected = selected
-        self.putAway = putAway
     }
 }
 

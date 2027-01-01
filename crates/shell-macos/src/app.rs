@@ -123,7 +123,7 @@ define_class!(
         fn did_finish_launching(&self, _notification: &NSNotification) {
             crate::notify::start();
             watch_app_menu(self);
-            front::watch_typing();
+            front::watch_typing(self.mtm());
             keep_tab_order(self.mtm());
             DELEGATE.set(Some(self.retain()));
             run::connect();
@@ -404,6 +404,11 @@ define_class!(
 
         #[unsafe(method(chooseEffort:))]
         fn choose_effort(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
+        #[unsafe(method(undoPutAway:))]
+        fn undo_put_away(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);
         }
 

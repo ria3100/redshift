@@ -38,5 +38,6 @@ fn main() {
     let delegate = app::AppDelegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.setMainMenu(Some(&menu::build(mtm)));
+    menu::set_undo(mtm, None);
     app.run();
 }

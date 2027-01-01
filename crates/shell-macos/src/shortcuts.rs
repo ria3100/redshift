@@ -290,6 +290,7 @@ pub enum Named {
     EditLastQueued,
     SendNextQueued,
     ChooseEffort,
+    Undo,
 }
 
 impl Named {
@@ -308,6 +309,7 @@ impl Named {
             Self::RunFirst => Command::RunFirstOperation,
             Self::SendNextQueued => Command::SendNextQueued,
             Self::ChooseEffort => Command::ChooseEffort,
+            Self::Undo => return Does::Standard(Standard::Undo),
             Self::Send => return Does::Send,
             Self::SendLater => return Does::SendLater,
             Self::EditLastQueued => return Does::EditLastQueued,
@@ -327,6 +329,16 @@ pub extern "C" fn redshift_ui_shortcut(which: Named) -> *mut c_char {
     guarded("redshift_ui_shortcut", std::ptr::null_mut(), || {
         CString::new(which.text()).unwrap_or_default().into_raw()
     })
+}
+
+/// Whether the event of a key is of those of Undo, also where the keyboard layout has the letter only
+/// with ⌘.
+pub(crate) fn is_undo(event: &NSEvent) -> bool {
+    let held = event.modifierFlags();
+    let typed = [event.charactersIgnoringModifiers(), event.characters()];
+    let mut typed = typed.into_iter().flatten();
+    let strokes = strokes(&Does::Standard(Standard::Undo));
+    typed.any(|typed| strokes.iter().any(|it| it.is(&typed.to_string(), held)))
 }
 
 /// Whether the event is of these keys.
@@ -384,7 +396,7 @@ mod tests {
     use super::*;
     use crate::keys::{Meaning, meaning};
 
-    const NAMED: [(Named, &str); 16] = [
+    const NAMED: [(Named, &str); 17] = [
         (Named::Settings, "⌘,"),
         (Named::AddProject, "⌘O"),
         (Named::NewSession, "⌘N"),
@@ -401,6 +413,7 @@ mod tests {
         (Named::EditLastQueued, "⌥↑"),
         (Named::SendNextQueued, "⇧⌘↩"),
         (Named::ChooseEffort, "⇧⌘E"),
+        (Named::Undo, "⌘Z"),
     ];
 
     #[test]

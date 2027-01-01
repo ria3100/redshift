@@ -12,8 +12,9 @@ use std::time::Instant;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly as _};
 use objc2_app_kit::{
-    NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationOptions, NSModalResponseOK,
-    NSOpenPanel, NSRequestUserAttentionType, NSRunningApplication, NSWindow, NSWorkspace,
+    NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationOptions, NSEvent,
+    NSModalResponseOK, NSOpenPanel, NSRequestUserAttentionType, NSRunningApplication, NSWindow,
+    NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSBundle, NSDefaultRunLoopMode, NSRunLoop, NSString, NSURL};
 use redshift_i18n::tr;
@@ -21,10 +22,15 @@ use redshift_os::after;
 use redshift_protocol::message::{Answer, Question};
 use redshift_protocol::place;
 use redshift_screen::about_host;
+use redshift_screen::app::Event;
 use redshift_screen::dialog::Dialog;
 use redshift_screen::log;
+use redshift_screen::put_away::{KeysAt, Pressed};
 
+use crate::app::main_window;
 use crate::cocoa::{ask_text, ask_time, choose, confirm, is_composing, tell, watch_keys};
+use crate::shortcuts::is_undo;
+use crate::{run, shells};
 
 /// Seconds that another app has to end by itself.
 const OLDER_WAIT: f64 = 5.0;
@@ -77,9 +83,29 @@ pub(crate) fn end_asking_about_silence() {
     }
 }
 
-/// Notes when the user presses keys in the app.
-pub(crate) fn watch_typing() {
-    watch_keys(|_| LAST_KEY.set(Some(Instant::now())));
+/// Notes when the user presses keys in the app, and tells of them.
+pub(crate) fn watch_typing(mtm: MainThreadMarker) {
+    watch_keys(move |key| {
+        LAST_KEY.set(Some(Instant::now()));
+        run::tell(Event::Pressed(Pressed {
+            is_undo: is_undo(key),
+            at: keys_at(mtm, key),
+        }));
+    });
+}
+
+fn keys_at(mtm: MainThreadMarker, key: &NSEvent) -> KeysAt {
+    let window = key.window(mtm);
+    let Some(window) = window.filter(|it| main_window().as_ref() == Some(it)) else {
+        return KeysAt::Elsewhere;
+    };
+    if is_composing(&window) {
+        KeysAt::Composing
+    } else if shells::has_focus() {
+        KeysAt::Shell
+    } else {
+        KeysAt::Window
+    }
 }
 
 /// When the user pressed a key in the app.

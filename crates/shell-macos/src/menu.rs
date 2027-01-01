@@ -11,7 +11,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSApplication, NSMenu, NSMenuDelegate, NSMenuItem};
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString, ns_string};
 use redshift_i18n::tr;
 use redshift_protocol::contract::{SnoozeUntil, Step};
 use redshift_screen::menus::{Command, List, Row};
@@ -29,7 +29,7 @@ thread_local! {
 
 /// What the items are for, by the action that each sends. Without those of a [`List`], which have
 /// theirs with them.
-fn commands() -> [(Sel, Command); 72] {
+fn commands() -> [(Sel, Command); 73] {
     [
         (sel!(openSettings:), Command::OpenSettings),
         (sel!(quitAndStop:), Command::QuitAndStop),
@@ -65,6 +65,7 @@ fn commands() -> [(Sel, Command); 72] {
         (sel!(continueRequest:), Command::ContinueRequest),
         (sel!(renewConversation:), Command::RenewConversation),
         (sel!(undoStartingOver:), Command::UndoStartingOver),
+        (sel!(undoPutAway:), Command::UndoPutAway),
         (sel!(attachFiles:), Command::AttachFiles),
         (sel!(chooseEffort:), Command::ChooseEffort),
         (sel!(commitChanges:), Command::Take(Step::Commit)),
@@ -166,6 +167,55 @@ pub(crate) fn set_shared(mtm: MainThreadMarker, on: bool) {
         }
         _ => {}
     }
+}
+
+/// Shows the item for what was put away, or not if that is `None`, and gives it the keys of Undo or
+/// leaves them to the fields.
+pub(crate) fn set_undo(mtm: MainThreadMarker, has_keys: Option<bool>) {
+    let (Some(own), Some(fields)) = (
+        find_item(mtm, sel!(undoPutAway:)),
+        find_item(mtm, sel!(undo:)),
+    ) else {
+        return;
+    };
+    let (holder, other) = if has_keys == Some(true) {
+        (&own, &fields)
+    } else {
+        (&fields, &own)
+    };
+    // Before the keys are there twice.
+    other.setKeyEquivalent(ns_string!(""));
+    if let [stroke, ..] = shortcuts::strokes(&Does::Standard(Standard::Undo)) {
+        holder.setKeyEquivalent(&NSString::from_str(stroke.key));
+        holder.setKeyEquivalentModifierMask(stroke.held);
+    }
+    own.setHidden(has_keys.is_none());
+}
+
+/// Those of the menu of Undo that can be seen, each with its key and whether it can be chosen.
+pub(crate) fn edit_items(mtm: MainThreadMarker) -> Vec<(String, String, bool)> {
+    let undo = find_item(mtm, sel!(undo:));
+    // SAFETY: The menu lives as long as the menu bar, which holds it.
+    let menu = undo.and_then(|item| unsafe { item.menu() });
+    let Some(menu) = menu else {
+        return Vec::new();
+    };
+    menu.update();
+    let items = menu.itemArray().into_iter();
+    let seen = items.filter(|item| !item.isHidden() && !item.isSeparatorItem());
+    seen.map(|item| {
+        let (title, key) = (item.title(), item.keyEquivalent());
+        (title.to_string(), key.to_string(), item.isEnabled())
+    })
+    .collect()
+}
+
+/// In one of the menus of the menu bar.
+fn find_item(mtm: MainThreadMarker, action: Sel) -> Option<Retained<NSMenuItem>> {
+    let main = NSApplication::sharedApplication(mtm).mainMenu()?;
+    let menus = main.itemArray().into_iter().filter_map(|it| it.submenu());
+    let mut items = menus.flat_map(|menu| menu.itemArray());
+    items.find(|item| item.action() == Some(action))
 }
 
 /// macOS may have added an item.
@@ -363,6 +413,7 @@ fn bar() -> Vec<Entry> {
         Entry::Menu(
             tr!("menu-edit"),
             vec![
+                item(tr!("put-away-undo-archive"), sel!(undoPutAway:)),
                 item(tr!("menu-undo"), sel!(undo:)),
                 item(tr!("menu-redo"), sel!(redo:)),
                 Entry::Line,

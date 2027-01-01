@@ -221,8 +221,6 @@ redshift_shape::contract! {
         /// The one where the user said something last comes first.
         projects: Vec<ProjectItem>,
         selected: Option<String>,
-        /// For some seconds after the user archived or snoozed something on this screen.
-        put_away: Option<PutAwayNotice>,
     }
 
     /// What the user can undo with one click or key, or what came of that.

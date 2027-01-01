@@ -8,14 +8,15 @@ use std::time::Instant;
 
 use redshift_i18n::tr;
 use redshift_protocol::contract::{
-    Action, AgentMode, Decision, DelegationChoice, InquiryKey, LimitOffer, PickKind, QuestionSpot,
-    SessionPlace, SidebarPlace, SidebarTab, SnoozeUntil, Step,
+    Action, AgentMode, Decision, DelegationChoice, InquiryKey, LimitOffer, PickKind, PutAwayKind,
+    PutAwayNotice, QuestionSpot, SessionPlace, SidebarPlace, SidebarTab, SnoozeUntil, Step,
 };
 use redshift_protocol::message::{
     ErrandToStop, Menus, Named, ProjectOption, RedoKind, Selected, SelectedBot, Setup,
 };
 
 use crate::guard::{Guard, Target};
+use crate::put_away::can_undo;
 use crate::questions::{Asked, Current};
 
 /// One of the app. Those that macOS answers are not here, nor is that for updates, which only the app
@@ -63,6 +64,7 @@ pub enum Command {
     AttachFiles,
     ChooseEffort,
     UndoStartingOver,
+    UndoPutAway,
     Take(Step),
     OpenPull,
     WatchPull,
@@ -509,10 +511,7 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         }
         Command::DeclineWatch => selected.offers_watch,
         Command::KeepInList => selected.merged.is_some(),
-        Command::RemoveProject(id) => {
-            let mut projects = menus.projects.iter();
-            projects.any(|it| it.id == *id && it.can_be_removed)
-        }
+        Command::RemoveProject(id) => can_remove(menus, id),
         Command::RunAgain(id) => has(&selected.runs_again, id),
         Command::QuoteRun(id) => has(&selected.runs_to_quote, id),
         Command::ShowErrand(id) => has(&selected.errands, id),
@@ -524,6 +523,7 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         }
         Command::ChooseEffort => can_choose_effort(selected),
         Command::UndoStartingOver => selected.can_undo,
+        Command::UndoPutAway => return undo_item(menus),
         Command::Take(step) => selected.steps.contains(step),
         Command::OpenPull => selected.has_pull,
         Command::WatchPull => {
@@ -614,6 +614,21 @@ fn queue_title(selected: &Selected) -> String {
     }
 }
 
+fn can_remove(menus: &Menus, project: &str) -> bool {
+    let mut projects = menus.projects.iter();
+    projects.any(|it| it.id == *project && it.can_be_removed)
+}
+
+fn undo_item(menus: &Menus) -> Item {
+    let offered = menus.put_away.as_ref().filter(|it| can_undo(it));
+    offered.map_or(Item::enabled(false), |offered| {
+        Item::enabled(true).titled(match offered.kind {
+            PutAwayKind::Archived => tr!("put-away-undo-archive"),
+            PutAwayKind::Snoozed => tr!("put-away-undo-snooze"),
+        })
+    })
+}
+
 fn limit_title(selected: &Selected) -> String {
     match selected.limit_offer {
         Some(LimitOffer::Now) => tr!("limit-resume"),
@@ -691,6 +706,7 @@ impl Command {
                 | Self::AttachFiles
                 | Self::ChooseEffort
                 | Self::UndoStartingOver
+                | Self::UndoPutAway
                 | Self::RunFirstOperation
                 | Self::RunOperation(_)
                 | Self::NewTerminal
@@ -732,6 +748,11 @@ impl Command {
                 place: SidebarPlace::Schedules,
             },
             Self::NextWaiting => Action::NextWaiting,
+            Self::UndoPutAway => {
+                let offered = menus.put_away.iter().filter(|it| can_undo(it));
+                let undo = |it: &PutAwayNotice| Action::UndoPutAway { id: it.id.clone() };
+                return offered.map(undo).collect();
+            }
             Self::PreviousSession | Self::NextSession => Action::SelectBeside {
                 forward: *self == Self::NextSession,
             },
@@ -837,6 +858,7 @@ impl Command {
             | Self::ToggleTerminal
             | Self::GoToMessage
             | Self::NextWaiting
+            | Self::UndoPutAway
             | Self::PreviousSession
             | Self::NextSession
             | Self::Allow
@@ -912,7 +934,7 @@ mod tests {
     use crate::drafts::Drafts;
     use crate::questions::{Inquiry, Questions};
 
-    fn all() -> [Command; 73] {
+    fn all() -> [Command; 74] {
         [
             Command::OpenLicenses,
             Command::OpenHelp,
@@ -954,6 +976,7 @@ mod tests {
             Command::AttachFiles,
             Command::ChooseEffort,
             Command::UndoStartingOver,
+            Command::UndoPutAway,
             Command::Take(Step::Commit),
             Command::Take(Step::Push),
             Command::Take(Step::CreatePull),
@@ -1159,10 +1182,40 @@ mod tests {
         assert!(!trial.item(&Command::FindInChat).is_enabled);
     }
 
+    fn put_away(kind: PutAwayKind, left: Option<u32>) -> PutAwayNotice {
+        PutAwayNotice {
+            id: "u".into(),
+            kind,
+            count: 1,
+            stopped: false,
+            left,
+        }
+    }
+
+    #[test]
+    fn what_was_put_away_is_undone_by_its_name() {
+        let mut trial = Trial::default();
+        for (kind, title) in [
+            (PutAwayKind::Archived, tr!("put-away-undo-archive")),
+            (PutAwayKind::Snoozed, tr!("put-away-undo-snooze")),
+        ] {
+            trial.menus.put_away = Some(put_away(kind, None));
+            assert_eq!(trial.item(&Command::UndoPutAway).title, Some(title));
+        }
+        let actions =
+            |trial: &mut Trial| Command::UndoPutAway.actions(&trial.menus, &mut trial.answering);
+        assert_eq!(
+            actions(&mut trial),
+            [Action::UndoPutAway { id: "u".into() }]
+        );
+        trial.menus.put_away = Some(put_away(PutAwayKind::Archived, Some(1)));
+        assert_eq!(actions(&mut trial), []);
+    }
+
     #[test]
     fn what_the_window_shows_enables_these() {
         type Case = (fn(&mut Menus), &'static [Command]);
-        let cases: [Case; 6] = [
+        let cases: [Case; 8] = [
             (|_| {}, &[]),
             (
                 |it| it.projects = projects(),
@@ -1180,6 +1233,14 @@ mod tests {
             ),
             (|it| it.shows_schedules = true, &[]),
             (|it| it.lists_projects = true, &[]),
+            (
+                |it| it.put_away = Some(put_away(PutAwayKind::Archived, None)),
+                &[Command::UndoPutAway],
+            ),
+            (
+                |it| it.put_away = Some(put_away(PutAwayKind::Archived, Some(1))),
+                &[],
+            ),
         ];
         for (index, (change, expected)) in cases.into_iter().enumerate() {
             let mut trial = Trial::default();
@@ -1609,7 +1670,7 @@ mod tests {
 
     #[test]
     fn each_command_does_something_else() {
-        let trial = Trial::with(|it| {
+        let mut trial = Trial::with(|it| {
             it.operations = operations();
             it.runs = vec!["1".into()];
             it.errand = Some(errand(true));
@@ -1617,6 +1678,7 @@ mod tests {
             it.merged = Some(3);
             it.next_queued = Some("q".into());
         });
+        trial.menus.put_away = Some(put_away(PutAwayKind::Archived, None));
         let mut silent = Vec::new();
         let mut done = Vec::new();
         for command in all() {

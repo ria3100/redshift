@@ -22,6 +22,8 @@
 //!
 //! After `tell controls`, `controls` prints what VoiceOver finds in all windows, and `press <label>` presses the last of it
 //! that is called so. `key return` and `key escape` go to the settings or their sheet, as if pressed.
+//!
+//! `edit key undo` presses ⌘Z in the window and `edit key <character>` that, and `edit menu` prints what is in that menu.
 
 use std::sync::LazyLock;
 
@@ -253,6 +255,30 @@ fn press_key(character: &str) {
     }
 }
 
+fn edit(what: &str, window: &NSWindow) {
+    let app = NSApplication::sharedApplication(window.mtm());
+    let Some(key) = what.strip_prefix("key ") else {
+        eprintln!(
+            "edit {}",
+            serde_json::json!(crate::menu::edit_items(window.mtm()))
+        );
+        return;
+    };
+    let (key, held) = if key == "undo" {
+        ("z", NSEventModifierFlags::Command)
+    } else {
+        (key, NSEventModifierFlags::empty())
+    };
+    let text = NSString::from_str(key);
+    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown, NSPoint::ZERO, held, 0.0,
+        window.windowNumber(), None, &text, &text, false, u16::from(key == "z") * 6,
+    );
+    if let Some(event) = event {
+        app.postEvent_atStart(&event, false);
+    }
+}
+
 /// Has SwiftUI tell what is in its views, which it does for VoiceOver alone.
 fn tell_controls() {
     if let Some(mtm) = MainThreadMarker::new() {
@@ -324,13 +350,16 @@ fn find_controls(item: &AnyObject, found: &mut Vec<(String, Retained<AnyObject>)
 
 fn is_for_fields(line: &str) -> bool {
     let word = line.split(' ').next();
-    word.is_some_and(|word| ["fields", "focus", "type", "erase", "compose"].contains(&word))
+    word.is_some_and(|word| ["fields", "focus", "type", "erase", "compose", "edit"].contains(&word))
 }
 
 fn use_fields(line: &str) {
     let Some(main) = crate::app::main_window() else {
         return;
     };
+    if let Some(what) = line.strip_prefix("edit ") {
+        return edit(what, &main);
+    }
     let windows = NSApplication::sharedApplication(main.mtm()).windows();
     let sheet = windows.iter().find_map(|window| window.attachedSheet());
     let window = sheet.unwrap_or(main);

@@ -38,6 +38,7 @@ struct SidebarScreen: View {
                 }
             }
             .frame(maxHeight: .infinity, alignment: .top)
+            SidebarUndoNote { rust.send($0) }
             SidebarBar(snapshot: model.snapshot) { rust.send($0) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

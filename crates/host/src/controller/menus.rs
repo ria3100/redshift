@@ -57,6 +57,7 @@ impl State {
                 .and_then(|selected| self.workspace.session(selected))
                 .map(|session| self.menus_of(screen, session)),
             agents: self.agents.report(),
+            put_away: self.put_away_notice(screen),
         }
     }
 

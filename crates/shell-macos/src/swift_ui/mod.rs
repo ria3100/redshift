@@ -31,6 +31,7 @@ use redshift_protocol::contract::{Action, GuardState, MachinesSnapshot, ReportSn
 use redshift_protocol::message::Part;
 use redshift_screen::address;
 use redshift_screen::log;
+use redshift_screen::put_away::Shown;
 
 /// Identifies one Swift view, so its actions reach its handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -221,6 +222,7 @@ mod ffi {
         pub(super) fn redshift_ui_show_connection(is_open: bool, is_missing: bool, silence: u8);
         pub(super) fn redshift_ui_show_icons(json: *const u8, len: usize) -> bool;
         pub(super) fn redshift_ui_show_machines(json: *const u8, len: usize);
+        pub(super) fn redshift_ui_show_put_away(json: *const u8, len: usize, has_keys: bool);
         pub(super) fn redshift_ui_show_not_done(json: *const u8, len: usize);
         pub(super) fn redshift_ui_show_picture(
             path: *const u8,
@@ -291,6 +293,17 @@ pub(crate) fn show_not_done(words: Option<&str>) {
     let json = serde_json::json!(words).to_string();
     // SAFETY: `json` outlives the call, which is on the main thread, where the queue runs.
     unsafe { ffi::redshift_ui_show_not_done(json.as_ptr(), json.len()) };
+}
+
+pub(crate) fn show_put_away(shown: Option<&Shown>) {
+    let has_keys = shown.is_some_and(|shown| shown.has_keys);
+    match serde_json::to_vec(&shown.map(|shown| &shown.notice)) {
+        // SAFETY: `json` outlives the call, which is on the main thread, where the queue runs.
+        Ok(json) => unsafe {
+            ffi::redshift_ui_show_put_away(json.as_ptr(), json.len(), has_keys);
+        },
+        Err(error) => log::could_not_for("show what can be undone", error),
+    }
 }
 
 /// Shows a small picture where the image at `path` is.

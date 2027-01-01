@@ -19,8 +19,9 @@ use serde_json::value::RawValue;
 
 use crate::contract::{
     Action, AgentMode, ChangesSnapshot, ChatSnapshot, DelegationChoice, Departure, EffortItem,
-    ErrandsSnapshot, IconsSnapshot, LimitOffer, ModelItem, PullSnapshot, SessionPlace,
-    SettingsSnapshot, Sharing, SidePanel, SidebarSnapshot, Step, TerminalSnapshot, Writing,
+    ErrandsSnapshot, IconsSnapshot, LimitOffer, ModelItem, PullSnapshot, PutAwayNotice,
+    SessionPlace, SettingsSnapshot, Sharing, SidePanel, SidebarSnapshot, Step, TerminalSnapshot,
+    Writing,
 };
 use crate::envelope::HEADS;
 use crate::link::{Sent, Way};
@@ -179,6 +180,8 @@ redshift_shape::contract! {
             has_beside: bool,
             selected: Option<Selected>,
             agents: Vec<FoundAgent>,
+            /// For some seconds after the user archived or snoozed something on this screen.
+            put_away: Option<PutAwayNotice>,
         }
 
         /// An agent as the host found it, for a report of a problem.

@@ -988,8 +988,8 @@ mod tests {
         for (session, stopped) in [("b", false), ("a", true)] {
             let session = session.to_owned();
             perform(AT, Action::SetArchived { session, on: true });
-            let sidebar = on(|state| state.sidebar(state.screens.get(AT).unwrap()));
-            assert_eq!(sidebar.put_away.unwrap().stopped, stopped);
+            let menus = on(|state| state.menus(state.screens.get(AT).unwrap()));
+            assert_eq!(menus.put_away.unwrap().stopped, stopped);
         }
     }
 

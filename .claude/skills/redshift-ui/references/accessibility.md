@@ -7,6 +7,8 @@
 - **Menus and shortcuts**: every action can be invoked from the menu bar, and frequent ones have shortcuts (`menu.rs`).
   Which keys do what is in the table of `shortcuts.rs` only; a tooltip or a text takes them from there (`Shortcut` in Swift).
   Don't change the meaning of standard shortcuts.
+  ⌘Z right after archiving or snoozing undoes that, also in a field, until another key or a change of a text. The Edit menu
+  has an item of its own for it then, with the key; Undo of the fields has the key at all other times.
 - **Input fields**: Return commits, Esc cancels or closes.
 - **Focus movement**: Tab moves through controls in order, and Shift-Tab back, out of fields for several lines too;
   Option-Tab types a tab there. Whatever the mouse can press takes the focus and shows the focus ring that fits its

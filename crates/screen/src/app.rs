@@ -18,6 +18,7 @@ use crate::leaving::{self, About, Host, How, Leaving, Reply};
 use crate::log::{Past, Version};
 use crate::machine::{self, Machines};
 use crate::menus::{self, Answering, Command, Item, List, Row, Seen};
+use crate::put_away::{self, Pressed};
 use crate::quitting;
 use crate::report::{self, Report};
 use crate::screen::Screen;
@@ -62,6 +63,8 @@ pub enum Event {
         is_read: bool,
         chat: Option<String>,
     },
+    /// Before anything takes it.
+    Pressed(Pressed),
     WindowOpened,
     /// The user sees an image that goes with a message. Answered with [`Effect::ShowPicture`] once there
     /// is a picture of it.
@@ -114,6 +117,8 @@ pub enum Effect {
     ShowShared(bool),
     /// Why the last thing that the user did does not come about, until they do something else.
     ShowNotDone(Option<String>),
+    /// What can be undone of what the user put away.
+    ShowPutAway(Option<put_away::Shown>),
     LoseShells,
     WatchShells,
     /// Another app without a host may have the same data.
@@ -170,6 +175,7 @@ pub struct App {
     machines: Machines,
     /// What the settings show of them.
     shown_machines: Option<MachinesSnapshot>,
+    shown_put_away: Option<put_away::Shown>,
     leaving: Leaving,
     answering: Answering,
     /// The last one. What the user chose for it stays for the next.
@@ -213,6 +219,7 @@ impl App {
             own: Screen::new(language.clone(), is_far),
             machines: Machines::new(language.clone()),
             shown_machines: None,
+            shown_put_away: None,
             leaving: Leaving::new(is_far),
             answering: Answering::default(),
             report: None,
@@ -284,6 +291,7 @@ impl App {
             } => self
                 .own
                 .showed((number, is_read), chat.as_deref(), now, does),
+            Event::Pressed(key) => self.own.pressed(key),
             Event::WindowOpened => self.own.look_at_guard(now, does),
             Event::SeesImage { session, path } => self.own.sees_image(session, path, does),
             Event::DraftsShown(shown) => self.own.drafts_shown(&shown, now, does),
@@ -310,7 +318,16 @@ impl App {
                 own,
             } => self.heard_of_host(question, answer, own, now, does),
         }
+        self.show_put_away(does);
         effects
+    }
+
+    fn show_put_away(&mut self, does: &mut Vec<Effect>) {
+        let now = self.own.put_away();
+        if now != self.shown_put_away {
+            self.shown_put_away.clone_from(&now);
+            does.push(Effect::ShowPutAway(now));
+        }
     }
 
     fn make_report(&self, system: &Version, past: &Past) -> Report {
@@ -515,12 +532,13 @@ impl App {
 mod tests {
     use std::time::Duration;
 
-    use redshift_protocol::contract::{ComposePlace, Decision, Field};
+    use redshift_protocol::contract::{ComposePlace, Decision, Field, PutAwayKind, PutAwayNotice};
     use redshift_protocol::envelope::FROM_SCREEN;
     use redshift_protocol::link::Heard;
     use redshift_protocol::message::{Bytes, FromScreen, Refusal, Speaks};
 
     use super::*;
+    use crate::put_away::KeysAt;
 
     struct Trial {
         app: App,
@@ -668,6 +686,10 @@ mod tests {
                 Effect::AskForHost { id, .. } => format!("ask {id}"),
                 Effect::AskToLeave(about, _) => format!("ask {about:?}"),
                 Effect::Pass(_) => "pass".into(),
+                Effect::ShowPutAway(shown) => match shown {
+                    Some(shown) => format!("undo {} {}", shown.notice.id, shown.has_keys),
+                    None => "no undo".into(),
+                },
                 other => format!("{other:?}"),
             })
         };
@@ -708,6 +730,62 @@ mod tests {
         assert_eq!(app.on(gives_up(), now).len(), 2);
         // Nothing is another.
         assert_eq!(app.on(gives_up(), now).len(), 0);
+    }
+
+    #[test]
+    fn the_keys_of_undo_are_for_what_was_put_away_until_the_user_goes_on() {
+        let menus = |id: &str| {
+            let notice = PutAwayNotice {
+                id: id.into(),
+                kind: PutAwayKind::Archived,
+                count: 1,
+                stopped: false,
+                left: None,
+            };
+            let put_away = (!id.is_empty()).then_some(notice);
+            ToScreen::Menus {
+                menus: Box::new(Menus {
+                    put_away,
+                    ..Menus::default()
+                }),
+            }
+        };
+        let undoes = |does: Vec<String>| {
+            let mut does = does;
+            does.retain(|done| done.contains("undo"));
+            does
+        };
+        let mut trial = Trial::connected();
+        let composes = |on| {
+            Event::Did(Action::Compose {
+                session: "a".into(),
+                place: ComposePlace::Message,
+                on,
+            })
+        };
+        let pressed = |is_undo, at| Event::Pressed(Pressed { is_undo, at });
+        assert_eq!(undoes(trial.hear(1, menus("1"))), ["undo 1 true"]);
+        assert_eq!(trial.on(pressed(true, KeysAt::Window)), [""; 0]);
+        assert_eq!(undoes(trial.on(composes(true))), ["undo 1 false"]);
+        trial.on(composes(false));
+        assert_eq!(undoes(trial.hear(1, menus("1"))), [""; 0]);
+
+        assert_eq!(undoes(trial.hear(1, menus("2"))), ["undo 2 true"]);
+        assert_eq!(undoes(trial.write("x")), ["undo 2 false"]);
+        assert_eq!(undoes(trial.hear(1, menus("3"))), ["undo 3 true"]);
+        let other = pressed(false, KeysAt::Window);
+        assert_eq!(trial.on(other), ["undo 3 false"]);
+        assert_eq!(undoes(trial.hear(1, menus(""))), ["no undo"]);
+
+        // Once is once: the next press is for the field again.
+        trial.hear(1, menus("4"));
+        let chosen = trial.app.chosen(&Command::UndoPutAway);
+        assert_eq!(chosen, [Action::UndoPutAway { id: "4".into() }]);
+        let does = undoes(trial.on(Event::Did(chosen[0].clone())));
+        assert_eq!(does, ["undo 4 false"]);
+        let what = Heard::Closed;
+        let lost = Event::Connection(connection::Event::Heard { number: 1, what });
+        assert_eq!(undoes(trial.on(lost)), ["no undo"]);
     }
 
     #[test]

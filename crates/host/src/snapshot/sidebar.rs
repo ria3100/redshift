@@ -142,7 +142,6 @@ impl Source<'_> {
                 .map(|project| self.project(screen, project, sections))
                 .collect(),
             selected: screen.selected.clone(),
-            put_away: None,
         }
     }
 }

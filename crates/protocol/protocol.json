@@ -1715,6 +1715,7 @@
         "listsProjects": "bool",
         "othersWait": "bool",
         "projects": "[ProjectOption]",
+        "putAway": "PutAwayNotice?",
         "selected": "Selected?",
         "showsSchedules": "bool",
         "work": "Work"
@@ -2932,7 +2933,6 @@
         "place": "SidebarPlace",
         "project": "text?",
         "projects": "[ProjectItem]",
-        "putAway": "PutAwayNotice?",
         "scheduleHistory": "ScheduleHistory?",
         "scheduleSheet": "ScheduleSheet?",
         "scheduleTrouble": "bool",

@@ -153,7 +153,7 @@ mod tests {
     use redshift_core::store::Saved;
     use redshift_core::workspace::{Outcome, Session};
     use redshift_os::time_offset;
-    use redshift_protocol::contract::{Action, SnoozeUntil};
+    use redshift_protocol::contract::{Action, SessionItem, SidebarTab, SnoozeUntil};
 
     use super::*;
     use crate::controller::now;
@@ -167,7 +167,7 @@ mod tests {
     }
 
     fn notice_on(state: &State, at: ScreenId) -> Option<PutAwayNotice> {
-        state.sidebar(state.screens.get(at).unwrap()).put_away
+        state.menus(state.screens.get(at).unwrap()).put_away
     }
 
     fn notice(state: &State) -> Option<PutAwayNotice> {
@@ -205,6 +205,49 @@ mod tests {
         assert!(notice(&state).is_none());
         assert_eq!(state.screens.selected(AT), Some("a"), "it was there");
         clean(data);
+    }
+
+    /// Each heading that is open, with the sessions under it.
+    fn headings(state: &State) -> Vec<(String, Vec<String>)> {
+        let sidebar = state.sidebar(state.screens.get(AT).unwrap());
+        let inbox = sidebar.inbox.into_iter();
+        let mut lists: Vec<_> = inbox
+            .map(|it| (format!("{:?}", it.group), it.list))
+            .collect();
+        for project in sidebar.projects {
+            lists.push(("project".into(), project.sessions));
+            lists.push(("inactive".into(), project.inactive));
+            lists.push(("archived".into(), project.archived));
+        }
+        let ids = |rows: Vec<SessionItem>| rows.into_iter().map(|row| row.id).collect();
+        let lists = lists.into_iter();
+        lists.map(|(name, list)| (name, ids(list.rows))).collect()
+    }
+
+    #[test]
+    fn rows_go_back_under_the_headings_they_were_under() {
+        for tab in [SidebarTab::Inbox, SidebarTab::Projects] {
+            let (mut state, data) = with_sessions();
+            state.perform(AT, Action::ArrangeSidebar { tab: tab.clone() });
+            state.workspace.session_mut("b").unwrap().unseen = Some(Outcome::Done);
+            let before = headings(&state);
+            if tab == SidebarTab::Inbox {
+                let done = before.iter().find(|(name, _)| name == "Done").unwrap();
+                assert_eq!(done.1, ["b"]);
+            }
+            archive(&mut state, "a");
+            let next = state.screens.selected(AT).unwrap().to_owned();
+            assert_ne!(next, "a");
+            if next != "b" {
+                archive(&mut state, "b");
+            }
+            archive(&mut state, &next);
+            assert_ne!(headings(&state), before);
+            undo(&mut state);
+            assert_eq!(state.screens.selected(AT), Some("a"), "{tab:?}");
+            assert_eq!(headings(&state), before, "{tab:?}");
+            clean(data);
+        }
     }
 
     #[test]

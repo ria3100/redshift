@@ -114,6 +114,10 @@ From the top: two tabs, the list of the chosen one, and a bar at the bottom. The
   selected session selects the next one that the sidebar shows, round again, as deleting does; never one in a closed
   list, an archived or a snoozed one. While commands run there, the
   item is called Archive and Stop Commands, and so is the button after a merge.
+- After either, a note says so for 5 s, with Undo (`PutAway.swift`), above the bar at the bottom of the sidebar: over no row, in both
+  tabs and beside the schedules. That commands and terminals were stopped and do not come
+  back stands beside it in the text color, and is never cut off. While the sidebar is hidden, the note floats in the lower left of the chat, on
+  reading glass over the composer. Once undone it goes, unless some had changed: then it says how many stayed.
 - **Project headers** have the full path as the tooltip, and count the inactive sessions too while folded.
   A small spinner before the plus, "Checking worktrees", stands there while the question about removing the project takes
   longer than usual; Remove Project… and the project in File > Remove Project are off meanwhile. A schedule whose sessions are to be deleted shows the same after its
