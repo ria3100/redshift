@@ -9,6 +9,8 @@ import DesignSystem
 import RedshiftUIBridge
 import SwiftUI
 
+private let logHeight: CGFloat = 320
+
 @Observable
 final class PullModel {
     private(set) var snapshot: PullSnapshot
@@ -132,7 +134,17 @@ private struct PullPageView: View {
 
     var body: some View {
         heading
+        if let news = page.news {
+            HStack(spacing: Spacing.standard) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .stateColor(.waits)
+                    .frame(width: Sizing.icon)
+                    .accessibilityHidden(true)
+                Text(news.title).textRole(.body)
+            }
+        }
         standing
+        if !page.others.isEmpty { others }
         if !page.opinions.isEmpty || page.moreOpinions {
             section(L10n.pullReviewers) {
                 ForEach(page.opinions.indices, id: \.self) { index in
@@ -172,6 +184,29 @@ private struct PullPageView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             note(L10n.pullBy(author: name(page.author), base: page.base, head: page.head)).textSelection(.enabled)
+        }
+    }
+
+    private var others: some View {
+        section(L10n.pullOthers) {
+            ForEach(page.others.indices, id: \.self) { index in
+                let other = page.others[index]
+                let about = "#\(other.number) " + other.title
+                HStack(spacing: Spacing.standard) {
+                    VStack(alignment: .leading, spacing: Spacing.tight) {
+                        Text(verbatim: about).textRole(.body).lineLimit(1).help(about)
+                        note(L10n.pullInto(base: other.base, repository: other.repository)).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Button(L10n.pullChoose) {
+                        send(.choosePull(session: session, repository: other.repository, number: other.number))
+                    }
+                    .buttonStyle(.normal)
+                    .disabled(!page.canChoose)
+                    .help(page.canChoose ? L10n.pullChooseHelp : L10n.pullChooseWatched)
+                    .accessibilityLabel(L10n.pullChoose + ", " + about)
+                }
+            }
         }
     }
 
@@ -215,6 +250,43 @@ private struct PullPageView: View {
     }
 
     private func check(_ check: PullCheck) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.standard) {
+            line(check)
+            if let log = check.log { self.log(log, of: check) }
+        }
+    }
+
+    @ViewBuilder
+    private func log(_ log: PullLog, of check: PullCheck) -> some View {
+        switch log {
+        case .reading:
+            HStack(spacing: Spacing.standard) {
+                ProgressView().controlSize(.small)
+                note(L10n.pullLogReading)
+            }
+            .accessibilityElement(children: .combine)
+        case let .read(text, cut):
+            if text.isEmpty { note(L10n.pullLogEmpty) } else {
+                ScrollView {
+                    Text(verbatim: text)
+                        .codeText()
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Spacing.medium)
+                }
+                .defaultScrollAnchor(.bottom)
+                .frame(maxHeight: logHeight)
+                .surface(.card, in: RoundedRectangle.rounded(Radius.panel))
+                .accessibilityLabel(L10n.pullLogOf(name: check.name))
+            }
+            if cut { note(L10n.pullLogCut) }
+        case let .failed(trouble):
+            note([trouble.title, trouble.said].compactMap(\.self).joined(separator: "\n"))
+        }
+    }
+
+    private func line(_ check: PullCheck) -> some View {
         HStack(spacing: Spacing.standard) {
             Image(systemName: check.state.look?.symbol ?? "circle")
                 .stateColor(check.meaning)
@@ -224,6 +296,11 @@ private struct PullPageView: View {
             Text(verbatim: check.name).textRole(.body).lineLimit(1).truncationMode(.middle).help(check.name)
             if check.required { Badge(L10n.pullRequired) }
             Spacer(minLength: 0)
+            if check.hasLog, let address = check.page {
+                IconButton(check.log == nil ? L10n.pullLogShow(name: check.name) : L10n.pullLogHide(name: check.name), symbol: "text.alignleft") {
+                    send(.toggleCheckLog(session: session, page: address))
+                }
+            }
             if let address = check.page {
                 IconButton(L10n.pullCheckOpen(name: check.name), symbol: "arrow.up.right.square", tooltip: address) {
                     send(.openCheck(session: session, page: address))
@@ -379,6 +456,15 @@ extension MergeNote {
         case .noPermission: L10n.pullNoPermission
         case .queue: L10n.pullQueue
         case .mergesItself: L10n.pullAuto
+        }
+    }
+}
+
+extension PullNews {
+    fileprivate var title: String {
+        switch self {
+        case let .commits(count): L10n.pullNews(count: Int(count))
+        case .unclear: L10n.pullNewsUnclear
         }
     }
 }

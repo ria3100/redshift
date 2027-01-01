@@ -16,7 +16,7 @@ use redshift_protocol::message::ToScreen;
 use super::screen::{Screen, ScreenId};
 use super::{State, refresh_soon, with};
 use crate::github::gh;
-use crate::pull::{Comment, Content, Looked, look};
+use crate::pull::{Comment, Content, Looked, View, log, look};
 use crate::snapshot::pull::PullShown;
 use crate::watch::MOST_BYTES;
 
@@ -82,17 +82,68 @@ impl State {
         }
     }
 
+    /// The screen is about to show something else. What it showed until now is not new any more.
+    pub(super) fn leave_pull(&mut self, at: ScreenId) {
+        let shown = self.screens.get(at).filter(|screen| shows_pull(screen));
+        if let Some(session) = shown.and_then(|screen| screen.selected.clone()) {
+            self.pull_views.saw(&session);
+        }
+    }
+
+    pub(super) fn toggle_check_log(&mut self, session: String, page: String) {
+        let Some((pull, job)) = self.pull_views.toggle_log(&session, &page) else {
+            return;
+        };
+        crate::work::spawn(move || {
+            let folder = std::env::temp_dir();
+            let read = log::read(&mut |args| gh(&folder, args, log::MOST_BYTES), &pull, &job);
+            on_main(move || {
+                with(|state| state.pull_views.heard_log(&session, &page, read));
+                refresh_soon();
+            });
+        });
+    }
+
+    /// The watch says which pull request its branch has.
+    fn watches_pull(&self, session: &str) -> bool {
+        let branch = (self.lives.get(session))
+            .and_then(|live| live.publish.local.as_ref())
+            .map(|local| &local.branch);
+        (self.watch(session)).is_some_and(|watch| Some(&watch.branch) == branch)
+    }
+
+    /// Goes by another pull request of the same branch from now on, as if it had been found.
+    pub(super) fn choose_pull(&mut self, session: &str, repository: &str, number: u32) {
+        let content = self.pull_views.content(session);
+        let mut others = content.into_iter().flat_map(|content| &content.others);
+        let is_there = others.any(|it| it.repository == repository && it.number == number);
+        let live = self.lives.get(session);
+        let shown = live.and_then(|live| live.publish.pull_ref());
+        let (Some(shown), true, false) = (shown, is_there, self.watches_pull(session)) else {
+            return;
+        };
+        let chosen = PullRef {
+            repository: repository.to_owned(),
+            number,
+            ..shown
+        };
+        let entry = self.workspace.session_mut(session);
+        if entry.is_some_and(|entry| entry.pulls.remember(chosen)) {
+            self.save_workspace();
+            self.read_publish(session);
+        }
+    }
+
     /// Without what is in it while the panel is closed.
     pub(super) fn pull_shown(&self, screen: &Screen) -> PullShown {
         let shown = |session: &Session| {
             let live = self.lives.get(&session.id)?;
             let pull = live.publish.pull_ref();
-            let number = pull.as_ref().map(|pull| pull.number);
             if !shows_pull(screen) {
                 return Some(PullShown {
                     session: Some(session.id.clone()),
-                    number,
-                    loading: number.is_some(),
+                    loading: pull.is_some(),
+                    pull,
                     ..PullShown::default()
                 });
             }
@@ -107,12 +158,15 @@ impl State {
                     .is_some_and(|pull| self.pull_views.rests(&pull.host, Instant::now()));
             Some(PullShown {
                 session: Some(session.id.clone()),
-                number,
                 loading: has_nothing && !rests && (pull.is_some() || live.publish.is_awaited()),
                 rests,
                 content,
                 trouble: trouble.cloned(),
                 resolve: (steps.into_iter()).find(|item| item.step == Step::ResolveConflicts),
+                news: view.and_then(View::news),
+                log: view.and_then(View::log).cloned(),
+                is_watched: self.watches_pull(&session.id),
+                pull,
             })
         };
         let selected = screen.selected.as_deref();
@@ -169,7 +223,8 @@ mod tests {
 
     use redshift_git::Publication;
     use redshift_protocol::contract::{
-        ChecksState, FoldReason, MergeStanding, PullSnapshot, StateMeaning, TroubleKind,
+        ChecksState, FoldReason, MergeStanding, PullLog, PullNews, PullSnapshot, StateMeaning,
+        TroubleKind,
     };
     use redshift_protocol::message::Snapshot;
     use serde_json::{Value, json};
@@ -270,6 +325,115 @@ mod tests {
         let written = page.talks[1].comments[0].written;
         assert_eq!(written, Some(1_798_934_400.0));
         assert_eq!(page.meaning, StateMeaning::Done);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    impl State {
+        /// The panel knows of another pull request from the same branch.
+        pub(in crate::controller) fn show_other_pull(&mut self, session: &str, number: u32) {
+            let pull = self.lives[session].publish.pull_ref().unwrap();
+            self.pull_views.begin(session, &pull, Instant::now());
+            self.pull_looked(session, &pull, looked(&with_other(number)));
+        }
+    }
+
+    fn with_other(number: u32) -> Value {
+        let mut content = plain();
+        content["headRef"]["associatedPullRequests"] = list(&[json!({
+            "number": number, "title": "Same for 1.x", "baseRefName": "1.x",
+            "repository": {"nameWithOwner": "o/r"},
+        })]);
+        content
+    }
+
+    #[test]
+    fn other_pull_requests_show_and_cannot_be_chosen_during_a_watch() {
+        let (mut state, data) = showing(&with_other(13));
+        let page = snapshot(&state).page.unwrap();
+        let other = &page.others[0];
+        assert_eq!((other.number, &*other.base), (13, "1.x"));
+        assert!(page.can_choose);
+        let watch = state.lives["a"].publish.watch().unwrap();
+        state.workspace.session_mut("a").unwrap().begin_watch(watch);
+        assert!(!snapshot(&state).page.unwrap().can_choose);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn commits_are_new_until_the_user_has_looked() {
+        let mut before = plain();
+        before["headRefOid"] = "c1".into();
+        let (mut state, data) = showing(&before);
+        let news = |state: &State| snapshot(state).page.unwrap().news;
+        assert_eq!(news(&state), None);
+        let pull = state.lives["a"].publish.pull_ref().unwrap();
+        state.pull_looked("a", &pull, looked(&plain()));
+        assert_eq!(news(&state), Some(PullNews::Commits { count: 1 }));
+        state.pull_looked("a", &pull, looked(&plain()));
+        assert!(news(&state).is_some(), "it is still open");
+        state.leave_pull(AT);
+        assert_eq!(news(&state), None);
+
+        let mut rewritten = plain();
+        rewritten["headRefOid"] = "c3".into();
+        rewritten["commits"] = list(&[json!({"commit": {"oid": "c3"}})]);
+        state.pull_looked("a", &pull, looked(&rewritten));
+        assert_eq!(news(&state), Some(PullNews::Unclear));
+        state.screens.get_mut(AT).unwrap().panel = None;
+        state.leave_pull(AT);
+        state.screens.get_mut(AT).unwrap().panel = Some(SidePanel::Pull);
+        assert!(news(&state).is_some(), "nobody saw it in a closed panel");
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn the_log_of_one_check_shows_at_a_time() {
+        let page = |job: u32| format!("https://github.com/o/r/actions/runs/1/job/{job}");
+        let failed = |job: u32| {
+            let mut check = check(&format!("test {job}"), "FAILURE", false);
+            check["detailsUrl"] = page(job).into();
+            check
+        };
+        let elsewhere = check("lint", "FAILURE", false);
+        let content = with_checks(plain(), &[failed(1), failed(2), elsewhere]);
+        let (mut state, data) = showing(&content);
+        let logs = |state: &State| {
+            let checks = snapshot(state).page.unwrap().checks.into_iter();
+            checks.map(|it| (it.has_log, it.log)).collect::<Vec<_>>()
+        };
+        assert_eq!(logs(&state), [(false, None), (true, None), (true, None)]);
+
+        let views = &mut state.pull_views;
+        assert!(views.toggle_log("a", "https://ci.example/1").is_none());
+        assert_eq!(views.toggle_log("a", &page(1)).unwrap().1, "1");
+        assert_eq!(views.toggle_log("a", &page(2)).unwrap().1, "2");
+        let read = |text: &str| {
+            Ok(log::Excerpt {
+                text: text.to_owned(),
+                is_cut: false,
+            })
+        };
+        views.heard_log("a", &page(1), read("old"));
+        assert_eq!(
+            logs(&state)[1..],
+            [(true, None), (true, Some(PullLog::Reading))]
+        );
+        state.pull_views.heard_log("a", &page(2), read("new"));
+        let shown = PullLog::Read {
+            text: "new".into(),
+            cut: false,
+        };
+        assert_eq!(logs(&state)[2].1, Some(shown));
+        assert!(state.pull_views.toggle_log("a", &page(2)).is_none());
+        assert!(logs(&state).iter().all(|(_, log)| log.is_none()));
+
+        assert!(state.pull_views.toggle_log("a", &page(2)).is_some());
+        let pull = state.lives["a"].publish.pull_ref().unwrap();
+        // It ran again.
+        let again = with_checks(plain(), &[failed(3)]);
+        state.pull_looked("a", &pull, looked(&again));
+        state.pull_looked("a", &pull, looked(&content));
+        assert!(logs(&state).iter().all(|(_, log)| log.is_none()));
         let _ = std::fs::remove_dir_all(data);
     }
 

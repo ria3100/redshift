@@ -7,93 +7,143 @@
 use std::cmp::Reverse;
 use std::rc::Rc;
 
-use redshift_core::pull::{Hurdle, Standing};
+use redshift_core::pull::{Hurdle, PullRef, Standing};
 use redshift_core::watch::Ended;
 use redshift_protocol::contract::{
-    ChecksState, FoldReason, MergeHurdle, MergeNote, MergeStanding, PullCheck, PullComment,
-    PullCommit, PullOpinion, PullPage, PullSnapshot, PullState, PullTalk, PullWords, StateMeaning,
-    StepItem,
+    ChecksState, FoldReason, MergeHurdle, MergeNote, MergeStanding, OtherPull, PullCheck,
+    PullComment, PullCommit, PullLog, PullNews, PullOpinion, PullPage, PullSnapshot, PullState,
+    PullTalk, PullWords, StateMeaning, StepItem,
 };
 
 use super::{checks_state, pull_meaning, trouble_item};
 use crate::checks::Check;
 use crate::github::Trouble;
-use crate::pull::{Comment, Content, Opinion, Summary, Thread, Words, seconds_of};
+use crate::pull::log::{Log, job_of};
+use crate::pull::{Comment, Content, News, Opinion, Summary, Thread, Words, seconds_of};
 
 /// All that the panel depends on. It is cheap to compare, as what is the same is the same `Rc`.
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct PullShown {
     pub(crate) session: Option<String>,
-    pub(crate) number: Option<u32>,
+    pub(crate) pull: Option<PullRef>,
     pub(crate) loading: bool,
     pub(crate) rests: bool,
     pub(crate) content: Option<Rc<Content>>,
     pub(crate) trouble: Option<Trouble>,
     pub(crate) resolve: Option<StepItem>,
+    pub(crate) news: Option<News>,
+    pub(crate) log: Option<(String, Log)>,
+    pub(crate) is_watched: bool,
 }
 
 impl PullShown {
     pub(crate) fn snapshot(&self) -> PullSnapshot {
         PullSnapshot {
             session: self.session.clone(),
-            number: self.number,
+            number: self.pull.as_ref().map(|pull| pull.number),
             loading: self.loading,
             rests: self.rests,
-            page: (self.content.as_deref()).map(|content| page(content, self.resolve.clone())),
+            page: (self.content.as_deref()).map(|content| self.page(content)),
             trouble: self.trouble.as_ref().map(trouble_item),
         }
     }
-}
 
-fn page(content: &Content, resolve: Option<StepItem>) -> PullPage {
-    let summary = &content.summary;
-    let (standing, meaning, hurdles) = standing(summary.merging.standing());
-    let mut talks: Vec<(&str, PullTalk)> = (content.threads.items.iter().map(thread))
-        .chain(content.comments.items.iter().map(remark))
-        .collect();
-    talks.sort_by_key(|(last, _)| Reverse(*last));
-    PullPage {
-        number: summary.number,
-        title: summary.title.clone(),
-        state: match standing {
-            MergeStanding::Merged => PullState::Merged,
-            MergeStanding::Closed => PullState::Closed,
-            MergeStanding::Draft => PullState::Draft,
-            _ => PullState::Open,
-        },
-        author: summary.author.clone(),
-        head: summary.head.clone(),
-        base: summary.base.clone(),
-        resolve: resolve.filter(|_| matches!(standing, MergeStanding::Conflicts)),
-        notes: match standing {
-            MergeStanding::Merged | MergeStanding::Closed => Vec::new(),
-            _ => notes(summary),
-        },
-        standing,
-        meaning,
-        hurdles,
-        opinions: (summary.opinions.items.iter())
-            .map(|(reviewer, opinion)| PullOpinion {
-                reviewer: reviewer.clone(),
-                approved: *opinion == Opinion::Approved,
-            })
-            .collect(),
-        more_opinions: summary.opinions.is_cut,
-        description: words(&content.description),
-        checks: summary.checks.items.iter().map(check).collect(),
-        more_checks: summary.checks.is_cut,
-        unread_failures: u32::try_from(summary.unread_failures).unwrap_or(u32::MAX),
-        commits: (content.commits.items.iter())
-            .map(|commit| PullCommit {
-                id: commit.id.clone(),
-                title: commit.title.clone(),
-                author: commit.author.clone(),
-                written: seconds_of(&commit.written),
-            })
-            .collect(),
-        more_commits: content.commits.is_cut,
-        more_talks: content.threads.is_cut || content.comments.is_cut,
-        talks: talks.into_iter().map(|(_, talk)| talk).collect(),
+    fn page(&self, content: &Content) -> PullPage {
+        let summary = &content.summary;
+        let (standing, meaning, hurdles) = standing(summary.merging.standing());
+        let mut talks: Vec<(&str, PullTalk)> = (content.threads.items.iter().map(thread))
+            .chain(content.comments.items.iter().map(remark))
+            .collect();
+        talks.sort_by_key(|(last, _)| Reverse(*last));
+        PullPage {
+            number: summary.number,
+            title: summary.title.clone(),
+            state: match standing {
+                MergeStanding::Merged => PullState::Merged,
+                MergeStanding::Closed => PullState::Closed,
+                MergeStanding::Draft => PullState::Draft,
+                _ => PullState::Open,
+            },
+            author: summary.author.clone(),
+            head: summary.head.clone(),
+            base: summary.base.clone(),
+            resolve: self
+                .resolve
+                .clone()
+                .filter(|_| matches!(standing, MergeStanding::Conflicts)),
+            notes: match standing {
+                MergeStanding::Merged | MergeStanding::Closed => Vec::new(),
+                _ => notes(summary),
+            },
+            standing,
+            meaning,
+            hurdles,
+            opinions: (summary.opinions.items.iter())
+                .map(|(reviewer, opinion)| PullOpinion {
+                    reviewer: reviewer.clone(),
+                    approved: *opinion == Opinion::Approved,
+                })
+                .collect(),
+            more_opinions: summary.opinions.is_cut,
+            news: self.news.map(|news| match news {
+                News::Commits(count) => PullNews::Commits {
+                    count: u32::try_from(count).unwrap_or(u32::MAX),
+                },
+                News::Unclear => PullNews::Unclear,
+            }),
+            others: (content.others.iter())
+                .map(|other| OtherPull {
+                    number: other.number,
+                    title: other.title.clone(),
+                    base: other.base.clone(),
+                    repository: other.repository.clone(),
+                })
+                .collect(),
+            can_choose: !self.is_watched,
+            description: words(&content.description),
+            checks: (summary.checks.items.iter())
+                .map(|one| self.check(one))
+                .collect(),
+            more_checks: summary.checks.is_cut,
+            unread_failures: u32::try_from(summary.unread_failures).unwrap_or(u32::MAX),
+            commits: (content.commits.items.iter())
+                .map(|commit| PullCommit {
+                    id: commit.id.clone(),
+                    title: commit.title.clone(),
+                    author: commit.author.clone(),
+                    written: seconds_of(&commit.written),
+                })
+                .collect(),
+            more_commits: content.commits.is_cut,
+            more_talks: content.threads.is_cut || content.comments.is_cut,
+            talks: talks.into_iter().map(|(_, talk)| talk).collect(),
+        }
+    }
+
+    fn check(&self, check: &Check) -> PullCheck {
+        let state = checks_state(Some(check.outcome));
+        let log = self.log.as_ref().filter(|(page, _)| *page == check.url);
+        PullCheck {
+            name: check.name.clone(),
+            meaning: match state {
+                ChecksState::Pending => StateMeaning::Working,
+                _ => pull_meaning(&PullState::Open, &state, false),
+            },
+            state,
+            required: check.required,
+            page: Some(check.url.clone()).filter(|page| !page.is_empty()),
+            has_log: (self.pull.as_ref()).is_some_and(|pull| job_of(check, pull).is_some()),
+            log: log.map(|(_, log)| match log {
+                Log::Reading => PullLog::Reading,
+                Log::Read(excerpt) => PullLog::Read {
+                    text: excerpt.text.clone(),
+                    cut: excerpt.is_cut,
+                },
+                Log::Failed(trouble) => PullLog::Failed {
+                    trouble: trouble_item(trouble),
+                },
+            }),
+        }
     }
 }
 
@@ -139,20 +189,6 @@ fn notes(summary: &Summary) -> Vec<MergeNote> {
     ];
     let notes = notes.into_iter().filter(|(applies, _)| *applies);
     notes.map(|(_, note)| note).collect()
-}
-
-fn check(check: &Check) -> PullCheck {
-    let state = checks_state(Some(check.outcome));
-    PullCheck {
-        name: check.name.clone(),
-        meaning: match state {
-            ChecksState::Pending => StateMeaning::Working,
-            _ => pull_meaning(&PullState::Open, &state, false),
-        },
-        state,
-        required: check.required,
-        page: Some(check.url.clone()).filter(|page| !page.is_empty()),
-    }
 }
 
 /// With the time of what was said there last.

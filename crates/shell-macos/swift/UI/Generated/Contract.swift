@@ -468,6 +468,9 @@ nonisolated public struct PullPage: Codable, Hashable, Sendable {
     public var resolve: StepItem?
     public var opinions: [PullOpinion]
     public var moreOpinions: Bool
+    public var news: PullNews?
+    public var others: [OtherPull]
+    public var canChoose: Bool
     public var description: PullWords
     public var checks: [PullCheck]
     public var moreChecks: Bool
@@ -477,7 +480,7 @@ nonisolated public struct PullPage: Codable, Hashable, Sendable {
     public var talks: [PullTalk]
     public var moreTalks: Bool
 
-    public init(number: UInt32, title: String, state: PullState, author: String, head: String, base: String, standing: MergeStanding, meaning: StateMeaning, hurdles: [MergeHurdle], notes: [MergeNote], resolve: StepItem?, opinions: [PullOpinion], moreOpinions: Bool, description: PullWords, checks: [PullCheck], moreChecks: Bool, unreadFailures: UInt32, commits: [PullCommit], moreCommits: Bool, talks: [PullTalk], moreTalks: Bool) {
+    public init(number: UInt32, title: String, state: PullState, author: String, head: String, base: String, standing: MergeStanding, meaning: StateMeaning, hurdles: [MergeHurdle], notes: [MergeNote], resolve: StepItem?, opinions: [PullOpinion], moreOpinions: Bool, news: PullNews?, others: [OtherPull], canChoose: Bool, description: PullWords, checks: [PullCheck], moreChecks: Bool, unreadFailures: UInt32, commits: [PullCommit], moreCommits: Bool, talks: [PullTalk], moreTalks: Bool) {
         self.number = number
         self.title = title
         self.state = state
@@ -491,6 +494,9 @@ nonisolated public struct PullPage: Codable, Hashable, Sendable {
         self.resolve = resolve
         self.opinions = opinions
         self.moreOpinions = moreOpinions
+        self.news = news
+        self.others = others
+        self.canChoose = canChoose
         self.description = description
         self.checks = checks
         self.moreChecks = moreChecks
@@ -530,13 +536,31 @@ nonisolated public struct PullCheck: Codable, Hashable, Sendable {
     public var meaning: StateMeaning
     public var required: Bool
     public var page: String?
+    public var hasLog: Bool
+    public var log: PullLog?
 
-    public init(name: String, state: ChecksState, meaning: StateMeaning, required: Bool, page: String?) {
+    public init(name: String, state: ChecksState, meaning: StateMeaning, required: Bool, page: String?, hasLog: Bool, log: PullLog?) {
         self.name = name
         self.state = state
         self.meaning = meaning
         self.required = required
         self.page = page
+        self.hasLog = hasLog
+        self.log = log
+    }
+}
+
+nonisolated public struct OtherPull: Codable, Hashable, Sendable {
+    public var number: UInt32
+    public var title: String
+    public var base: String
+    public var repository: String
+
+    public init(number: UInt32, title: String, base: String, repository: String) {
+        self.number = number
+        self.title = title
+        self.base = base
+        self.repository = repository
     }
 }
 
@@ -3288,6 +3312,77 @@ nonisolated public enum FoldReason: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public enum PullNews: Codable, Hashable, Sendable {
+    case commits(count: UInt32)
+    case unclear
+
+    private enum CodingKeys: String, CodingKey {
+        case type, count
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "commits":
+            self = .commits(count: try container.decode(UInt32.self, forKey: .count))
+        case "unclear":
+            self = .unclear
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .commits(count):
+            try container.encode("commits", forKey: .type)
+            try container.encode(count, forKey: .count)
+        case .unclear:
+            try container.encode("unclear", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum PullLog: Codable, Hashable, Sendable {
+    case reading
+    case read(text: String, cut: Bool)
+    case failed(trouble: GithubTrouble)
+
+    private enum CodingKeys: String, CodingKey {
+        case type, cut, text, trouble
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "reading":
+            self = .reading
+        case "read":
+            self = .read(text: try container.decode(String.self, forKey: .text), cut: try container.decode(Bool.self, forKey: .cut))
+        case "failed":
+            self = .failed(trouble: try container.decode(GithubTrouble.self, forKey: .trouble))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .reading:
+            try container.encode("reading", forKey: .type)
+        case let .read(text, cut):
+            try container.encode("read", forKey: .type)
+            try container.encode(text, forKey: .text)
+            try container.encode(cut, forKey: .cut)
+        case let .failed(trouble):
+            try container.encode("failed", forKey: .type)
+            try container.encode(trouble, forKey: .trouble)
+        }
+    }
+}
+
 nonisolated public enum ChecksState: Codable, Hashable, Sendable {
     case none
     case pending
@@ -5055,6 +5150,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case openPull(session: String)
     case openCheck(session: String, page: String)
     case openPullComment(session: String, comment: String)
+    case toggleCheckLog(session: String, page: String)
+    case choosePull(session: String, repository: String, number: UInt32)
     case togglePull
     case setWatch(session: String, on: Bool)
     case resumeWatch(session: String)
@@ -5100,7 +5197,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case unknown
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, at, body, bot, choice, cleanup, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, number, of, on, operation, operations, own, page, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
+        case type, address, agent, answers, approval, at, body, bot, choice, cleanup, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, number, of, on, operation, operations, own, page, pages, path, paths, place, project, pull, query, redo, remark, repository, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -5326,6 +5423,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .openCheck(session: try container.decode(String.self, forKey: .session), page: try container.decode(String.self, forKey: .page))
         case "openPullComment":
             self = .openPullComment(session: try container.decode(String.self, forKey: .session), comment: try container.decode(String.self, forKey: .comment))
+        case "toggleCheckLog":
+            self = .toggleCheckLog(session: try container.decode(String.self, forKey: .session), page: try container.decode(String.self, forKey: .page))
+        case "choosePull":
+            self = .choosePull(session: try container.decode(String.self, forKey: .session), repository: try container.decode(String.self, forKey: .repository), number: try container.decode(UInt32.self, forKey: .number))
         case "togglePull":
             self = .togglePull
         case "setWatch":
@@ -5847,6 +5948,15 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("openPullComment", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(comment, forKey: .comment)
+        case let .toggleCheckLog(session, page):
+            try container.encode("toggleCheckLog", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(page, forKey: .page)
+        case let .choosePull(session, repository, number):
+            try container.encode("choosePull", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(repository, forKey: .repository)
+            try container.encode(number, forKey: .number)
         case .togglePull:
             try container.encode("togglePull", forKey: .type)
         case let .setWatch(session, on):

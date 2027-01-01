@@ -55,6 +55,11 @@
         "chooseProjectFolder": {
           "project": "text"
         },
+        "choosePull": {
+          "number": "u32",
+          "repository": "text",
+          "session": "text"
+        },
         "closeBotSheet": {
           "sheet": "text"
         },
@@ -532,6 +537,10 @@
           "schedule": "text"
         },
         "toggleChanges": {},
+        "toggleCheckLog": {
+          "page": "text",
+          "session": "text"
+        },
         "togglePull": {},
         "toggleSidebar": {},
         "toggleTerminal": {},
@@ -1636,6 +1645,14 @@
     "OptionKey": {
       "names": ["isMeta", "types"]
     },
+    "OtherPull": {
+      "fields": {
+        "base": "text",
+        "number": "u32",
+        "repository": "text",
+        "title": "text"
+      }
+    },
     "Outcome": {
       "oneOf": {
         "asks": {
@@ -1727,6 +1744,8 @@
     },
     "PullCheck": {
       "fields": {
+        "hasLog": "bool",
+        "log": "PullLog?",
         "meaning": "StateMeaning",
         "name": "text",
         "page": "text?",
@@ -1762,6 +1781,26 @@
         "title": "text"
       }
     },
+    "PullLog": {
+      "oneOf": {
+        "failed": {
+          "trouble": "GithubTrouble"
+        },
+        "read": {
+          "cut": "bool",
+          "text": "text"
+        },
+        "reading": {}
+      }
+    },
+    "PullNews": {
+      "oneOf": {
+        "commits": {
+          "count": "u32"
+        },
+        "unclear": {}
+      }
+    },
     "PullOpinion": {
       "fields": {
         "approved": "bool",
@@ -1772,6 +1811,7 @@
       "fields": {
         "author": "text",
         "base": "text",
+        "canChoose": "bool",
         "checks": "[PullCheck]",
         "commits": "[PullCommit]",
         "description": "PullWords",
@@ -1782,9 +1822,11 @@
         "moreCommits": "bool",
         "moreOpinions": "bool",
         "moreTalks": "bool",
+        "news": "PullNews?",
         "notes": "[MergeNote]",
         "number": "u32",
         "opinions": "[PullOpinion]",
+        "others": "[OtherPull]",
         "resolve": "StepItem?",
         "standing": "MergeStanding",
         "state": "PullState",

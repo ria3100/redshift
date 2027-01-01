@@ -617,7 +617,7 @@ impl State {
         if let Some((is_open, pull)) = pull
             && let Some(sent) = self.sent(at)
             && pull != sent.pull
-            && (is_open || (&pull.session, pull.number) != (&sent.pull.session, sent.pull.number))
+            && (is_open || (&pull.session, &pull.pull) != (&sent.pull.session, &sent.pull.pull))
         {
             sent.pull = pull.clone();
             let snapshot = self.made_for(at, |_| pull.snapshot());

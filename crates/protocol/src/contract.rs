@@ -336,6 +336,12 @@ redshift_shape::contract! {
         resolve: Option<StepItem>,
         opinions: Vec<PullOpinion>,
         more_opinions: bool,
+        /// The commits since the user looked last.
+        news: Option<PullNews>,
+        /// Open ones from the same branch.
+        others: Vec<OtherPull>,
+        /// Not while this one is watched.
+        can_choose: bool,
         description: PullWords,
         /// The worst first.
         checks: Vec<PullCheck>,
@@ -370,6 +376,17 @@ redshift_shape::contract! {
         required: bool,
         /// Its address, if it has a page.
         page: Option<String>,
+        has_log: bool,
+        /// If the user opened it.
+        log: Option<PullLog>,
+    }
+
+    struct OtherPull {
+        number: u32,
+        title: String,
+        base: String,
+        /// As in `owner/name`.
+        repository: String,
     }
 
     struct PullCommit {
@@ -1485,6 +1502,19 @@ redshift_shape::contract! {
 
     enum FoldReason { Resolved, Outdated, Hidden }
 
+    enum PullNews {
+        Commits { count: u32 },
+        /// The commits are others, or too many came to tell.
+        Unclear,
+    }
+
+    enum PullLog {
+        Reading,
+        /// The lines up to the last error.
+        Read { text: String, cut: bool },
+        Failed { trouble: GithubTrouble },
+    }
+
     /// `Held` is for checks that were cancelled or wait for a person.
     enum ChecksState { None, Pending, Passed, Held, Failed }
 
@@ -1943,6 +1973,10 @@ redshift_shape::contract! {
         OpenCheck { session: String, page: String },
         /// In the browser.
         OpenPullComment { session: String, comment: String },
+        /// Shows the log of the check with that page in place of another one, or hides it.
+        ToggleCheckLog { session: String, page: String },
+        /// Shows another pull request of the same branch from now on.
+        ChoosePull { session: String, repository: String, number: u32 },
         TogglePull,
         /// Begins or ends watching the session's pull request.
         SetWatch { session: String, on: bool },

@@ -10,7 +10,7 @@ use crate::github::tests::output;
 const LIMITED: &str = "gh: API rate limit exceeded";
 const NO_NETWORK: &str = "error connecting to api.github.com";
 
-fn pull_ref(number: u32) -> PullRef {
+pub(crate) fn pull_ref(number: u32) -> PullRef {
     PullRef {
         host: "github.com".to_owned(),
         repository: "o/r".to_owned(),
@@ -50,6 +50,7 @@ pub(crate) fn plain() -> Value {
         "number": 1, "title": "Add a shop", "url": "https://github.com/o/r/pull/1", "body": "Why",
         "state": "OPEN", "isDraft": false, "isCrossRepository": false,
         "headRefName": "work", "headRefOid": "c2", "baseRefName": "main",
+        "headRef": {"associatedPullRequests": list(&[])},
         "mergeStateStatus": "CLEAN", "reviewDecision": null, "isMergeQueueEnabled": false,
         "author": {"login": "alice"}, "headRepositoryOwner": {"login": "o"},
         "autoMergeRequest": null, "baseRepository": {"viewerPermission": "WRITE"},
@@ -107,6 +108,26 @@ fn one_question_brings_everything() {
     let commits = content.commits.items.iter();
     let commits: Vec<_> = commits.map(|c| (&*c.title, &*c.author)).collect();
     assert_eq!(commits, [("Two", "Bob B."), ("One", "alice")]);
+}
+
+#[test]
+fn others_of_the_branch_are_told_apart_by_number_and_repository() {
+    let other = |number: u32, repository: &str| {
+        json!({"number": number, "title": "Same\u{202E}", "baseRefName": "1.x",
+            "repository": {"nameWithOwner": repository}})
+    };
+    let mut pull = plain();
+    pull["headRef"]["associatedPullRequests"] =
+        list(&[other(1, "o/r"), other(2, "o/r"), other(1, "fork/r")]);
+    let others = read(&pull).others;
+    let found: Vec<_> = others
+        .iter()
+        .map(|it| (it.number, &*it.repository))
+        .collect();
+    assert_eq!(found, [(2, "o/r"), (1, "fork/r")]);
+    assert_eq!(others[0].title, "Same⟨U+202E⟩");
+    pull["headRef"] = Value::Null;
+    assert_eq!(read(&pull).others, [], "the branch is gone");
 }
 
 #[test]
@@ -572,7 +593,7 @@ fn real_pulls_can_be_read() {
         println!(
             "{repository}#{number}: {took:?}, {:?}, checks {} (cut {}, unread failures {}), \
              commits {} (cut {}), threads {} (cut {}), comments {} (cut {}), texts {} KB, \
-             texts cut {}",
+             texts cut {}, others {}",
             summary.merging.standing(),
             summary.checks.items.len(),
             summary.checks.is_cut,
@@ -585,6 +606,18 @@ fn real_pulls_can_be_read() {
             content.comments.is_cut,
             (texts + content.description.text.len()) / 1024,
             comments().filter(|c| c.words.is_cut).count(),
+            content.others.len(),
         );
+        let mut checks = summary.checks.items.iter();
+        if let Some(job) = checks.find_map(|check| super::log::job_of(check, &pull)) {
+            let began = Instant::now();
+            let log = super::log::read(
+                &mut |args| crate::github::gh(&folder, args, super::log::MOST_BYTES),
+                &pull,
+                job,
+            );
+            let log = log.map(|log| (log.text.lines().count(), log.is_cut));
+            println!("  log of {job}: {:?}, {log:?}", began.elapsed());
+        }
     }
 }

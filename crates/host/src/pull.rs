@@ -24,6 +24,10 @@ use crate::checks::{self, Check, Outcome, one_line};
 use crate::github::{Output, Trouble};
 use crate::watch::{RESERVE, invalid, is_cut, nodes, text};
 
+pub(crate) mod log;
+
+use self::log::{Excerpt, Log};
+
 /// Between two looks at one pull request.
 const INTERVAL: Duration = Duration::from_secs(30);
 /// The same while GitHub finds out whether it can be merged, for so many looks.
@@ -93,6 +97,9 @@ fn question(number: u32) -> String {
           repository(owner: $owner, name: $name) {{ pullRequest(number: {number}) {{
             {summary}
             body
+            headRef {{ associatedPullRequests(first: 20, states: OPEN) {{ nodes {{
+              number title baseRefName repository {{ nameWithOwner }}
+            }} }} }}
             commits(last: 50) {{ totalCount nodes {{ commit {{
               oid messageHeadline committedDate author {{ name user {{ login }} }}
             }} }} }}
@@ -186,6 +193,16 @@ pub(crate) struct Commit {
     pub(crate) written: String,
 }
 
+/// Another pull request from the same branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Other {
+    pub(crate) number: u32,
+    pub(crate) title: String,
+    pub(crate) base: String,
+    /// As in `owner/name`.
+    pub(crate) repository: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Content {
     pub(crate) summary: Summary,
@@ -196,6 +213,8 @@ pub(crate) struct Content {
     pub(crate) threads: Listed<Thread>,
     /// Comments on the whole, and what reviews say besides their threads, the latest last.
     pub(crate) comments: Listed<Comment>,
+    /// Open ones from the same branch.
+    pub(crate) others: Vec<Other>,
 }
 
 pub(crate) struct Looked {
@@ -256,12 +275,13 @@ fn gaps(answer: &Value) -> BTreeSet<&str> {
 }
 
 /// Fields that say nothing about merging.
-const APART: [&str; 9] = [
+const APART: [&str; 10] = [
     "title",
     "url",
     "body",
     "author",
     "headRepositoryOwner",
+    "headRef",
     "commits",
     "reviewThreads",
     "reviews",
@@ -472,7 +492,12 @@ impl Content {
             .map(|comment| Comment::read(comment, &mut room))
             .collect();
         comments.reverse();
+        let others = nodes(&pull["headRef"]["associatedPullRequests"]);
+        let others = others
+            .filter_map(Other::read)
+            .filter(|other| other.number != summary.number || !other.is_in(&pull["url"]));
         Ok(Self {
+            others: others.collect(),
             summary,
             description,
             commits: Listed {
@@ -488,6 +513,23 @@ impl Content {
                 is_cut: is_cut("comments") || is_cut("reviews"),
             },
         })
+    }
+}
+
+impl Other {
+    fn read(pull: &Value) -> Option<Self> {
+        let number = pull["number"].as_u64()?;
+        Some(Self {
+            number: u32::try_from(number).ok()?,
+            title: label(&pull["title"]),
+            base: label(&pull["baseRefName"]),
+            repository: pull["repository"]["nameWithOwner"].as_str()?.to_owned(),
+        })
+    }
+
+    /// Whether the pull request at `address` is in the same repository.
+    fn is_in(&self, address: &Value) -> bool {
+        text(address).contains(&format!("/{}/pull/", self.repository))
     }
 }
 
@@ -608,6 +650,18 @@ pub(crate) struct View {
     failures: u32,
     /// Looks in a row at which GitHub was still finding out.
     checking: u32,
+    /// The commit that the user saw last.
+    seen: Option<String>,
+    /// That of one check, by its address, as long as it is open.
+    log: Option<(String, Log)>,
+}
+
+/// What came since the user looked last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum News {
+    Commits(usize),
+    /// The commits are others, or too many came to tell.
+    Unclear,
 }
 
 impl View {
@@ -620,7 +674,23 @@ impl View {
             is_asking: false,
             failures: 0,
             checking: 0,
+            seen: None,
+            log: None,
         }
+    }
+
+    pub(crate) fn log(&self) -> Option<&(String, Log)> {
+        self.log.as_ref()
+    }
+
+    pub(crate) fn news(&self) -> Option<News> {
+        let (seen, content) = (self.seen.as_ref()?, self.content.as_ref()?);
+        if *seen == content.summary.commit {
+            return None;
+        }
+        let commits = &content.commits.items;
+        let newer = commits.iter().position(|commit| commit.id == *seen);
+        Some(newer.map_or(News::Unclear, News::Commits))
     }
 
     fn is_of(&self, pull: &PullRef) -> bool {
@@ -650,6 +720,11 @@ impl View {
         let mut wait = match looked.result {
             Ok(content) => {
                 let standing = content.summary.merging.standing();
+                let seen = &mut self.seen;
+                seen.get_or_insert_with(|| content.summary.commit.clone());
+                let checks = &content.summary.checks.items;
+                self.log
+                    .take_if(|(page, _)| !checks.iter().any(|check| check.url == *page));
                 // What is the same stays the one that the screens have.
                 if self.content.as_deref() != Some(&content) {
                     self.content = Some(Rc::new(content));
@@ -737,6 +812,40 @@ impl Views {
 
     pub(crate) fn forget(&mut self, session: &str) {
         self.views.remove(session);
+    }
+
+    /// The user looked at all that there is, and looks at something else now.
+    pub(crate) fn saw(&mut self, session: &str) {
+        if let Some(view) = self.views.get_mut(session)
+            && let Some(content) = &view.content
+        {
+            view.seen = Some(content.summary.commit.clone());
+        }
+    }
+
+    /// Opens the log of the check with this address in place of any other, or closes it. Returns
+    /// what to read, which is told with `heard_log`.
+    pub(crate) fn toggle_log(&mut self, session: &str, page: &str) -> Option<(PullRef, String)> {
+        let view = self.views.get_mut(session)?;
+        if view.log.take_if(|(open, _)| open == page).is_some() {
+            return None;
+        }
+        let checks = &view.content.as_ref()?.summary.checks.items;
+        let check = checks.iter().find(|check| check.url == page)?;
+        let job = log::job_of(check, &view.pull)?.to_owned();
+        view.log = Some((page.to_owned(), Log::Reading));
+        Some((view.pull.clone(), job))
+    }
+
+    /// Ignores a log that was closed meanwhile.
+    pub(crate) fn heard_log(&mut self, session: &str, page: &str, read: Result<Excerpt, Trouble>) {
+        let log = self.views.get_mut(session).and_then(|it| it.log.as_mut());
+        if let Some((_, log)) = log.filter(|(open, _)| open == page) {
+            *log = match read {
+                Ok(excerpt) => Log::Read(Rc::new(excerpt)),
+                Err(trouble) => Log::Failed(trouble),
+            };
+        }
     }
 }
 

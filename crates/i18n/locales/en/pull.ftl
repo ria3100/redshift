@@ -67,3 +67,20 @@ pull-commits =
         [one] { $count } commit
        *[other] { $count } commits
     }
+pull-others = Other open pull requests of this branch
+pull-into = Into { $base } · { $repository }
+pull-choose = Show This One
+pull-choose-help = The panel, the button at the top and the comparison with the base go by it from now on
+pull-choose-watched = Stop watching the pull request first
+pull-log-show = Show the log of { $name }
+pull-log-hide = Hide the log of { $name }
+pull-log-of = Log of { $name }
+pull-log-reading = Reading the log…
+pull-log-empty = The log is empty
+pull-log-cut = The lines up to the last error. All of it is on GitHub.
+pull-news-unclear = The commits changed since you last looked
+pull-news =
+    { $count ->
+        [one] { $count } new commit since you last looked
+       *[other] { $count } new commits since you last looked
+    }

@@ -564,6 +564,9 @@ pub fn set_sidebar_shown(at: ScreenId, shown: bool) {
 
 pub fn set_panel(at: ScreenId, panel: Option<SidePanel>) {
     with(|state| {
+        if panel != Some(SidePanel::Pull) {
+            state.leave_pull(at);
+        }
         if let Some(screen) = state.screens.get_mut(at) {
             screen.panel = panel;
         }
@@ -1146,6 +1149,12 @@ impl State {
                 }
                 self.read_publish(&session);
             }
+            Action::ToggleCheckLog { session, page } => self.toggle_check_log(session, page),
+            Action::ChoosePull {
+                session,
+                repository,
+                number,
+            } => self.choose_pull(&session, &repository, number),
             Action::ListBranches { session, query } => self.list_branches(at, &session, query),
             Action::SetStart { session, start } => self.set_start(at, &session, &start),
             Action::DeleteComment { session, id } => {
@@ -1338,6 +1347,9 @@ impl State {
 
     fn select(&mut self, at: ScreenId, session: &str) {
         if self.workspace.session(session).is_some() {
+            if self.screens.selected(at) != Some(session) {
+                self.leave_pull(at);
+            }
             self.workspace.select(session);
             if let Some(screen) = self.screens.get_mut(at) {
                 screen.selected = Some(session.to_owned());
@@ -1735,7 +1747,8 @@ impl State {
         if !old && !is_watched && live.activity() == Activity::Idle {
             live.publish.expects_new = false;
         }
-        let found = live.publish.pull_ref();
+        // What is old may be from before the user chose another one. It is read again.
+        let found = live.publish.pull_ref().filter(|_| !old);
         let entry = self.workspace.session_mut(session);
         if let (Some(entry), Some(found)) = (entry, found)
             && entry.pulls.remember(found)

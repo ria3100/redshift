@@ -677,6 +677,37 @@ mod tests {
     }
 
     #[test]
+    fn another_open_pull_request_can_be_chosen() {
+        let both = Hub::new(&[(12, "work", "OPEN"), (13, "work", "OPEN")]);
+        let mut desk = Desk::new();
+        desk.read(&Hub::new(&[(12, "work", "OPEN")]));
+        desk.state.show_other_pull("a", 13);
+        let folder = desk.state.folder("a").unwrap();
+        let publish = &mut desk.state.lives.get_mut("a").unwrap().publish;
+        // So that choosing does not ask GitHub itself.
+        assert!(publish.begin(&folder));
+
+        desk.state.choose_pull("a", "o/r", 14);
+        desk.state.choose_pull("a", "o/other", 13);
+        assert_eq!(desk.session().pulls.on("work").unwrap().number, 12);
+        desk.watch();
+        desk.state.choose_pull("a", "o/r", 13);
+        assert_eq!(desk.session().pulls.on("work").unwrap().number, 12);
+        desk.session().end_watch();
+
+        desk.state.choose_pull("a", "o/r", 13);
+        desk.state.remember_pull("a", true);
+        let chosen = desk.session().pulls.on("work").unwrap().number;
+        assert_eq!(chosen, 13, "an answer from before does not undo it");
+        desk.state.lives.get_mut("a").unwrap().publish = Publish::default();
+        desk.read(&both);
+        assert_eq!(desk.shown(), Some(13));
+        desk.restart();
+        desk.read(&both);
+        assert_eq!(desk.shown(), Some(13));
+    }
+
+    #[test]
     fn a_session_saved_without_a_pull_request_finds_it_by_the_branch() {
         let mut desk = Desk::new();
         let saved = serde_json::to_string(desk.session()).unwrap();

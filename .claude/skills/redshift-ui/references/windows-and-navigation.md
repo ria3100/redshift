@@ -334,6 +334,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   stays under a line that says so.
 - A push to the default branch, with or without a commit, is asked about every time, with the branch and the remote. Return
   is Cancel.
+  Under the title a line says how many commits came since the user looked last. Other open pull requests from the same
+  branch stand before the reviewers, each with a button that makes it the branch's own, off with the reason in its tooltip
+  during a watch. A failed check that ran in GitHub Actions has a button that shows the end of its log under it, in a card
+  with a height of its own that begins at its end; one at a time.
 - When GitHub cannot be asked, a button with an orange triangle and "GitHub" stands where the pull request would. It opens a
   popover that says why, with the commands to copy as in the settings (`SetupGuide`), and Check Again.
 - While the agent works, a commit, a push with it and a pull request put what they ask into the queue, and are off while
