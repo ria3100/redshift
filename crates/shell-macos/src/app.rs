@@ -300,6 +300,11 @@ define_class!(
             choose(self.mtm(), item);
         }
 
+        #[unsafe(method(sendNextQueued:))]
+        fn send_next_queued(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
         #[unsafe(method(resumeQueue:))]
         fn resume_queue(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);

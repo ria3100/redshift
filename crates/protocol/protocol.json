@@ -1976,6 +1976,7 @@
         "merged": "u32?",
         "offersWatch": "bool",
         "operations": "[Named]",
+        "nextQueued": "text?",
         "project": "text",
         "pushesItself": "bool",
         "queueAwaitsReset": "bool",

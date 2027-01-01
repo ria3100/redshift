@@ -188,6 +188,8 @@ redshift_shape::contract! {
             is_stopping: bool,
             can_force_stop: bool,
             has_queue_on_hold: bool,
+            /// The first message that waits, if it can be said now without a word on what the agent asks.
+            next_queued: Option<String>,
             /// It goes on only after the usage limit is reset.
             queue_awaits_reset: bool,
             /// It goes on by itself after the usage limit or asks whether to, and the user can say no.

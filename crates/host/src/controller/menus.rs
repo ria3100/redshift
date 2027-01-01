@@ -57,6 +57,13 @@ impl State {
         }
     }
 
+    fn next_queued(&self, session: &Session, activity: Activity) -> Option<String> {
+        // Saying something may deny what waits for the user, which is only done where it is read.
+        let can_send = activity != Activity::NeedsApproval && self.can_send_queued(&session.id);
+        let first = session.queue.items().first().filter(|_| can_send);
+        first.map(|message| message.id.clone())
+    }
+
     fn menus_of(&self, screen: &Screen, session: &Session) -> Selected {
         let id = session.id.as_str();
         let live = self.lives.get(id);
@@ -79,6 +86,7 @@ impl State {
             is_stopping: live.is_some_and(Live::is_stopping),
             can_force_stop: live.is_some_and(Live::can_force_stop),
             has_queue_on_hold: matches!(queue, QueueState::OnHold | QueueState::AtLimit),
+            next_queued: self.next_queued(session, activity),
             queue_awaits_reset: queue == QueueState::AtLimit,
             can_decline_resume: limit.as_ref().is_some_and(|item| item.can_cancel),
             limit_offer: limit.as_ref().and_then(|item| item.offer.clone()),

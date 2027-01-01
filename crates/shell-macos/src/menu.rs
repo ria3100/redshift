@@ -29,7 +29,7 @@ thread_local! {
 
 /// What the items are for, by the action that each sends. Without those of a [`List`], which have
 /// theirs with them.
-fn commands() -> [(Sel, Command); 60] {
+fn commands() -> [(Sel, Command); 61] {
     [
         (sel!(openSettings:), Command::OpenSettings),
         (sel!(quitAndStop:), Command::QuitAndStop),
@@ -51,6 +51,7 @@ fn commands() -> [(Sel, Command); 60] {
         (sel!(previousSession:), Command::PreviousSession),
         (sel!(stopSession:), Command::Stop),
         (sel!(resumeQueue:), Command::ResumeQueue),
+        (sel!(sendNextQueued:), Command::SendNextQueued),
         (sel!(resumeAfterLimit:), Command::ResumeAfterLimit),
         (sel!(tryAtLimit:), Command::TryAtLimit),
         (sel!(continueCutOff:), Command::ContinueCutOff),
@@ -421,6 +422,7 @@ fn session_entries() -> Entry {
             item(tr!("delegation-continue-menu"), sel!(continueRequest:)),
             Entry::List(tr!("errand-show-menu"), List::Errands),
             item(tr!("menu-resume-queue"), sel!(resumeQueue:)),
+            item(tr!("menu-send-next-queued"), sel!(sendNextQueued:)),
             item(tr!("chat-continue"), sel!(continueCutOff:)),
             item(tr!("limit-book"), sel!(resumeAfterLimit:)),
             item(tr!("limit-try-now"), sel!(tryAtLimit:)),

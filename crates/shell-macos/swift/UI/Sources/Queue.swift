@@ -76,7 +76,10 @@ struct QueueList: View {
                     .accessibilityLabel(item.files.joined(separator: ", "))
             }
             Spacer(minLength: Spacing.standard)
-            if state != .lost { IconButton(denies ? L10n.chatSendDeny : L10n.queueSendNow, symbol: "arrow.up") { sendNow(item) }.disabled(!canSend) }
+            if state != .lost {
+                let label = denies ? L10n.chatSendDeny : L10n.queueSendNow
+                IconButton(label, symbol: "arrow.up", tooltip: !denies && item.id == items.first?.id ? Shortcut.sendNextQueued.after(label) : nil) { sendNow(item) }.disabled(!canSend)
+            }
             IconButton(L10n.queueEdit, symbol: "pencil", tooltip: item.id == items.last?.id ? Shortcut.editLastQueued.after(L10n.queueEdit) : nil) { edit(item) }
             IconButton(L10n.queueRemove, symbol: "xmark") { remove(item) }
         }

@@ -44,6 +44,7 @@ pub enum Command {
     StopWorker,
     ContinueRequest,
     ResumeQueue,
+    SendNextQueued,
     ContinueCutOff,
     ResumeAfterLimit,
     DeclineResume,
@@ -374,6 +375,7 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         Command::ResumeQueue => {
             return Item::enabled(selected.has_queue_on_hold).titled(queue_title(selected));
         }
+        Command::SendNextQueued => selected.next_queued.is_some() && !seen.guard.is_composing(),
         Command::ContinueCutOff => selected.can_continue,
         Command::ResumeAfterLimit => {
             return Item::enabled(selected.limit_offer.is_some()).titled(limit_title(selected));
@@ -483,6 +485,16 @@ fn run_title(selected: &Selected) -> String {
     }
 }
 
+/// Denies nothing: what the agent may have come to ask meanwhile was not read.
+fn send_next_queued(selected: &Selected) -> Vec<Action> {
+    let send = |id: &String| Action::SendQueued {
+        session: selected.session.clone(),
+        id: id.clone(),
+        denies: Vec::new(),
+    };
+    selected.next_queued.iter().map(send).collect()
+}
+
 impl Command {
     /// Its result is in the window, which may be closed.
     pub fn shows_window(&self) -> bool {
@@ -565,6 +577,7 @@ impl Command {
             }
             Self::ContinueRequest => Action::ContinueRequest { session },
             Self::ResumeQueue => Action::ResumeQueue { session },
+            Self::SendNextQueued => return send_next_queued(selected),
             Self::ContinueCutOff => Action::ContinueCutOff { session },
             Self::ResumeAfterLimit => Action::ResumeAfterLimit { session },
             Self::DeclineResume => Action::CancelResume { session },
@@ -692,13 +705,13 @@ impl Command {
 mod tests {
     use std::time::Duration;
 
-    use redshift_protocol::contract::{ApprovalKey, EffortItem, ModelItem};
+    use redshift_protocol::contract::{ApprovalKey, ComposePlace, EffortItem, ModelItem};
     use redshift_protocol::message::AgentOption;
     use serde_json::json;
 
     use super::*;
 
-    fn all() -> [Command; 61] {
+    fn all() -> [Command; 62] {
         [
             Command::OpenLicenses,
             Command::OpenSettings,
@@ -725,6 +738,7 @@ mod tests {
             Command::StopWorker,
             Command::ContinueRequest,
             Command::ResumeQueue,
+            Command::SendNextQueued,
             Command::ContinueCutOff,
             Command::ResumeAfterLimit,
             Command::TryAtLimit,
@@ -918,7 +932,7 @@ mod tests {
     #[test]
     fn each_thing_that_the_session_can_do_enables_its_commands() {
         type Case = (fn(&mut Selected), &'static [Command]);
-        let cases: [Case; 42] = [
+        let cases: [Case; 43] = [
             (|_| {}, &[]),
             (
                 |it| it.can_find = true,
@@ -944,6 +958,10 @@ mod tests {
             (|it| it.redo = Some(RedoKind::Undo), &[Command::LeaveRedo]),
             (|it| it.offers_watch = true, &[Command::DeclineWatch]),
             (|it| it.merged = Some(3), &[Command::KeepInList]),
+            (
+                |it| it.next_queued = Some("q".into()),
+                &[Command::SendNextQueued],
+            ),
             (
                 |it| it.limit_offer = Some(LimitOffer::AfterReset),
                 &[Command::ResumeAfterLimit],
@@ -1245,6 +1263,24 @@ mod tests {
     }
 
     #[test]
+    fn the_first_queued_message_is_sent_without_denying_or_composing() {
+        let mut trial = Trial::with(|it| {
+            it.session = "s".into();
+            it.next_queued = Some("q".into());
+        });
+        let sends = json!({ "type": "sendQueued", "session": "s", "id": "q", "denies": [] });
+        assert_eq!(acts(&Command::SendNextQueued, &trial.menus), [sends]);
+        for place in [ComposePlace::Message, ComposePlace::Comment] {
+            for on in [true, false] {
+                let spot = ("s".to_owned(), place);
+                trial.guard.compose(spot, on, Instant::now());
+                let can_send = trial.item(&Command::SendNextQueued).is_enabled;
+                assert_eq!(can_send, !on, "{place:?}");
+            }
+        }
+    }
+
+    #[test]
     fn commands_run_and_stop_by_their_ids() {
         let trial = Trial::with(|it| {
             it.session = "s".into();
@@ -1272,6 +1308,7 @@ mod tests {
             it.runs = vec!["1".into()];
             it.worker = Some("e".into());
             it.merged = Some(3);
+            it.next_queued = Some("q".into());
         });
         let mut silent = Vec::new();
         let mut done = Vec::new();

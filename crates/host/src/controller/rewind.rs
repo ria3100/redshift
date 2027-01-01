@@ -848,7 +848,9 @@ mod tests {
         });
         let can_send = |state: &State| {
             let screen = state.screens.get(ScreenId::WINDOW).unwrap();
-            state.chat(screen).can_send_queued
+            let next = state.menus(screen).selected.unwrap().next_queued;
+            assert_eq!(next.is_some(), state.chat(screen).can_send_queued);
+            next.is_some()
         };
         assert!(can_send(&state));
         let entry = state.workspace.session_mut("a").unwrap();

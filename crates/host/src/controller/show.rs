@@ -703,6 +703,7 @@ mod tests {
 
     use redshift_agent::{Approval, Inquiry};
     use redshift_core::agent::AgentId;
+    use redshift_core::queue::Queued;
     use redshift_core::timeline::{Item, Timeline, ToolKind};
 
     use super::super::question::About;
@@ -888,6 +889,37 @@ mod tests {
         assert_eq!(waiting(&state), left, "nobody could see the last one");
         let queue = &state.workspace.session("a").unwrap().queue;
         assert_eq!(queue.items().len(), 2, "both messages wait for the turn");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_queued_message_goes_by_a_shortcut_only_while_nothing_is_asked() {
+        let (mut state, data) = with_sessions();
+        let queue = &mut state.workspace.session_mut("a").unwrap().queue;
+        for id in ["first", "second"] {
+            queue.push(Queued {
+                id: id.into(),
+                text: id.into(),
+                mentions: Vec::new(),
+                attachments: Vec::new(),
+                asks: None,
+            });
+        }
+        let next = |state: &State| {
+            let menus = state.menus(state.screens.get(AT).unwrap());
+            menus.selected.unwrap().next_queued
+        };
+        assert_eq!(next(&state).as_deref(), Some("first"));
+        for (approvals, questions) in [(&["x"][..], &[][..]), (&[], &["p"])] {
+            ask(&mut state, approvals, questions);
+            assert_eq!(next(&state), None);
+            let exchange = &mut state.lives.get_mut("a").unwrap().exchange;
+            exchange.approvals.clear();
+            exchange.inquiries.clear();
+            assert!(next(&state).is_some());
+        }
+        state.workspace.session_mut("a").unwrap().lose_talk(0);
+        assert_eq!(next(&state), None, "only a new conversation goes on");
         std::fs::remove_dir_all(data).unwrap();
     }
 

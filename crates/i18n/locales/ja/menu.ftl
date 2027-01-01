@@ -38,6 +38,7 @@ menu-rename-session = 名前を変更…
 menu-stop = 停止
 menu-resume-queue = 保留中のメッセージを再開
 menu-resume-queue-later = 保留中のメッセージをリセット後に再開
+menu-send-next-queued = 送信待ちの先頭を今すぐ送る
 menu-delete-session = セッションを削除…
 menu-nothing-listed = 選べる項目はありません
 menu-numbered = { $name }（{ $number }）

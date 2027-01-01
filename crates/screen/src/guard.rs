@@ -171,6 +171,10 @@ impl Guard {
         self.begin_or_end(spot, now);
     }
 
+    pub fn is_composing(&self) -> bool {
+        self.composed.is_some()
+    }
+
     fn begin_or_end(&mut self, spot: Spot, now: Instant) {
         if self.written.contains(&spot) || self.composed.as_ref() == Some(&spot) {
             self.begun.entry(spot).or_insert(now);
