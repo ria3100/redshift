@@ -21,6 +21,7 @@ use crate::operation::Operation;
 use crate::pull::Pulls;
 use crate::queue::{Queue, Saying};
 use crate::rewind::{Cut, Halfway};
+use crate::schedule::BotRef;
 use crate::settings::Defaults;
 use crate::watch::{News, Watch};
 
@@ -83,6 +84,18 @@ pub struct KnownBot {
     /// The mark of the content that the user agreed to.
     pub agreed: Option<String>,
     pub look: Option<Look>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<BotAgent>,
+}
+
+/// What the user chose for a bot to work with. It is kept on this Mac, never with the bot's files:
+/// another Mac may not have the agent, and what comes with a repository must not choose one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotAgent {
+    pub agent: AgentId,
+    /// `None` is what the agent's new sessions begin with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +192,8 @@ impl Mode {
 pub struct OwnBot {
     pub folder: String,
     pub look: Look,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<BotAgent>,
 }
 
 /// An agent with standing instructions.
@@ -200,6 +215,15 @@ pub enum Worker {
     Bot(String),
     /// A copy of a bot of the project.
     ProjectBot(Bot),
+}
+
+impl Worker {
+    pub fn bot(&self) -> BotRef {
+        match self {
+            Self::Bot(folder) => BotRef::Own(folder.clone()),
+            Self::ProjectBot(bot) => BotRef::Project(bot.id.clone()),
+        }
+    }
 }
 
 #[expect(
@@ -541,6 +565,13 @@ impl Session {
         self.bot.is_some() || self.project_bot.is_some()
     }
 
+    /// The bot that works in it.
+    pub fn bot_ref(&self) -> Option<BotRef> {
+        let of_project = self.project_bot.as_ref();
+        let of_project = of_project.map(|bot| BotRef::Project(bot.id.clone()));
+        of_project.or_else(|| self.bot.clone().map(BotRef::Own))
+    }
+
     fn set_worker(&mut self, worker: Option<Worker>) {
         (self.bot, self.project_bot) = match worker {
             Some(Worker::Bot(folder)) => (Some(folder), None),
@@ -566,12 +597,13 @@ impl Session {
         } else {
             defaults(Some(&self.agent))
         };
-        if self.agent != of_agent.agent {
+        let is_other = self.agent != of_agent.agent;
+        if is_other {
             self.agent = of_agent.agent.clone();
             self.conversation = self.agent.new_conversation();
         }
-        // How much it thinks is a choice for that model.
-        if self.model == began.model && self.effort == began.effort {
+        // A model is one of its agent, and how much it thinks is a choice for that model.
+        if is_other || (self.model == began.model && self.effort == began.effort) {
             self.model.clone_from(&of_agent.model);
             self.effort.clone_from(&of_agent.effort);
         }
@@ -724,6 +756,15 @@ impl Workspace {
             .or_else(|| self.projects.first())
     }
 
+    /// The sessions of the project that a new one can come up as, each with its bot.
+    pub fn bots_of_blank(&self, project: &str) -> Vec<(String, Option<BotRef>)> {
+        let sessions = self.sessions.iter();
+        let blank = sessions.filter(|entry| entry.project == project && entry.title.is_empty());
+        blank
+            .map(|entry| (entry.id.clone(), entry.bot_ref()))
+            .collect()
+    }
+
     /// Selects a new session in `project`, or one there that nothing was said in yet and that `reuse`
     /// allows. It begins with `defaults`, which are asked for an agent or, without one, for the
     /// agent of new sessions. Without `worker` and `place`, one that stays as it is keeps its own;
@@ -808,13 +849,25 @@ impl Workspace {
     }
 
     /// Adds one of the user's own bots, or changes how it looks.
-    pub fn keep_bot(&mut self, folder: &str, look: Look) {
+    pub fn keep_bot(&mut self, folder: &str, look: Look, agent: Option<BotAgent>) {
         match self.own_bots.iter_mut().find(|bot| bot.folder == folder) {
-            Some(bot) => bot.look = look,
+            Some(bot) => (bot.look, bot.agent) = (look, agent),
             None => self.own_bots.push(OwnBot {
                 folder: folder.to_owned(),
                 look,
+                agent,
             }),
+        }
+    }
+
+    /// What the user chose for the bot to work with.
+    pub fn agent_of_bot(&self, project: &str, bot: &BotRef) -> Option<&BotAgent> {
+        match bot {
+            BotRef::Own(folder) => {
+                let mut own = self.own_bots.iter();
+                own.find(|bot| bot.folder == *folder)?.agent.as_ref()
+            }
+            BotRef::Project(folder) => self.project(project)?.bots.get(folder)?.agent.as_ref(),
         }
     }
 
@@ -1010,7 +1063,7 @@ mod tests {
         let renewed = |change| again(change, Reuse::Renewed);
         assert_eq!(renewed(|_| {}), (new(None), true, 1));
         let (has, ..) = renewed(|session| session.effort = None);
-        assert_eq!((has.model, has.effort), (Some("old".into()), None));
+        assert_eq!(has, new(None), "the model is none of the other agent");
         let (has, ..) = renewed(|session| session.mode = Mode::Auto);
         assert_eq!((has.mode, has.agent), (Mode::Auto, AgentId::Antigravity));
         let (has, ..) = renewed(|session| session.mode = Mode::Full);
@@ -1309,11 +1362,19 @@ mod tests {
     fn sessions_go_on_without_a_bot_that_is_removed() {
         let mut workspace = Workspace::default();
         let project = workspace.add_project(Path::new("/shop"));
-        workspace.keep_bot("A", Look::default());
+        workspace.keep_bot("A", Look::default(), None);
         let id = workspace
             .begin(&project, Some(Worker::Bot("A".into())), Place::Folder, 0)
             .unwrap();
+        let agent = BotAgent {
+            agent: AgentId::Antigravity,
+            model: None,
+        };
+        workspace.keep_bot("A", Look::default(), Some(agent.clone()));
+        let bot = BotRef::Own("A".into());
+        assert_eq!(workspace.agent_of_bot(&project, &bot), Some(&agent));
         workspace.remove_bot("A");
+        assert_eq!(workspace.agent_of_bot(&project, &bot), None);
         assert_eq!(workspace.session(&id).unwrap().bot, None);
         assert_eq!(workspace.own_bots, []);
     }

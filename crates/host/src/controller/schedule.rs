@@ -706,7 +706,7 @@ impl State {
     }
 
     /// What the user has to do before the agent can be used.
-    fn agent_problem(&self, id: &AgentId) -> Option<String> {
+    pub(super) fn agent_problem(&self, id: &AgentId) -> Option<String> {
         let agent = agent_name(id);
         let state = match self.agents.found(id).map(FoundAgent::standing)? {
             None => tr!("agent-state-missing"),
@@ -1582,8 +1582,8 @@ fn ground(folder: PathBuf) -> Ground {
     }
 }
 
-/// Why the agent cannot be that of a schedule with a bot.
-fn bot_problem(id: &AgentId) -> Option<String> {
+/// Why no bot can work with the agent.
+pub(super) fn bot_problem(id: &AgentId) -> Option<String> {
     let state = || tr!("agent-state-no-bots");
     (!can_be_bot(id)).then(|| tr!("agent-state-named", agent = agent_name(id), state = state()))
 }

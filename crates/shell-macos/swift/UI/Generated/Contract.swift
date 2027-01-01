@@ -63,8 +63,9 @@ nonisolated public struct BotSheet: Codable, Hashable, Sendable {
     public var files: [String]
     public var shown: UInt32
     public var text: String
+    public var agent: BotAgent?
 
-    public init(id: String, purpose: BotSheetPurpose, project: String?, mark: String, bot: BotItem, body: String, path: String, files: [String], shown: UInt32, text: String) {
+    public init(id: String, purpose: BotSheetPurpose, project: String?, mark: String, bot: BotItem, body: String, path: String, files: [String], shown: UInt32, text: String, agent: BotAgent?) {
         self.id = id
         self.purpose = purpose
         self.project = project
@@ -75,6 +76,31 @@ nonisolated public struct BotSheet: Codable, Hashable, Sendable {
         self.files = files
         self.shown = shown
         self.text = text
+        self.agent = agent
+    }
+}
+
+nonisolated public struct BotAgent: Codable, Hashable, Sendable {
+    public var agent: String
+    public var model: String?
+
+    public init(agent: String, model: String?) {
+        self.agent = agent
+        self.model = model
+    }
+}
+
+nonisolated public struct BotAgentItem: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var problem: String?
+    public var models: [ModelItem]
+
+    public init(id: String, name: String, problem: String?, models: [ModelItem]) {
+        self.id = id
+        self.name = name
+        self.problem = problem
+        self.models = models
     }
 }
 
@@ -214,6 +240,7 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var project: String?
     public var botSheet: BotSheet?
     public var botSaved: BotSaved?
+    public var botAgents: [BotAgentItem]
     public var place: SidebarPlace
     public var scheduleTrouble: Bool
     public var schedules: ScheduleList?
@@ -223,12 +250,13 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var attention: [String]
     public var selected: String?
 
-    public init(bots: [BotEntry], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, place: SidebarPlace, scheduleTrouble: Bool, schedules: ScheduleList?, scheduleSheet: ScheduleSheet?, scheduleHistory: ScheduleHistory?, projects: [ProjectItem], attention: [String], selected: String?) {
+    public init(bots: [BotEntry], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, botAgents: [BotAgentItem], place: SidebarPlace, scheduleTrouble: Bool, schedules: ScheduleList?, scheduleSheet: ScheduleSheet?, scheduleHistory: ScheduleHistory?, projects: [ProjectItem], attention: [String], selected: String?) {
         self.bots = bots
         self.botsFolder = botsFolder
         self.project = project
         self.botSheet = botSheet
         self.botSaved = botSaved
+        self.botAgents = botAgents
         self.place = place
         self.scheduleTrouble = scheduleTrouble
         self.schedules = schedules
@@ -5063,7 +5091,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case agreeToBot(sheet: String)
     case closeBotSheet(sheet: String)
     case editBot(project: String?, bot: String)
-    case saveBot(draft: String, project: String?, bot: String?, mark: String?, name: String, body: String, symbol: BotSymbol)
+    case saveBot(draft: String, project: String?, bot: String?, mark: String?, name: String, body: String, symbol: BotSymbol, agent: BotAgent?)
     case deleteBot(project: String?, bot: String)
     case revealBot(project: String?, bot: String)
     case showMemory(project: String?, bot: String)
@@ -5250,7 +5278,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case "editBot":
             self = .editBot(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decode(String.self, forKey: .bot))
         case "saveBot":
-            self = .saveBot(draft: try container.decode(String.self, forKey: .draft), project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot), mark: try container.decodeIfPresent(String.self, forKey: .mark), name: try container.decode(String.self, forKey: .name), body: try container.decode(String.self, forKey: .body), symbol: try container.decode(BotSymbol.self, forKey: .symbol))
+            self = .saveBot(draft: try container.decode(String.self, forKey: .draft), project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot), mark: try container.decodeIfPresent(String.self, forKey: .mark), name: try container.decode(String.self, forKey: .name), body: try container.decode(String.self, forKey: .body), symbol: try container.decode(BotSymbol.self, forKey: .symbol), agent: try container.decodeIfPresent(BotAgent.self, forKey: .agent))
         case "deleteBot":
             self = .deleteBot(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decode(String.self, forKey: .bot))
         case "revealBot":
@@ -5598,7 +5626,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("editBot", forKey: .type)
             try container.encodeIfPresent(project, forKey: .project)
             try container.encode(bot, forKey: .bot)
-        case let .saveBot(draft, project, bot, mark, name, body, symbol):
+        case let .saveBot(draft, project, bot, mark, name, body, symbol, agent):
             try container.encode("saveBot", forKey: .type)
             try container.encode(draft, forKey: .draft)
             try container.encodeIfPresent(project, forKey: .project)
@@ -5607,6 +5635,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(name, forKey: .name)
             try container.encode(body, forKey: .body)
             try container.encode(symbol, forKey: .symbol)
+            try container.encodeIfPresent(agent, forKey: .agent)
         case let .deleteBot(project, bot):
             try container.encode("deleteBot", forKey: .type)
             try container.encodeIfPresent(project, forKey: .project)

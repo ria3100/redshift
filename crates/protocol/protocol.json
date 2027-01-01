@@ -300,6 +300,7 @@
           "schedule": "text"
         },
         "saveBot": {
+          "agent": "BotAgent?",
           "body": "text",
           "bot": "text?",
           "draft": "text",
@@ -641,6 +642,20 @@
         "path": "text"
       }
     },
+    "BotAgent": {
+      "fields": {
+        "agent": "text",
+        "model": "text?"
+      }
+    },
+    "BotAgentItem": {
+      "fields": {
+        "id": "text",
+        "models": "[ModelItem]",
+        "name": "text",
+        "problem": "text?"
+      }
+    },
     "BotChoice": {
       "fields": {
         "folder": "text",
@@ -677,6 +692,7 @@
     },
     "BotSheet": {
       "fields": {
+        "agent": "BotAgent?",
         "body": "text",
         "bot": "BotItem",
         "files": "[text]",
@@ -1177,6 +1193,13 @@
         "hidden": {},
         "outdated": {},
         "resolved": {}
+      }
+    },
+    "FolderHolder": {
+      "fields": {
+        "session": "text",
+        "title": "text",
+        "why": "HolderState"
       }
     },
     "FolderHolder": {
@@ -2506,6 +2529,7 @@
     "SidebarSnapshot": {
       "fields": {
         "attention": "[text]",
+        "botAgents": "[BotAgentItem]",
         "botSaved": "BotSaved?",
         "botSheet": "BotSheet?",
         "bots": "[BotEntry]",

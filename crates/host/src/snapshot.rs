@@ -153,6 +153,7 @@ pub(crate) fn sidebar(
         project: project.map(|project| project.id.clone()),
         bot_sheet: screen.bot_sheet.as_ref().map(Sheet::item),
         bot_saved: screen.bot_saved.clone(),
+        bot_agents: Vec::new(),
         place: SidebarPlace::Sessions,
         schedule_trouble: false,
         schedules: None,
@@ -267,7 +268,7 @@ fn worker_models(agents: &Agents) -> Vec<WorkerModel> {
         .collect()
 }
 
-fn models(agent: Option<&dyn Agent>, offers: Option<&Offers>) -> Vec<ModelItem> {
+pub(crate) fn models(agent: Option<&dyn Agent>, offers: Option<&Offers>) -> Vec<ModelItem> {
     agent
         .and_then(Agent::models)
         .or_else(|| offers.map(|offers| offers.models.clone()))

@@ -69,7 +69,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   cancels.
 - The bot editor asks where a new bot is available: in all projects, or in this one, which makes a folder. If something was entered, Cancel and Esc ask
   as in the schedule editor (`asksToDiscard`). The first
-  paragraph of the instructions is the description, so it has no field. The editor stays open with the reason when the
+  paragraph of the instructions is the description, so it has no field. Agent is Not Set at first; the menu of models shows once one
+  is chosen. An agent that cannot be used is off with the reason, as in the schedule editor. For a bot of the project a line says that
+  this is set on this Mac only. The editor stays open with the reason when the
   file cannot be written.
 - **Memory** (`MemoryEditor`, on the chat, which is always there): the notes as text, a line each, and a menu for the
   topics when there are any. A topic is deleted when the sheet is saved, and until then that can be undone. What a

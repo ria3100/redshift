@@ -1398,19 +1398,35 @@ impl State {
                 Reuse::AsItIs
             }
         };
-        let has_bot = worker.is_some();
+        let bot = worker.as_ref().map(Worker::bot);
+        let with = (bot.as_ref())
+            .and_then(|bot| self.workspace.agent_of_bot(&project, bot))
+            .cloned();
+        if let Some(agent) = with
+            .as_ref()
+            .map(|with| &with.agent)
+            .filter(|id| !id.is_known())
+        {
+            let agent = snapshot::agent_name(agent);
+            let reason = || tr!("schedules-unknown-agent", agent = agent.clone());
+            self.tell_user(Some(at), || (tr!("bots-read-failed-title"), reason()));
+            return None;
+        }
         let of_agent = |agent: Option<&AgentId>| {
-            let chosen = agent.filter(|agent| !has_bot || can_be_bot(agent)).cloned();
-            agents.defaults(match chosen {
-                Some(agent) => agent,
-                None if has_bot => agents.first_bot(),
-                None => agents.first(),
-            })
+            let chosen = agent.filter(|agent| bot.is_none() || can_be_bot(agent));
+            match (chosen, &with) {
+                (Some(agent), _) => agents.defaults(agent.clone()),
+                (None, Some(with)) => agents.defaults_of_bot(with),
+                (None, None) if bot.is_some() => agents.defaults(agents.first_bot()),
+                (None, None) => agents.defaults(agents.first()),
+            }
         };
+        let before = self.workspace.bots_of_blank(&project);
         let new = self
             .workspace
             .new_session(&project, worker, place, of_agent, reuse, now())?;
-        self.find_agent_for_bot(&new);
+        let before = before.into_iter().find(|(session, _)| *session == new);
+        self.find_agent_for_bot(&new, before.and_then(|(_, bot)| bot).as_ref());
         // The commands offered may be those of another agent.
         self.screens.offer_nothing(&new);
         self.select(at, &new);
@@ -3172,6 +3188,7 @@ impl State {
         }
         sidebar.place = screen.place.clone();
         sidebar.schedule_trouble = self.has_schedule_trouble();
+        sidebar.bot_agents = self.bot_agents();
         sidebar.schedules = self.schedule_list(screen);
         sidebar.schedule_sheet = self.schedule_sheet(screen);
         sidebar.schedule_history = self.schedule_history(screen);

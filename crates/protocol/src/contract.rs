@@ -54,6 +54,23 @@ redshift_shape::contract! {
         files: Vec<String>,
         shown: u32,
         text: String,
+        agent: Option<BotAgent>,
+    }
+
+    /// What the user chose for a bot to work with.
+    struct BotAgent {
+        agent: String,
+        /// `None` is what the agent's new sessions begin with.
+        model: Option<String>,
+    }
+
+    /// An agent that can be chosen for a bot.
+    struct BotAgentItem {
+        id: String,
+        name: String,
+        /// Why it cannot be chosen.
+        problem: Option<String>,
+        models: Vec<ModelItem>,
     }
 
     /// What a bot remembers, for the user to edit.
@@ -154,6 +171,8 @@ redshift_shape::contract! {
         project: Option<String>,
         bot_sheet: Option<BotSheet>,
         bot_saved: Option<BotSaved>,
+        /// For the editor of a bot.
+        bot_agents: Vec<BotAgentItem>,
         /// What is shown beside the rail.
         place: SidebarPlace,
         /// Something keeps a schedule from running.
@@ -1819,7 +1838,7 @@ redshift_shape::contract! {
         /// A bot is one of the user's own without `project`.
         EditBot { project: Option<String>, bot: String },
         /// Makes a bot without `bot`. With it, `mark` is that of the content that was changed.
-        SaveBot { draft: String, project: Option<String>, bot: Option<String>, mark: Option<String>, name: String, body: String, symbol: BotSymbol },
+        SaveBot { draft: String, project: Option<String>, bot: Option<String>, mark: Option<String>, name: String, body: String, symbol: BotSymbol, agent: Option<BotAgent> },
         DeleteBot { project: Option<String>, bot: String },
         RevealBot { project: Option<String>, bot: String },
         ShowMemory { project: Option<String>, bot: String },

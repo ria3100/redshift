@@ -19,7 +19,7 @@ use redshift_core::schedule::BotRef;
 use redshift_core::store::Whose;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Notice};
-use redshift_core::workspace::{Bot, Look, Mode, Project, Session, Worker, Workspace};
+use redshift_core::workspace::{Bot, BotAgent, Look, Mode, Project, Session, Worker, Workspace};
 use redshift_os::{on_main, trash};
 
 use super::question::{About, is_with};
@@ -30,9 +30,10 @@ use crate::memory::{Edit, Memory, Page};
 use crate::profile;
 use crate::snapshot;
 use crate::work::spawn;
-use redshift_protocol::contract::Action;
+use redshift_i18n as i18n;
+use redshift_protocol::contract::{self, Action};
 use redshift_protocol::contract::{
-    BotItem, BotSaved, BotSheet, BotSheetPurpose, MemoryPage, MemorySheet,
+    BotItem, BotSaved, BotSheet, BotSheetPurpose, BotSymbol, MemoryPage, MemorySheet,
 };
 use redshift_protocol::message::ToScreen;
 
@@ -71,6 +72,8 @@ pub(crate) struct Sheet {
     project: Option<String>,
     folder: String,
     look: Look,
+    /// What the user chose for it to work with.
+    agent: Option<BotAgent>,
     read: Read,
     /// The file that is shown.
     shown: usize,
@@ -99,11 +102,35 @@ impl Sheet {
                 .collect(),
             shown: u32::try_from(self.shown).unwrap_or_default(),
             text: visible(text).into_owned(),
+            agent: self.agent.clone().map(|with| contract::BotAgent {
+                agent: with.agent.into(),
+                model: with.model,
+            }),
         }
     }
 
     fn copy(&self) -> Bot {
         copy_of(&self.folder, &self.read, &self.look)
+    }
+}
+
+/// What the editor of a bot has that is not in its files.
+struct Chosen {
+    look: Look,
+    agent: Option<BotAgent>,
+}
+
+impl Chosen {
+    fn new(symbol: BotSymbol, agent: Option<contract::BotAgent>) -> Self {
+        Self {
+            look: Look {
+                symbol: symbol.into(),
+            },
+            agent: agent.map(|with| BotAgent {
+                agent: with.agent.into(),
+                model: with.model,
+            }),
+        }
     }
 }
 
@@ -270,7 +297,11 @@ pub(super) fn make_first_bots(
     for (soul, look) in first {
         let folder = first_folder(&soul);
         match bots::make(home, &folder, &soul.write()) {
-            Ok(()) => workspace.keep_bot(&folder, look),
+            Ok(()) => {
+                let agent = workspace.agent_of_bot("", &BotRef::Own(folder.clone()));
+                let agent = agent.cloned();
+                workspace.keep_bot(&folder, look, agent);
+            }
             Err(problem) => failed = Some(problem),
         }
     }
@@ -462,17 +493,11 @@ impl State {
                 name,
                 body,
                 symbol,
+                agent,
             } => {
-                self.save_bot(
-                    at,
-                    draft,
-                    project,
-                    bot.zip(mark),
-                    Draft { name, body },
-                    Look {
-                        symbol: symbol.into(),
-                    },
-                );
+                let content = Draft { name, body };
+                let chosen = Chosen::new(symbol, agent);
+                self.save_bot(at, draft, project, bot.zip(mark), content, chosen);
             }
             Action::ShowMemory { project, bot } => self.show_memory(at, project.as_deref(), &bot),
             Action::ShowSessionMemory { session, errand } => {
@@ -518,6 +543,7 @@ impl State {
                     id: String::new(),
                     purpose: BotSheetPurpose::Agree,
                     look: look_of(entry, &folder),
+                    agent: None,
                     project: None,
                     folder,
                     read,
@@ -545,11 +571,13 @@ impl State {
             Some(project) => look_of(self.workspace.project(project)?, &folder),
             None => own_look(&self.workspace, &folder),
         };
+        let agent = self.chosen_for(project.as_deref(), &folder).cloned();
         let id = new_id();
         self.screens.get_mut(at)?.bot_sheet = Some(Sheet {
             id: id.clone(),
             purpose,
             look,
+            agent,
             project,
             folder,
             read,
@@ -598,10 +626,20 @@ impl State {
         project: Option<String>,
         of: Option<(String, String)>,
         content: Draft,
-        look: Look,
+        chosen: Chosen,
     ) {
-        if let Some(screen) = self.screens.get_mut(at) {
-            screen.bot_saved = None;
+        let Some(screen) = self.screens.get_mut(at) else {
+            return;
+        };
+        screen.bot_saved = None;
+        let language = screen.language;
+        let old = of.as_ref();
+        let old = old.and_then(|(bot, _)| self.chosen_for(project.as_deref(), bot));
+        let refused = i18n::within(language, || {
+            self.refuses_for_bot(old, chosen.agent.as_ref())
+        });
+        if refused.is_some() {
+            return self.told_of_bot(at, draft, refused);
         }
         let Some(home) = self.home(project.as_deref()) else {
             return;
@@ -613,30 +651,45 @@ impl State {
                 with(|state| {
                     let problem = match saved {
                         Ok(saved) => {
-                            match project {
-                                Some(project) => {
-                                    let mark = of.map(|(_, mark)| mark);
-                                    state.saved_project_bot(&project, mark.as_ref(), &saved, look);
-                                }
-                                None => state.workspace.keep_bot(&saved.folder, look),
+                            if let Some(project) = project {
+                                let mark = of.map(|(_, mark)| mark);
+                                let mark = mark.as_ref();
+                                state.saved_project_bot(&project, mark, &saved, chosen);
+                            } else {
+                                let Chosen { look, agent } = chosen;
+                                state.workspace.keep_bot(&saved.folder, look, agent);
                             }
                             state.save_workspace();
                             None
                         }
                         Err(problem) => Some(problem.text()),
                     };
-                    if let Some(screen) = state.screens.get_mut(at) {
-                        screen.bot_saved = Some(BotSaved {
-                            id: new_id(),
-                            draft,
-                            problem,
-                        });
-                    }
+                    state.told_of_bot(at, draft, problem);
                     state.read_bots();
                 });
                 refresh_soon();
             });
         });
+    }
+
+    fn told_of_bot(&mut self, at: ScreenId, draft: String, problem: Option<String>) {
+        if let Some(screen) = self.screens.get_mut(at) {
+            screen.bot_saved = Some(BotSaved {
+                id: new_id(),
+                draft,
+                problem,
+            });
+        }
+    }
+
+    /// What the user chose for a bot to work with: of the project, or else one of their own.
+    fn chosen_for(&self, project: Option<&str>, folder: &str) -> Option<&BotAgent> {
+        let bot = match project {
+            Some(_) => BotRef::Project(folder.to_owned()),
+            None => BotRef::Own(folder.to_owned()),
+        };
+        let project = project.unwrap_or_default();
+        self.workspace.agent_of_bot(project, &bot)
     }
 
     /// What the user wrote needs no question. But the editor does not show every character that
@@ -646,13 +699,14 @@ impl State {
         project: &str,
         old: Option<&String>,
         saved: &Saved,
-        look: Look,
+        chosen: Chosen,
     ) {
         let Some(entry) = self.workspace.project_mut(project) else {
             return;
         };
         let known = entry.bots.entry(saved.folder.clone()).or_default();
-        known.look = Some(look);
+        known.look = Some(chosen.look);
+        known.agent = chosen.agent;
         let is_new = old != Some(&saved.read.mark);
         let is_shown = matches!(visible(saved.read.text()), Cow::Borrowed(_));
         let knows_skills = saved.read.skill_files().is_empty()

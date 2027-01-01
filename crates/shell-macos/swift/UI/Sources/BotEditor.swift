@@ -21,6 +21,8 @@ struct BotDraft: Identifiable {
     var name = ""
     var instructions = ""
     var symbol = BotSymbol.sparkles
+    /// What it works with; `nil` leaves that to where it is asked.
+    var agent: BotAgent?
 
     init() {}
 
@@ -30,10 +32,11 @@ struct BotDraft: Identifiable {
         name = sheet.bot.name
         instructions = sheet.body
         symbol = sheet.bot.symbol
+        agent = sheet.agent
     }
 
     func hasSameContent(as other: Self) -> Bool {
-        (project, name, instructions, symbol) == (other.project, other.name, other.instructions, other.symbol)
+        (project, name, instructions, symbol, agent) == (other.project, other.name, other.instructions, other.symbol, other.agent)
     }
 }
 
@@ -74,6 +77,7 @@ struct BotEditor: View {
                     }
                 }
             }
+            means
             if let problem {
                 Label(problem, systemImage: "exclamationmark.triangle")
                     .textRole(.body)
@@ -120,6 +124,63 @@ struct BotEditor: View {
         }
     }
 
+    private var means: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            FormSection(nil) {
+                SettingsRow(L10n.agentTitle, description: agent?.problem) {
+                    Picker(L10n.agentTitle, selection: agentID) {
+                        Text(L10n.botsEditorAgentNone).tag(String?.none)
+                        if let chosen = draft.agent, agent == nil { Text(verbatim: chosen.agent).tag(String?.some(chosen.agent)) }
+                        ForEach(model.snapshot.botAgents, id: \.id) { agent in
+                            // As a button, the second text stands below the first.
+                            Button {} label: {
+                                Text(verbatim: agent.name)
+                                if let problem = agent.problem { Text(verbatim: problem) }
+                            }
+                            .tag(String?.some(agent.id))
+                            .selectionDisabled(agent.problem != nil)
+                        }
+                    }
+                    .fixedSize()
+                }
+                if let chosen = draft.agent {
+                    SettingsRow(L10n.modelTitle) {
+                        Picker(L10n.modelTitle, selection: modelID) {
+                            Text(L10n.modelDefault).tag(String?.none)
+                            if let model = chosen.model, !models.contains(where: { $0.id == model }) {
+                                Text(verbatim: model).tag(String?.some(model))
+                            }
+                            ForEach(models, id: \.id) { Text(verbatim: $0.name).tag(String?.some($0.id)) }
+                        }
+                        .fixedSize()
+                    }
+                }
+            }
+            if draft.project != nil {
+                Text(L10n.botsEditorAgentNote)
+                    .textRole(.caption)
+                    .foregroundStyle(ColorRole.secondaryText)
+            }
+        }
+    }
+
+    private var agent: BotAgentItem? { model.snapshot.botAgents.first { $0.id == draft.agent?.agent } }
+    private var models: [ModelItem] { agent?.models ?? [] }
+
+    /// Another agent has other models.
+    private var agentID: Binding<String?> {
+        Binding { draft.agent?.agent } set: { id in
+            guard id != draft.agent?.agent else { return }
+            draft.agent = id.map { BotAgent(agent: $0, model: nil) }
+        }
+    }
+
+    private var modelID: Binding<String?> {
+        Binding { draft.agent?.model } set: { model in
+            draft.agent = draft.agent.map { BotAgent(agent: $0.agent, model: model) }
+        }
+    }
+
     private func part(_ title: String, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             Text(title)
@@ -139,7 +200,7 @@ struct BotEditor: View {
         problem = nil
         send(.saveBot(
             draft: draft.id.uuidString, project: draft.project, bot: draft.bot?.folder, mark: draft.bot?.mark,
-            name: draft.name, body: draft.instructions, symbol: draft.symbol
+            name: draft.name, body: draft.instructions, symbol: draft.symbol, agent: draft.agent
         ))
     }
 }

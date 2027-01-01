@@ -640,13 +640,15 @@ fn or_aside<T>(path: &Path, parsed: Option<Result<T, String>>) -> io::Result<Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::AgentId;
     use crate::delegation::Delegation;
     use crate::detail::Excerpt;
     use crate::id::new_id;
     use crate::rewind::{Halfway, Talk};
+    use crate::schedule::BotRef;
     use crate::settings::{Choice, Notifications};
     use crate::timeline::Reason;
-    use crate::workspace::{Mode, Symbol};
+    use crate::workspace::{BotAgent, Mode, Symbol};
 
     fn store() -> Store {
         Store::new(std::env::temp_dir().join(format!("redshift-store-{}", new_id())))
@@ -823,6 +825,47 @@ mod tests {
         workspace.projects[0].inactive_expanded = true;
         store.save_workspace(&workspace).unwrap();
         assert_eq!(store.load_workspace().unwrap(), Some(workspace));
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    #[test]
+    fn what_a_bot_works_with_is_kept_also_if_the_agent_is_not_known() {
+        let store = store();
+        std::fs::create_dir_all(&store.root).unwrap();
+        let json = SAVED
+            .replace(
+                r#""own_bots":[]"#,
+                r#""own_bots":[{"folder":"old","look":{"symbol":"glasses"}},
+                    {"folder":"new","look":{"symbol":"glasses"},"agent":{"agent":"later","model":"m"}}]"#,
+            )
+            .replace(
+                r#""setup":"","#,
+                r#""setup":"","bots":{"old":{"agreed":"m","look":null},
+                    "new":{"agreed":"m","look":null,"agent":{"agent":"codex"}}},"#,
+            );
+        std::fs::write(store.root.join(WORKSPACE_FILE), json).unwrap();
+        let workspace = store.load_workspace().unwrap().unwrap();
+        let agents = |workspace: &Workspace| {
+            let own = |folder: &str| BotRef::Own(folder.into());
+            let theirs = |folder: &str| BotRef::Project(folder.into());
+            [own("old"), own("new"), theirs("old"), theirs("new")]
+                .map(|bot| workspace.agent_of_bot("p", &bot).cloned())
+        };
+        let chosen = |agent, model: Option<&str>| {
+            let model = model.map(str::to_owned);
+            Some(BotAgent { agent, model })
+        };
+        let later = AgentId::Unknown("later".into());
+        let expected = [
+            None,
+            chosen(later, Some("m")),
+            None,
+            chosen(AgentId::Codex, None),
+        ];
+        assert_eq!(agents(&workspace), expected);
+        store.save_workspace(&workspace).unwrap();
+        let again = store.load_workspace().unwrap().unwrap();
+        assert_eq!(agents(&again), expected);
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 
