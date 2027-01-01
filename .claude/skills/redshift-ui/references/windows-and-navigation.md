@@ -74,8 +74,8 @@ From the top: two tabs, the list of the chosen one, and a bar at the bottom. The
   current project; editing, its memory, its schedules, showing it in the Finder and deleting are in its menu. The Session menu has
   the first two for the bot of the session (Edit Bot…, Bot Memory…); the editor shows a hidden sidebar, which it is on. Bots have
   no color of their own; the symbol tells them apart.
-- **Bots of the project** come first, with a small folder after the name; they hide one of the user's own with the same
-  name. A bot whose folder cannot be used is gray with a warning triangle, and its tooltip says why.
+- **Bots of the project** come first, with a small folder after the name. If one of the user's own has the same name,
+  both are there, with the project's name and "yours" after the name in its place. A bot whose folder cannot be used is gray with a warning triangle, and its tooltip says why.
 - **Agreement** (`BotAgreement`): before a project's bot is used for the first time, and when one of its files has
   changed, a sheet lists `SOUL.md` and every file of its skills and shows the chosen one as plain text, with hidden
   characters as codes. The text keeps its height so that the list does not move. The button that agrees has no key; Esc
@@ -165,9 +165,11 @@ From the top: two tabs, the list of the chosen one, and a bar at the bottom. The
   It is the app's and not the user's, so it is no bubble.
 - **Work that did not end**: "You stopped the agent" with a stop symbol. If the app quit or crashed, the row has a power
   symbol, says which it was, and has "Continue Work" as long as nothing else was said, also in the Session menu.
-- **Bots in a message**: `@` lists the bots before the files, with their symbol and description, those of the project
-  with "Project" before it. A chosen one is marked in the text, in the composer and in the bubble, with a light gray
-  fill. Before a message goes to a project's bot for the first time, the agreement sheet says "Agree and
+- **Bots in a message**: `@` lists the bots before the files, with their symbol and, before the description,
+  whose each is: "Your Bot" or "Bot of shop". A chosen one is marked in the text, in the composer and in the bubble, with a
+  light gray fill; its tooltip and VoiceOver say "Your Bot" or "Project’s Bot". If the user typed a name that one of their
+  bots and one of the project have, an alert asks which one before the message goes, once for it and its comments.
+  Elsewhere a bot's name has an addition only if another has the same name: "Review (shop)", "Review (yours)". Before a message goes to a project's bot for the first time, the agreement sheet says "Agree and
   Send"; Cancel puts the message back. A comment on a line works the same: its bots are marked in its field and its card,
   and are agreed to with the message that it goes with. The comment stays when the user cancels.
 - **An errand** (`ErrandRow` in `Errands.swift`) is one row with the bot's symbol: "Request to “Critic” · Working for 2m",

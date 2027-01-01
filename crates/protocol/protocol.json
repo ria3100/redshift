@@ -770,6 +770,7 @@
       "fields": {
         "bot": "BotItem",
         "description": "text",
+        "origin": "text?",
         "problem": "text?",
         "project": "text?"
       }
@@ -2471,6 +2472,7 @@
         "bot": "BotItem",
         "isAgreed": "bool",
         "isOfProject": "bool",
+        "origin": "text?",
         "with": "ScheduleMeans?"
       }
     },

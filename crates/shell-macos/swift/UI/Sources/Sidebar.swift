@@ -383,7 +383,13 @@ private struct BotRow: View {
     var body: some View {
         let isUsable = entry.problem == nil
         SimpleRow(entry.bot.name, symbol: isUsable ? entry.bot.symbol.name : "exclamationmark.triangle", isName: true, action: start) {
-            if entry.project != nil {
+            if let origin = entry.origin {
+                Text(verbatim: origin)
+                    .textRole(.caption)
+                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                    .materialInk()
+                    .lineLimit(1)
+            } else if entry.project != nil {
                 Image(systemName: "folder")
                     .font(.system(size: originSize))
                     .foregroundStyle(ColorRole.secondaryTextOnGlass)
@@ -395,7 +401,7 @@ private struct BotRow: View {
         .help(entry.description.isEmpty ? label : label + "\n" + entry.description)
         .accessibilityLabel(label)
         .overlay(alignment: .trailing) {
-            MoreMenu(label: L10n.sidebarBotMenu(name: entry.bot.name), isShown: hovered || focused) { BotMenu(entry: entry, rust: rust) }
+            MoreMenu(label: L10n.sidebarBotMenu(name: name), isShown: hovered || focused) { BotMenu(entry: entry, rust: rust) }
                 .padding(.trailing, Spacing.small)
         }
         .focused($focused)
@@ -411,8 +417,9 @@ private struct BotRow: View {
         }
     }
 
+    private var name: String { named(entry.bot.name, whose: entry.origin) }
+
     private var label: String {
-        let name = entry.bot.name
         if let problem = entry.problem { return L10n.botsUnusable(name: name, reason: problem) }
         return entry.project == nil ? L10n.botsStart(name: name) : L10n.botsStartProject(name: name)
     }

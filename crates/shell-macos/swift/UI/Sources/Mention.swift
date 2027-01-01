@@ -25,6 +25,19 @@ extension BotMention {
 
 extension PointedBot {
     fileprivate var written: String { "@" + bot.name }
+
+    /// Whose it is.
+    fileprivate var origin: String { ofProject ? L10n.errandOriginAProject : L10n.errandOriginOwn }
+}
+
+/// For the tooltip of a message: whose each of its bots is, in the order of the text.
+func origins(_ mentions: [BotMention]) -> String {
+    mentions.map { $0.written + " · " + $0.bot.origin }.joined(separator: "\n")
+}
+
+/// The name of a bot, told apart from another with the same one.
+func named(_ name: String, whose origin: String?) -> String {
+    origin.map { L10n.errandNameWhose(name: name, whose: $0) } ?? name
 }
 
 /// A message with its bots marked.
@@ -38,6 +51,7 @@ func marked(_ text: String, _ mentions: [BotMention]) -> AttributedString {
         result += AttributedString(units.substring(with: NSRange(location: end, length: range.location - end)))
         var name = AttributedString(mention.written)
         name.backgroundColor = Color(nsColor: markFill)
+        name.accessibilityTextCustom = [mention.bot.origin]
         result += name
         end = NSMaxRange(range)
     }
@@ -55,6 +69,8 @@ private final class BotMark: NSObject {
 extension NSAttributedString.Key {
     private static let ours = NSAttributedString.Key("RedshiftBot")
     fileprivate static var botMark: NSAttributedString.Key { ours }
+    /// All that a mark adds to the text.
+    fileprivate static var ofMark: [NSAttributedString.Key] { [.botMark, .backgroundColor, .toolTip, .accessibilityCustomText] }
 }
 
 extension NSTextView {
@@ -74,7 +90,7 @@ extension NSTextView {
     func mark(_ bot: PointedBot, at location: Int) {
         let range = NSRange(location: location, length: bot.written.utf16.count)
         guard let textStorage, NSMaxRange(range) <= textStorage.length, (string as NSString).substring(with: range) == bot.written else { return }
-        textStorage.addAttributes([.botMark: BotMark(bot), .backgroundColor: markFill], range: range)
+        textStorage.addAttributes([.botMark: BotMark(bot), .backgroundColor: markFill, .toolTip: bot.origin, .accessibilityCustomText: [bot.origin]], range: range)
     }
 
     /// Marks these bots and no others.
@@ -82,12 +98,10 @@ extension NSTextView {
         guard let textStorage else { return }
         let whole = NSRange(location: 0, length: textStorage.length)
         textStorage.beginEditing()
-        textStorage.removeAttribute(.botMark, range: whole)
-        textStorage.removeAttribute(.backgroundColor, range: whole)
+        NSAttributedString.Key.ofMark.forEach { textStorage.removeAttribute($0, range: whole) }
         mentions.forEach { mark($0.bot, at: Int($0.at)) }
         textStorage.endEditing()
-        typingAttributes[.botMark] = nil
-        typingAttributes[.backgroundColor] = nil
+        NSAttributedString.Key.ofMark.forEach { typingAttributes[$0] = nil }
     }
 
     /// What is typed at the end of a name is not part of it, and a name that was changed means
@@ -97,14 +111,12 @@ extension NSTextView {
         let found = marks
         let whole = NSRange(location: 0, length: textStorage.length)
         textStorage.beginEditing()
-        textStorage.removeAttribute(.botMark, range: whole)
-        textStorage.removeAttribute(.backgroundColor, range: whole)
+        NSAttributedString.Key.ofMark.forEach { textStorage.removeAttribute($0, range: whole) }
         for (mark, range) in found {
             if let range { self.mark(mark.bot, at: range.location) }
         }
         textStorage.endEditing()
-        typingAttributes[.botMark] = nil
-        typingAttributes[.backgroundColor] = nil
+        NSAttributedString.Key.ofMark.forEach { typingAttributes[$0] = nil }
     }
 
     /// Each with where its name stands, if it does.

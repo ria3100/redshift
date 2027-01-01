@@ -41,12 +41,14 @@ nonisolated public struct BotMention: Codable, Hashable, Sendable {
 nonisolated public struct BotEntry: Codable, Hashable, Sendable {
     public var project: String?
     public var bot: BotItem
+    public var origin: String?
     public var description: String
     public var problem: String?
 
-    public init(project: String?, bot: BotItem, description: String, problem: String?) {
+    public init(project: String?, bot: BotItem, origin: String?, description: String, problem: String?) {
         self.project = project
         self.bot = bot
+        self.origin = origin
         self.description = description
         self.problem = problem
     }
@@ -1242,12 +1244,14 @@ nonisolated public struct ScheduleBot: Codable, Hashable, Sendable {
     public var isOfProject: Bool
     public var isAgreed: Bool
     public var bot: BotItem
+    public var origin: String?
     public var with: ScheduleMeans?
 
-    public init(isOfProject: Bool, isAgreed: Bool, bot: BotItem, with: ScheduleMeans?) {
+    public init(isOfProject: Bool, isAgreed: Bool, bot: BotItem, origin: String?, with: ScheduleMeans?) {
         self.isOfProject = isOfProject
         self.isAgreed = isAgreed
         self.bot = bot
+        self.origin = origin
         self.with = with
     }
 }

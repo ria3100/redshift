@@ -1060,13 +1060,8 @@ impl<'a> Names<'a> {
         if !self.called.shares_name(helper) {
             return name;
         }
-        match helper.bot {
-            BotRef::Own(_) => tr!("errand-name-own", name = name),
-            BotRef::Project(_) => {
-                let project = visible(self.project).into_owned();
-                tr!("errand-name-project", name = name, project = project)
-            }
-        }
+        let project = matches!(helper.bot, BotRef::Project(_)).then_some(self.project);
+        tr!("errand-name-whose", name = name, whose = whose(project))
     }
 
     /// A worker goes by what it is there for, also when it is a bot.
@@ -1813,37 +1808,48 @@ pub(crate) fn bot_of(workspace: &Workspace, bots: &Bots, session: &Session) -> O
 /// Those that sessions of the project can begin with.
 fn bot_entries(workspace: &Workspace, project: Option<&Project>, bots: &Bots) -> Vec<BotEntry> {
     let found = bots.of(project);
-    // The project's bot takes the place of the user's own with the same name.
-    let is_hidden = |own: &FoundBot| {
-        let name = own.bot.as_ref().map(|bot| &bot.name);
-        name.is_ok_and(|name| {
-            found
-                .iter()
-                .filter_map(|other| other.bot.as_ref().ok())
-                .any(|other| same_name(&other.name, name))
-        })
-    };
     let place = |bot: &FoundBot| {
         let mut known = workspace.own_bots.iter();
         known
             .position(|known| known.folder == bot.folder)
             .unwrap_or(usize::MAX)
     };
-    let mut own: Vec<&FoundBot> = bots.own.iter().filter(|bot| !is_hidden(bot)).collect();
+    let mut own: Vec<&FoundBot> = bots.own.iter().collect();
     own.sort_by_key(|bot| place(bot));
     let own = own
         .into_iter()
-        .map(|bot| bot_entry(None, &own_look(workspace, &bot.folder), bot));
+        .map(|bot| bot_entry(None, &own_look(workspace, &bot.folder), bot, found));
     let of_project = project.into_iter().flat_map(|project| {
         found.iter().map(|bot| {
             let look = look_of(project, &bot.folder);
-            bot_entry(Some(project.id.clone()), &look, bot)
+            bot_entry(Some(project), &look, bot, &bots.own)
         })
     });
     of_project.chain(own).collect()
 }
 
-fn bot_entry(project: Option<String>, look: &Look, found: &FoundBot) -> BotEntry {
+/// Whose a bot is, in a word: the user's own, or the project's.
+fn whose(project: Option<&str>) -> String {
+    project.map_or_else(
+        || tr!("errand-whose-own"),
+        |project| visible(project).into_owned(),
+    )
+}
+
+/// Whose the bot `name` is, if one of `others` has the same name. Those of the project are the
+/// others of the user's own, and the other way around.
+pub(crate) fn origin(name: &str, project: Option<&Project>, others: &[FoundBot]) -> Option<String> {
+    let mut others = others.iter().filter_map(|other| other.bot.as_ref().ok());
+    let is_shared = others.any(|other| same_name(&other.name, name));
+    is_shared.then(|| whose(project.map(|project| &*project.name)))
+}
+
+fn bot_entry(
+    project: Option<&Project>,
+    look: &Look,
+    found: &FoundBot,
+    others: &[FoundBot],
+) -> BotEntry {
     let (name, description, problem) = match &found.bot {
         Ok(bot) => (bot.name.clone(), bot.description.clone(), None),
         Err(problem) => (
@@ -1853,8 +1859,13 @@ fn bot_entry(project: Option<String>, look: &Look, found: &FoundBot) -> BotEntry
         ),
     };
     BotEntry {
-        project,
+        project: project.map(|project| project.id.clone()),
         bot: bot(&found.folder, &name, look),
+        origin: found
+            .bot
+            .as_ref()
+            .ok()
+            .and_then(|bot| origin(&bot.name, project, others)),
         description,
         problem,
     }
@@ -1984,7 +1995,7 @@ mod tests {
             folder: "a\n\u{202E}b".into(),
             bot: Err(crate::bots::Problem::TooMany),
         };
-        let bot = bot_entry(None, &Look::default(), &found).bot;
+        let bot = bot_entry(None, &Look::default(), &found, &[]).bot;
         assert_eq!(
             (&*bot.id, &*bot.name),
             (&*found.folder, "a⟨U+000A⟩⟨U+202E⟩b")

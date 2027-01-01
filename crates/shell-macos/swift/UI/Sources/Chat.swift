@@ -916,6 +916,7 @@ struct RowView: View, Equatable {
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                             .findAnchor(model.find, in: text)
+                            .help(origins(mentions))
                     }
                 }
                 .padding(.horizontal, Spacing.medium)

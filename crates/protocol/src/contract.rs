@@ -33,6 +33,8 @@ redshift_shape::contract! {
         /// The project whose folder it is in; `None` for one of the user's own.
         project: Option<String>,
         bot: BotItem,
+        /// Whose it is, if another has the same name.
+        origin: Option<String>,
         description: String,
         /// Why it cannot be used.
         problem: Option<String>,
@@ -882,6 +884,8 @@ redshift_shape::contract! {
         /// The user agreed to its files before, or need not.
         is_agreed: bool,
         bot: BotItem,
+        /// Whose it is, if another has the same name.
+        origin: Option<String>,
         /// What a new schedule with it begins with, if the user chose an agent for it.
         with: Option<ScheduleMeans>,
     }

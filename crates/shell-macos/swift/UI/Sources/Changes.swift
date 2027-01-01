@@ -721,6 +721,7 @@ private struct CommentCard: View {
                 .textRole(.body)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+                .help(origins(comment.mentions))
         }
         .padding(Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)

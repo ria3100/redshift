@@ -835,6 +835,31 @@ mod tests {
     }
 
     #[test]
+    fn both_bots_of_one_name_can_be_chosen_and_say_whose_they_are() {
+        let twins = Twins::new();
+        on(|state| {
+            let project = state.workspace.projects[0].id.clone();
+            let listed = |state: &State| -> Vec<(bool, Option<String>)> {
+                let sidebar = state.sidebar(state.screens.get(AT).unwrap());
+                let bots = sidebar.bots.into_iter();
+                bots.map(|bot| (bot.project.is_some(), bot.origin))
+                    .collect()
+            };
+            let both = vec![(true, Some("shop".into())), (false, Some("yours".into()))];
+            assert_eq!(listed(state), both);
+            let in_schedule = |state: &State, bot: &BotRef| {
+                let item = state.bot_item(&project, bot);
+                (item.is_of_project, item.origin)
+            };
+            assert_eq!(in_schedule(state, &theirs()), both[0]);
+            assert_eq!(in_schedule(state, &twins.own()), both[1]);
+            state.bots.found.clear();
+            assert_eq!(listed(state), [(false, None)]);
+            assert_eq!(in_schedule(state, &twins.own()), (false, None));
+        });
+    }
+
+    #[test]
     fn errands_of_bots_with_one_name_are_told_apart() {
         let twins = Twins::new();
         let names = |state: &State| -> Vec<String> {

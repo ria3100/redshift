@@ -97,9 +97,9 @@ private struct ScheduleRow: View {
                             Text(item.trigger.text).layoutPriority(1)
                             Text(verbatim: "·").accessibilityHidden(true)
                             Text(verbatim: project)
-                            if let bot = item.bot?.bot {
+                            if let bot = item.bot {
                                 Text(verbatim: "·").accessibilityHidden(true)
-                                Image(systemName: bot.symbol.name).accessibilityHidden(true)
+                                Image(systemName: bot.bot.symbol.name).accessibilityHidden(true)
                                 Text(verbatim: bot.name)
                             }
                         }

@@ -1305,7 +1305,12 @@ impl State {
     }
 
     /// A bot of the project, or one of the user's own.
-    fn schedule_bot(&self, project: Option<&Project>, bot: BotItem) -> ScheduleBot {
+    fn schedule_bot(
+        &self,
+        project: Option<&Project>,
+        bot: BotItem,
+        others: &[Found],
+    ) -> ScheduleBot {
         let is_agreed = project.is_none_or(|project| {
             let entry = project.bots.get(&bot.id);
             entry.is_some_and(|entry| entry.agreed.is_some())
@@ -1322,14 +1327,17 @@ impl State {
         ScheduleBot {
             is_of_project: project.is_some(),
             is_agreed,
+            origin: snapshot::origin(&bot.name, project, others),
             bot,
             with,
         }
     }
 
-    fn bot_item(&self, project: &str, bot: &BotRef) -> ScheduleBot {
+    pub(super) fn bot_item(&self, project: &str, bot: &BotRef) -> ScheduleBot {
         let project = self.workspace.project(project);
         let folder = bot.folder();
+        let theirs = project.and_then(|project| self.scheduling.grounds.get(&project.id));
+        let theirs = theirs.map_or_else(|| self.bots.of(project), |ground| &ground.bots);
         let name = |found: Option<&Found>| {
             let head = found.and_then(|found| found.bot.as_ref().ok());
             head.map_or_else(|| visible(folder).into_owned(), |bot| bot.name.clone())
@@ -1340,14 +1348,14 @@ impl State {
                 self.schedule_bot(
                     None,
                     snapshot::bot(folder, &name(self.bots.own(folder)), &look),
+                    theirs,
                 )
             }
             BotRef::Project(_) => {
                 let look = project.map_or_default(|project| look_of(project, folder));
-                let read = project.and_then(|project| self.scheduling.grounds.get(&project.id));
-                let bots = read.map_or_else(|| self.bots.of(project), |ground| &ground.bots);
-                let found = bots.iter().find(|bot| bot.folder == folder);
-                self.schedule_bot(project, snapshot::bot(folder, &name(found), &look))
+                let found = theirs.iter().find(|bot| bot.folder == folder);
+                let bot = snapshot::bot(folder, &name(found), &look);
+                self.schedule_bot(project, bot, &self.bots.own)
             }
         }
     }
@@ -1510,19 +1518,23 @@ impl State {
     }
 
     fn schedule_projects(&self) -> Vec<ScheduleProject> {
-        let entry = |found: &Found, project: Option<&Project>, look| {
+        let entry = |found: &Found, project: Option<&Project>, look, others| {
             let bot = found.bot.as_ref().ok()?;
             let item = snapshot::bot(&found.folder, &bot.name, &look);
-            Some(self.schedule_bot(project, item))
+            Some(self.schedule_bot(project, item, others))
         };
         let of = |project: &Project| {
             let ground = self.scheduling.grounds.get(&project.id);
-            let theirs = ground.into_iter().flat_map(|ground| &ground.bots);
-            let theirs =
-                theirs.filter_map(|bot| entry(bot, Some(project), look_of(project, &bot.folder)));
+            let of_project = ground.map_or(&[][..], |ground| &ground.bots);
+            let theirs = of_project.iter().filter_map(|bot| {
+                let look = look_of(project, &bot.folder);
+                entry(bot, Some(project), look, &self.bots.own)
+            });
             let own = self.bots.own.iter();
-            let own =
-                own.filter_map(|bot| entry(bot, None, own_look(&self.workspace, &bot.folder)));
+            let own = own.filter_map(|bot| {
+                let look = own_look(&self.workspace, &bot.folder);
+                entry(bot, None, look, of_project)
+            });
             ScheduleProject {
                 id: project.id.clone(),
                 name: project.name.clone(),

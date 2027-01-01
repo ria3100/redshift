@@ -214,7 +214,7 @@ struct ScheduleEditor: View {
                             Text(verbatim: bot.folder).tag(BotChoice?.some(bot))
                         }
                         ForEach(project?.bots ?? [], id: \.choice) { bot in
-                            Label { Text(verbatim: bot.bot.name) } icon: { Image(systemName: bot.bot.symbol.name) }
+                            Label { Text(verbatim: bot.name) } icon: { Image(systemName: bot.bot.symbol.name) }
                                 .tag(BotChoice?.some(bot.choice))
                         }
                     }
@@ -222,7 +222,8 @@ struct ScheduleEditor: View {
                 }
             }
             .onChange(of: choices.project) {
-                if let bot = choices.bot, bot.isOfProject, !bots.contains(bot) { choices.bot = nil }
+                // A folder of the same name has another bot there.
+                if choices.bot?.isOfProject == true { choices.bot = nil }
             }
             if needsReview, let bot = choices.bot {
                 Button(L10n.schedulesReview) { send(.reviewChosenBot(project: choices.project, bot: bot.folder)) }
@@ -481,5 +482,8 @@ private struct IntervalPicker: View {
 }
 
 extension ScheduleBot {
+    /// Told apart from another of that name.
+    var name: String { named(bot.name, whose: origin) }
+
     fileprivate var choice: BotChoice { BotChoice(folder: bot.id, isOfProject: isOfProject) }
 }
