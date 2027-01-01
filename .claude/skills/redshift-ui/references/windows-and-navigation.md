@@ -304,7 +304,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **From a Pull Request…** in the same menu, and New Session from Pull Request… in the File menu, open a sheet (`Pick.swift`): a field for
   a number, a URL or words, and the open ones of the project's repository, the newest first. ↑ ↓ choose while the keyboard stays in the
   field, Return takes. Badges tell a fork, a draft and one that has a session, for which the button reads Show Session. A merged or closed
-  one is found by its number only and cannot be taken. The line under the list says if the user cannot push to it. For code of someone
+  one is found by its number only and cannot be taken. One whose
+  branch is checked out in a folder without a session cannot be taken either. The line under the list says so with the folder, or that the
+  user cannot push to it. For code of someone
   else from a fork a dialog asks once, after the sheet is closed. The menu then reads "From #12"; all else waits for the first message.
 - "Preparing the worktree" stands where "Working" does until the agent begins. It covers fetching the main
   branch too. Where a new worktree began elsewhere than at the latest main branch, or left out commits of the main branch here, the line for the

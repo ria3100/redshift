@@ -37,7 +37,7 @@ struct PullPicker: View {
                 onMake: { field in DispatchQueue.main.async { field.window?.makeFirstResponder(field) } }
             )
             list
-            note(item.map { $0.canBegin && !$0.hasSession && !$0.canPush ? L10n.startNoPush : L10n.startNote } ?? L10n.startNote)
+            note(item?.note ?? L10n.startNote)
             HStack(spacing: Spacing.standard) {
                 Spacer()
                 Button(L10n.dialogCancel, action: close)
@@ -169,6 +169,12 @@ extension PickItem {
         case .open: nil
         }
         return [isFork ? L10n.startFork : nil, stands, hasSession ? L10n.startExists : nil].compactMap(\.self)
+    }
+
+    /// What the user should know before beginning with it.
+    fileprivate var note: String? {
+        if let openIn { return L10n.startOpen(folder: openIn) }
+        return canBegin && !hasSession && !canPush ? L10n.startNoPush : nil
     }
 
     fileprivate var spoken: String {

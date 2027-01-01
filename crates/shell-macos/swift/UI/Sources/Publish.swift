@@ -136,6 +136,7 @@ extension StepObstacle {
         switch self {
         case .noChanges: L10n.publishNoChanges
         case .nowhere: L10n.publishNowhere
+        case .noAccess: L10n.publishNoAccess
         case .nothingToPush: L10n.publishNothingToPush
         case .noCommits: L10n.publishNoCommits
         case .mainBranch: L10n.publishMainBranch

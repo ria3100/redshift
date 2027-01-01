@@ -9,6 +9,7 @@ mod diff;
 mod latest;
 mod name;
 mod origin;
+mod pull;
 mod remote;
 mod repository;
 mod rewind;
@@ -16,6 +17,7 @@ mod rewind;
 pub use diff::{Change, DiffLine, FileDiff, Hunk, LineKind};
 pub use latest::{Base, Branches, RemoteBranch, main_in};
 pub use name::{branch_name, chance_name, folder_name};
+pub use pull::{Open, Source};
 pub use repository::{
     Destination, Detached, Gone, Known, Left, Made, NewWorktree, Publication, PullBranch,
     Repository, Start, Stats, Unremoved, Unrestored,

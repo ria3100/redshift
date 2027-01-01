@@ -1507,9 +1507,10 @@ nonisolated public struct PickItem: Codable, Hashable, Sendable {
     public var isFork: Bool
     public var canPush: Bool
     public var hasSession: Bool
+    public var openIn: String?
     public var canBegin: Bool
 
-    public init(number: UInt32, title: String, author: String, branch: String, state: PullState, isFork: Bool, canPush: Bool, hasSession: Bool, canBegin: Bool) {
+    public init(number: UInt32, title: String, author: String, branch: String, state: PullState, isFork: Bool, canPush: Bool, hasSession: Bool, openIn: String?, canBegin: Bool) {
         self.number = number
         self.title = title
         self.author = author
@@ -1518,6 +1519,7 @@ nonisolated public struct PickItem: Codable, Hashable, Sendable {
         self.isFork = isFork
         self.canPush = canPush
         self.hasSession = hasSession
+        self.openIn = openIn
         self.canBegin = canBegin
     }
 }
@@ -3785,6 +3787,7 @@ nonisolated public enum Step: Codable, Hashable, Sendable {
 nonisolated public enum StepObstacle: Codable, Hashable, Sendable {
     case noChanges
     case nowhere
+    case noAccess
     case nothingToPush
     case noCommits
     case mainBranch
@@ -3806,6 +3809,8 @@ nonisolated public enum StepObstacle: Codable, Hashable, Sendable {
             self = .noChanges
         case "nowhere":
             self = .nowhere
+        case "noAccess":
+            self = .noAccess
         case "nothingToPush":
             self = .nothingToPush
         case "noCommits":
@@ -3836,6 +3841,8 @@ nonisolated public enum StepObstacle: Codable, Hashable, Sendable {
             try container.encode("noChanges", forKey: .type)
         case .nowhere:
             try container.encode("nowhere", forKey: .type)
+        case .noAccess:
+            try container.encode("noAccess", forKey: .type)
         case .nothingToPush:
             try container.encode("nothingToPush", forKey: .type)
         case .noCommits:

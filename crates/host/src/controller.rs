@@ -1655,7 +1655,7 @@ impl State {
         };
         let to = match local.destination {
             Destination::To { remote, branch } => (remote, branch),
-            Destination::Nowhere => return,
+            Destination::Nowhere | Destination::Closed { .. } => return,
             Destination::Unclear { remote, upstream } => {
                 self.tell_user(Some(at), || {
                     let message = tr!(

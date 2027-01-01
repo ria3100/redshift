@@ -214,7 +214,7 @@ impl Publish {
     pub(crate) fn can_push(&self) -> bool {
         self.local
             .as_ref()
-            .is_some_and(|local| local.destination != Destination::Nowhere && local.unpushed > 0)
+            .is_some_and(|local| cannot_push(&local.destination).is_none() && local.unpushed > 0)
     }
 
     /// Why nothing is known of GitHub, if the user should know.
@@ -274,10 +274,8 @@ impl Publish {
             return Vec::new();
         };
         let commit = (local.uncommitted == 0).then_some(StepObstacle::NoChanges);
-        let push = match local.destination {
-            Destination::Nowhere => Some(StepObstacle::Nowhere),
-            _ => (local.unpushed == 0).then_some(StepObstacle::NothingToPush),
-        };
+        let push = cannot_push(&local.destination)
+            .or_else(|| (local.unpushed == 0).then_some(StepObstacle::NothingToPush));
         let open = self.pull.as_ref().filter(|pull| pull.is_open());
         let conflicts = open.is_some_and(|pull| pull.conflicts);
         let failed = open.is_some_and(|pull| pull.checks == Some(Outcome::Failed));
@@ -337,8 +335,8 @@ impl Publish {
         };
         if local.is_main {
             Some(StepObstacle::MainBranch)
-        } else if local.destination == Destination::Nowhere {
-            Some(StepObstacle::Nowhere)
+        } else if let Some(obstacle) = cannot_push(&local.destination) {
+            Some(obstacle)
         } else if self.answer != Answer::Heard {
             Some(StepObstacle::Unknown)
         } else {
@@ -485,6 +483,15 @@ fn view(about: Option<&str>, gh: Gh<'_>) -> Result<Option<Pull>, Trouble> {
     args.extend(about);
     args.extend(["--json", PULL_FIELDS]);
     pull(gh(&args))
+}
+
+/// Why no push can go to `destination`.
+fn cannot_push(destination: &Destination) -> Option<StepObstacle> {
+    match destination {
+        Destination::Nowhere => Some(StepObstacle::Nowhere),
+        Destination::Closed { .. } => Some(StepObstacle::NoAccess),
+        Destination::To { .. } | Destination::Unclear { .. } => None,
+    }
 }
 
 /// The branch that is pushed to, as `owner:name`, if it is one of a fork that has another name
@@ -690,7 +697,7 @@ pub(crate) mod tests {
     #[test]
     fn each_step_tells_what_is_in_its_way() {
         use StepObstacle::{
-            HasPull, MainBranch, NoChanges, NoCommits, NothingToPush, Nowhere, Unknown,
+            HasPull, MainBranch, NoAccess, NoChanges, NoCommits, NothingToPush, Nowhere, Unknown,
         };
         let steps = |publish: &Publish| {
             let steps = publish.steps();
@@ -710,6 +717,23 @@ pub(crate) mod tests {
         assert_eq!(steps(&publish), new, "it commits nothing by itself");
         publish.local.as_mut().unwrap().destination = Destination::Nowhere;
         assert_eq!(steps(&publish), [None, Some(Nowhere), Some(Nowhere)]);
+        publish = on_the_way(1, 1, None);
+        publish.local.as_mut().unwrap().destination = Destination::Closed {
+            remote: "origin".into(),
+            pull: 12,
+        };
+        assert_eq!(steps(&publish), [None, Some(NoAccess), Some(NoAccess)]);
+        assert_eq!(publish.next_step(), Some(Step::Commit));
+        publish.local.as_mut().unwrap().uncommitted = 0;
+        assert_eq!(publish.next_step(), None, "there is nowhere to push to");
+        // Also once the base branch was merged into it here.
+        publish.pull = Some(Pull {
+            conflicts: false,
+            is_behind: true,
+            ..pull("")
+        });
+        assert_eq!(publish.next_step(), Some(Step::UpdateBranch));
+        assert_eq!(steps(&publish)[1], Some(NoAccess));
         let publish = on_the_way(0, 1, Some(pull(FAILED)));
         assert_eq!(steps(&publish), [Some(NoChanges), None, Some(HasPull)]);
         let solves = [(Step::ResolveConflicts, None), (Step::FixChecks, None)];

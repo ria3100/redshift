@@ -22,6 +22,7 @@ publish-main-push = { $count } 件のコミットを、PR なしで「{ $remote 
 publish-main-commit = エージェントが変更をコミットし、PR なしで「{ $remote }」の「{ $branch }」にプッシュします。
 publish-no-changes = コミットする変更なし
 publish-nowhere = プッシュ先のリモートなし
+publish-no-access = この PR にはプッシュできません
 publish-nothing-to-push = プッシュするコミットなし
 publish-no-commits = PR にするコミットなし
 publish-main-branch = 既定のブランチからは作成不可
@@ -52,6 +53,7 @@ publish-ask-commit = この作業の変更をコミットしてください。�
 publish-ask-pull = 未コミットの変更があればコミットし、このブランチをプッシュして PR を作成してください。リポジトリの PR テンプレートと規約に従ってください。
 publish-ask-pull-from = 未コミットの変更があればコミットし、このブランチをプッシュして PR を作成してください。リポジトリの PR テンプレートと規約に従ってください。ブランチは { $base } から分岐しています。
 publish-ask-push = この作業の変更をコミットしてください。関係のない変更は含めないでください。そのあと、ブランチ「{ $branch }」をプッシュしてください。PR の作成は不要です。
+publish-ask-push-set = この作業の変更をコミットしてください。関係のない変更は含めないでください。そのあと、今のブランチを `git -c push.default=upstream push` でプッシュしてください。ほかの行き先は指定しないでください。失敗したら、別の方法を試さずに伝えてください。PR の作成は不要です。
 publish-ask-pull-only = このブランチをプッシュして PR を作成してください。新しいコミットは追加しないでください。リポジトリの PR テンプレートと規約に従ってください。
 publish-ask-pull-only-from = このブランチをプッシュして PR を作成してください。新しいコミットは追加しないでください。リポジトリの PR テンプレートと規約に従ってください。ブランチは { $base } から分岐しています。
 publish-ask-fix =

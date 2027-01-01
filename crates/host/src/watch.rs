@@ -146,7 +146,7 @@ fn local(repository: &Repository, known: &Known) -> io::Result<Local> {
         unpushed: publication.unpushed,
         destination: match publication.destination {
             Destination::To { remote, branch } => Some((remote, branch)),
-            Destination::Nowhere | Destination::Unclear { .. } => None,
+            Destination::Nowhere | Destination::Unclear { .. } | Destination::Closed { .. } => None,
         },
     })
 }

@@ -34,6 +34,7 @@ publish-main-push =
 publish-main-commit = The agent commits the changes and pushes them to “{ $branch }” at “{ $remote }”, without a pull request.
 publish-no-changes = Nothing to commit
 publish-nowhere = No remote to push to
+publish-no-access = You can’t push to this pull request
 publish-nothing-to-push = Nothing to push
 publish-no-commits = No commits for a pull request
 publish-main-branch = Not from the default branch
@@ -64,6 +65,7 @@ publish-ask-commit = Commit the changes of this work, and leave out what does no
 publish-ask-pull = Commit what is not committed yet, push this branch and create a pull request. Follow the repository’s template and conventions.
 publish-ask-pull-from = Commit what is not committed yet, push this branch and create a pull request. Follow the repository’s template and conventions. The branch began from { $base }.
 publish-ask-push = Commit the changes of this work, and leave out what does not belong to it. Then push the branch “{ $branch }”. Do not create a pull request.
+publish-ask-push-set = Commit the changes of this work, and leave out what does not belong to it. Then push the current branch with `git -c push.default=upstream push`, exactly so and with no other destination. If that fails, try nothing else and say so. Do not create a pull request.
 publish-ask-pull-only = Push this branch and create a pull request. Do not commit anything more. Follow the repository’s template and conventions.
 publish-ask-pull-only-from = Push this branch and create a pull request. Do not commit anything more. Follow the repository’s template and conventions. The branch began from { $base }.
 publish-ask-fix =

@@ -86,6 +86,8 @@ pub enum Destination {
     /// The branch follows `upstream` of `remote`, which has another name or is no branch, so a
     /// push under either name could go to the wrong one.
     Unclear { remote: String, upstream: String },
+    /// The branch is of a pull request that the user may only read, at `remote`.
+    Closed { remote: String, pull: u32 },
 }
 
 /// The branch that was made with a worktree.
@@ -512,7 +514,7 @@ impl Repository {
         let destination = self.destination(&branch);
         let unpushed = match &destination {
             Destination::Nowhere => 0,
-            Destination::To { .. } | Destination::Unclear { .. } => {
+            Destination::To { .. } | Destination::Unclear { .. } | Destination::Closed { .. } => {
                 self.count_beyond(&self.pushed(&branch, &destination, known))?
             }
         };
@@ -543,7 +545,7 @@ impl Repository {
     fn pushed(&self, branch: &str, destination: &Destination, known: &Known) -> Vec<String> {
         let tracked = match destination {
             Destination::To { remote, branch } => Some(format!("refs/remotes/{remote}/{branch}")),
-            Destination::Nowhere | Destination::Unclear { .. } => None,
+            Destination::Nowhere | Destination::Unclear { .. } | Destination::Closed { .. } => None,
         };
         // An address has no branches here; only GitHub tells what is there.
         let head = known
@@ -679,6 +681,9 @@ impl Repository {
         let Some(upstream) = setting("merge").filter(|_| followed.as_ref() == Some(&remote)) else {
             return to(branch);
         };
+        if let Some(pull) = crate::pull::number_in(&upstream) {
+            return Destination::Closed { remote, pull };
+        }
         match upstream.strip_prefix("refs/heads/") {
             Some(name) if name == branch => to(branch),
             // An address is only set for the one branch, as `gh pr checkout` does.
@@ -708,7 +713,7 @@ impl Repository {
     }
 
     /// The remote whose address is that of `repository` (`owner/name`).
-    pub(crate) fn remote_of(&self, repository: &str) -> Option<String> {
+    pub fn remote_of(&self, repository: &str) -> Option<String> {
         let wanted = repository.to_lowercase();
         self.run(&["config", "--get-regexp", r"^remote\..*\.url$"])
             .ok()?
@@ -904,7 +909,7 @@ impl Repository {
     }
 
     /// What Git lists of all worktrees, one thing in each text.
-    fn worktrees(&self) -> io::Result<Vec<String>> {
+    pub(crate) fn worktrees(&self) -> io::Result<Vec<String>> {
         let list = self.run(&["worktree", "list", "--porcelain", "-z"])?;
         Ok(list.split('\0').map(str::to_owned).collect())
     }
@@ -1188,7 +1193,7 @@ pub(crate) mod tests {
 
     impl Fixture {
         /// A bare repository beside this one.
-        fn bare(&self, name: &str) -> String {
+        pub(crate) fn bare(&self, name: &str) -> String {
             let path = self.parent.with_file_name(name);
             let path = path.to_str().unwrap().to_owned();
             self.repository

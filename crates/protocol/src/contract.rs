@@ -1030,6 +1030,8 @@ redshift_shape::contract! {
         can_push: bool,
         /// Another session has it, which is shown instead.
         has_session: bool,
+        /// The folder that its branch is checked out in, if no session of this project has that.
+        open_in: Option<String>,
         can_begin: bool,
     }
 
@@ -1679,6 +1681,8 @@ redshift_shape::contract! {
         NoChanges,
         /// There is no remote.
         Nowhere,
+        /// The branch is of a pull request that the user may not push to.
+        NoAccess,
         NothingToPush,
         NoCommits,
         /// A pull request is not made from this branch.

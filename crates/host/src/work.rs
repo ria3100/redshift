@@ -40,6 +40,8 @@ use crate::snapshot::with_tilde;
 pub(crate) mod latest;
 mod pull;
 
+pub(crate) use pull::is_same;
+
 /// A branch is named by the first message after this long without an answer.
 const NAMING_LIMIT: Duration = Duration::from_secs(15);
 const LISTING_LIMIT: Duration = Duration::from_secs(15);
@@ -834,7 +836,7 @@ fn remove_now(repository: &Repository, worktree: &Worktree, loss: Loss) -> Resul
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use redshift_agent::{
         Abilities, Ask, Guide, Health, Host, Launch, Model, Program, Start, Trouble,
     };
@@ -905,14 +907,14 @@ mod tests {
     }
 
     /// A repository with a commit and a worktree of it, in a folder that goes with this.
-    pub(super) struct Fixture {
-        pub(super) folder: PathBuf,
-        pub(super) repository: Repository,
+    pub(crate) struct Fixture {
+        pub(crate) folder: PathBuf,
+        pub(crate) repository: Repository,
         worktree: Worktree,
     }
 
     impl Fixture {
-        pub(super) fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let folder =
                 std::env::temp_dir().join(format!("redshift-work-{}", redshift_core::id::new_id()));
             let project = folder.join("shop");
@@ -963,7 +965,7 @@ mod tests {
         }
     }
 
-    pub(super) fn git(folder: &Path, args: &[&str]) {
+    pub(crate) fn git(folder: &Path, args: &[&str]) {
         let status = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(["-c", "commit.gpgsign=false"])

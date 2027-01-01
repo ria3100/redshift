@@ -5,7 +5,7 @@
 //! The `gh` command, through which GitHub is asked: whether it can be used, and what kept it from
 //! answering.
 
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -109,18 +109,35 @@ impl Output {
 
 /// Runs `gh` in `folder`. An answer of more than `most` bytes is an error.
 pub(crate) fn gh(folder: &Path, args: &[&str], most: u64) -> Result<Output, Trouble> {
+    gh_told(folder, args, None, most)
+}
+
+/// As [`gh`], which reads `input`.
+pub(crate) fn gh_told(
+    folder: &Path,
+    args: &[&str],
+    input: Option<&str>,
+    most: u64,
+) -> Result<Output, Trouble> {
     let gh = find_program("gh", &[]).ok_or(Trouble::Missing)?;
-    Ok(run(&gh, folder, args, most, LIMIT)?)
+    Ok(run(&gh, folder, args, input, most, LIMIT)?)
 }
 
 /// The same for what changes something on GitHub. Only what the user does on a screen comes here.
 pub(crate) fn write(args: &[&str]) -> Result<Output, Trouble> {
     let gh = find_program("gh", &[]).ok_or(Trouble::Missing)?;
     let folder = std::env::temp_dir();
-    Ok(run(&gh, &folder, args, MOST_ERROR, WRITE_LIMIT)?)
+    Ok(run(&gh, &folder, args, None, MOST_ERROR, WRITE_LIMIT)?)
 }
 
-fn run(gh: &Path, folder: &Path, args: &[&str], most: u64, limit: Duration) -> io::Result<Output> {
+fn run(
+    gh: &Path,
+    folder: &Path,
+    args: &[&str],
+    input: Option<&str>,
+    most: u64,
+    limit: Duration,
+) -> io::Result<Output> {
     let mut command = Command::new(gh);
     command
         .args(args)
@@ -128,11 +145,19 @@ fn run(gh: &Path, folder: &Path, args: &[&str], most: u64, limit: Duration) -> i
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     command.env("PATH", login_path());
     let mut child = command.spawn()?;
+    if let (Some(mut pipe), Some(input)) = (child.stdin.take(), input.map(str::to_owned)) {
+        // If it ends without reading all, its answer says why.
+        std::thread::spawn(move || drop(pipe.write_all(input.as_bytes())));
+    }
     // One byte more tells that there is more.
     let output = reader(child.stdout.take(), most.saturating_add(1));
     let error = reader(child.stderr.take(), MOST_ERROR);
@@ -298,10 +323,10 @@ pub(crate) mod tests {
         let program = folder.join("gh");
         std::fs::write(&program, "#!/bin/sh\necho \"$1\"; echo why >&2; exit 4\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let ran = run(&program, &folder, &["word"], 100, LIMIT).unwrap();
+        let ran = run(&program, &folder, &["word"], None, 100, LIMIT).unwrap();
         assert_eq!((ran.code, &*ran.stdout), (Some(4), &b"word\n"[..]));
         assert_eq!(ran.stderr, "why\n");
-        let error = run(&program, &folder, &["word"], 2, LIMIT).unwrap_err();
+        let error = run(&program, &folder, &["word"], None, 2, LIMIT).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
         std::fs::remove_dir_all(folder).unwrap();
     }

@@ -195,9 +195,7 @@ impl State {
             Step::Commit => {
                 self.ask_in_turn(session, Goal::Commit, |_| tr!("publish-ask-commit"));
             }
-            Step::CommitAndPush => self.ask_in_turn(session, Goal::CommitAndPush, |branch| {
-                tr!("publish-ask-push", branch = branch.to_owned())
-            }),
+            Step::CommitAndPush => self.ask_to_push(session),
             Step::CommitAndCreatePull => self.ask_for_pull(session, true),
             Step::Push => self.push(at, session),
             Step::PushAndCreatePull | Step::CreatePull => self.ask_for_pull(session, false),
@@ -205,6 +203,25 @@ impl State {
             Step::ResolveConflicts => self.ask_to_resolve(session),
             Step::UpdateBranch => self.ask_to_update(session),
         }
+    }
+}
+
+impl State {
+    /// If the branch has another name there, Git's settings say which. The agent is not told: who
+    /// made the pull request chose that name, which can be a command to a shell, and there may be a
+    /// password in the address.
+    fn ask_to_push(&mut self, session: &str) {
+        let local = (self.lives.get(session)).and_then(|live| live.publish.local.as_ref());
+        let is_elsewhere = local.is_some_and(|local| {
+            matches!(&local.destination, Destination::To { branch, .. } if *branch != local.branch)
+        });
+        self.ask_in_turn(session, Goal::CommitAndPush, |branch| {
+            if is_elsewhere {
+                tr!("publish-ask-push-set")
+            } else {
+                tr!("publish-ask-push", branch = branch.to_owned())
+            }
+        });
     }
 }
 
@@ -382,6 +399,26 @@ mod tests {
             assert_eq!(expects, creates, "{step:?}");
             std::fs::remove_dir_all(data).unwrap();
         }
+    }
+
+    #[test]
+    fn the_agent_hears_neither_the_address_nor_the_name_of_a_branch_elsewhere() {
+        let (mut state, data) = with_changes();
+        let local = &mut state.lives.get_mut("a").unwrap().publish.local;
+        let local = local.as_mut().unwrap();
+        local.branch = "mine$(x)".into();
+        local.destination = Destination::To {
+            remote: "https://me:secret@github.com/guest/r.git".into(),
+            branch: "keys$(x)".into(),
+        };
+        state.go_step(ScreenId::WINDOW, "a", Step::CommitAndPush);
+        let said = said_to_agent(&state);
+        assert_eq!(said, [tr!("publish-ask-push-set")]);
+        assert!(said[0].contains("`git -c push.default=upstream push`"));
+        for hidden in ["$(", "keys", "mine", "secret", "guest", "github.com"] {
+            assert!(!said[0].contains(hidden), "{hidden}");
+        }
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

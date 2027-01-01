@@ -445,7 +445,7 @@ impl Repository {
         // What is known here may be old, so the remote itself is asked.
         Ok(match self.destination(branch) {
             Destination::Nowhere => Pushed::No,
-            Destination::Unclear { .. } => Pushed::Unknown,
+            Destination::Unclear { .. } | Destination::Closed { .. } => Pushed::Unknown,
             Destination::To { remote, branch } => match self.remote_head(&remote, &branch) {
                 Ok(there) if self.is_after(&to.head, &there) => Pushed::No,
                 Ok(_) => Pushed::Yes,

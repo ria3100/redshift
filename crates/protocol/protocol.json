@@ -1772,6 +1772,7 @@
         "hasSession": "bool",
         "isFork": "bool",
         "number": "u32",
+        "openIn": "text?",
         "state": "PullState",
         "title": "text"
       }
@@ -2783,6 +2784,7 @@
         "closed": {},
         "hasPull": {},
         "mainBranch": {},
+        "noAccess": {},
         "noChanges": {},
         "noCommits": {},
         "nothingToPush": {},

@@ -5,6 +5,8 @@
 //! The pull request that a session begins with, which the user can choose until then. Nothing is
 //! fetched or run before the first message.
 
+use std::path::PathBuf;
+
 use redshift_core::id::new_id;
 use redshift_core::start::{Home, PullStart};
 use redshift_core::text::visible;
@@ -15,7 +17,7 @@ use super::question::About;
 use super::screen::{Screen, ScreenId};
 use super::{State, after, refresh_soon, with};
 use crate::github::Trouble;
-use crate::snapshot::trouble_item;
+use crate::snapshot::{trouble_item, with_tilde};
 use crate::start::{Found, Heard, find};
 use crate::work;
 use redshift_protocol::contract::{PickItem, PickMiss, PullPick, PullState};
@@ -100,8 +102,10 @@ impl State {
         let query = pick.query.clone();
         pick.asked = Some(query.clone());
         let (id, home, owner) = (pick.id.clone(), pick.home.clone(), session.to_owned());
+        let roots = self.workspace.sessions.iter().filter_map(root_of);
+        let roots: Vec<PathBuf> = roots.cloned().collect();
         work::away(
-            move || find(&project, home, &query),
+            move || find(&project, home, &query, &roots),
             move |found| {
                 with(|state| state.pulls_heard(at, &owner, &id, found));
                 refresh_soon();
@@ -140,13 +144,13 @@ impl State {
         let Some(found) = found.cloned() else {
             return;
         };
-        if let Some(other) = self.session_of_pull(session, &found.start) {
+        if let Some(other) = self.session_of_pull(session, &found) {
             let other = other.id.clone();
             self.pick_pull(at, session, None);
             self.select(at, &other);
             return;
         }
-        if !found.origin.can_begin() {
+        if !can_begin(&found) {
             return;
         }
         self.pick_pull(at, session, None);
@@ -181,8 +185,10 @@ impl State {
         })
     }
 
-    /// Another session of the project that works on the pull request, or is to.
-    fn session_of_pull(&self, session: &str, pull: &PullStart) -> Option<&Session> {
+    /// Another session of the project that works on the pull request or is to, or whose worktree
+    /// has its branch.
+    fn session_of_pull(&self, session: &str, found: &Found) -> Option<&Session> {
+        let pull = &found.start;
         let project = &self.workspace.session(session)?.project;
         self.workspace.sessions.iter().find(|entry| {
             entry.project == *project
@@ -192,7 +198,8 @@ impl State {
                     .known_pulls()
                     .has(&pull.host, &pull.repository, pull.number)
                     || matches!(&entry.starts_at, Some(StartPoint::Pull { pull: other })
-                        if other.url() == pull.url()))
+                        if other.url() == pull.url())
+                    || found.open_in.is_some() && root_of(entry) == found.open_in.as_ref())
         })
     }
 
@@ -200,21 +207,26 @@ impl State {
         let pick = screen.visit(session)?.pick.as_ref()?;
         self.unsettled(session)?;
         let (pulls, is_cut) = pick.pulls().unwrap_or_default();
-        let items = pulls.iter().map(|found| PickItem {
-            number: found.start.number,
-            title: visible(&found.start.title).into_owned(),
-            author: visible(&found.author).into_owned(),
-            branch: visible(&found.start.head).into_owned(),
-            state: match found.origin.ended {
-                Some(Ended::Merged) => PullState::Merged,
-                Some(Ended::Closed) => PullState::Closed,
-                None if found.is_draft => PullState::Draft,
-                None => PullState::Open,
-            },
-            is_fork: found.origin.is_fork,
-            can_push: found.origin.can_push(),
-            has_session: self.session_of_pull(session, &found.start).is_some(),
-            can_begin: found.origin.can_begin(),
+        let items = pulls.iter().map(|found| {
+            let has_session = self.session_of_pull(session, found).is_some();
+            let open_in = found.open_in.as_ref().filter(|_| !has_session);
+            PickItem {
+                number: found.start.number,
+                title: visible(&found.start.title).into_owned(),
+                author: visible(&found.author).into_owned(),
+                branch: visible(&found.start.head).into_owned(),
+                state: match found.origin.ended {
+                    Some(Ended::Merged) => PullState::Merged,
+                    Some(Ended::Closed) => PullState::Closed,
+                    None if found.is_draft => PullState::Draft,
+                    None => PullState::Open,
+                },
+                is_fork: found.origin.is_fork,
+                can_push: found.origin.can_push(),
+                has_session,
+                open_in: open_in.map(|root| visible(&with_tilde(root)).into_owned()),
+                can_begin: can_begin(found),
+            }
         });
         let (miss, trouble) = match &pick.heard {
             Some(Err(trouble)) => (None, Some(trouble_item(trouble))),
@@ -238,6 +250,18 @@ impl State {
     }
 }
 
+fn root_of(session: &Session) -> Option<&PathBuf> {
+    match &session.place {
+        Place::Worktree(worktree) => Some(&worktree.root),
+        Place::Folder | Place::NewWorktree | Place::Cleared(_) => None,
+    }
+}
+
+/// Git checks a branch out only once.
+fn can_begin(found: &Found) -> bool {
+    found.origin.can_begin() && found.open_in.is_none()
+}
+
 impl Pick {
     fn pulls(&self) -> Option<(&[Found], bool)> {
         match &self.heard {
@@ -249,9 +273,8 @@ impl Pick {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use redshift_core::pull::PullRef;
+    use redshift_core::workspace::Worktree;
 
     use super::super::testing::with_sessions;
     use super::*;
@@ -350,6 +373,54 @@ mod tests {
         state.start_pull(AT, "a", 12);
         assert_eq!(state.screens.selected(AT), Some("b"));
         assert_eq!(start(&state), None);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn a_branch_that_is_open_elsewhere_is_told_of_and_not_begun_with() {
+        let mut open = own(12);
+        open.open_in = Some("/work/shop".into());
+        let (mut state, data) = lists(vec![open]);
+        let item = shown(&state).unwrap().items.remove(0);
+        assert_eq!(item.open_in.as_deref(), Some("/work/shop"));
+        assert!(!item.can_begin && !item.has_session);
+        state.start_pull(AT, "a", 12);
+        assert_eq!(start(&state), None);
+
+        let root = PathBuf::from("/work/shop");
+        state.workspace.session_mut("b").unwrap().place = Place::Worktree(Worktree {
+            root: root.clone(),
+            folder: root,
+            branch: "keys".into(),
+            base: "abc".into(),
+            base_branch: None,
+        });
+        let item = shown(&state).unwrap().items.remove(0);
+        assert!(item.has_session && item.open_in.is_none());
+        state.start_pull(AT, "a", 12);
+        assert_eq!(state.screens.selected(AT), Some("b"));
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn nothing_of_a_fork_is_here_before_the_answer() {
+        let (mut state, data) = lists(vec![found(12)]);
+        let project = data.join("shop");
+        let before = state.workspace.session("a").unwrap().clone();
+        state.start_pull(AT, "a", 12);
+        let now = state.workspace.session("a").unwrap();
+        assert_eq!((&now.place, &now.starts_at), (&before.place, &None));
+        // The setup command, hooks, servers and bots all come from the folder of the session.
+        assert_eq!(state.folder("a"), Some(project.clone()));
+        let live = &state.lives["a"];
+        assert!(live.preparing.is_none(), "no worktree is being made");
+        assert!(live.exchange.agent.is_none(), "no agent runs");
+        let left: Vec<_> = std::fs::read_dir(&project).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
+
+        // Only the first message after the answer makes a worktree.
+        state.begin_with_pull("a", found(12).start);
+        assert!(state.lives["a"].preparing.is_none());
         let _ = std::fs::remove_dir_all(data);
     }
 
