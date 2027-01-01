@@ -18,6 +18,7 @@ changes-files =
     }
 changes-lines = { $added } lines added, { $removed } removed
 changes-none = No changes
+changes-show-branch = Show Branch Changes
 changes-no-repository-title = Not a Git repository
 changes-no-repository-message = Changes are shown for projects in a Git repository.
 changes-no-base-title = Nothing to compare with

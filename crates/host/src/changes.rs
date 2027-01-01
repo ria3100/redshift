@@ -10,14 +10,14 @@ use std::path::{Path, PathBuf};
 use redshift_core::detail::PatchHunk;
 use redshift_core::errand::{Changed, Given, Scope};
 use redshift_core::workspace::Side;
-use redshift_git::{FileDiff, Known, LineKind, Repository};
+use redshift_git::{FileDiff, Known, LineKind, Repository, Start};
 use redshift_os::on_main;
 
 use redshift_protocol::contract::{ChangesScope, ChangesState};
 
 /// What to compare, independent of the app's state.
 pub(crate) enum Compare {
-    Uncommitted,
+    Uncommitted(Known),
     Branch(Known),
     Turn { before: String, after: String },
 }
@@ -26,6 +26,8 @@ pub(crate) struct Loaded {
     pub(crate) state: ChangesState,
     pub(crate) base: Option<String>,
     pub(crate) files: Vec<FileDiff>,
+    /// Where there are changes, if there are none here.
+    pub(crate) elsewhere: Option<ChangesScope>,
 }
 
 impl Loaded {
@@ -34,6 +36,7 @@ impl Loaded {
             state,
             base: None,
             files: Vec::new(),
+            elsewhere: None,
         }
     }
 }
@@ -181,18 +184,26 @@ fn changed(file: FileDiff) -> Changed {
     }
 }
 
+/// Whether what is committed differs from what the branch began from.
+fn has_commits(repository: &Repository, start: &Start) -> bool {
+    let trees = repository
+        .fork_tree(start)
+        .and_then(|fork| Ok((fork, repository.head_tree()?)));
+    trees.is_ok_and(|(fork, head)| fork != head)
+}
+
 fn load(folder: &Path, compare: &Compare) -> Loaded {
     let Some(repository) = crate::work::repository(folder).filter(Repository::is_repository) else {
         return Loaded::nothing(ChangesState::NoRepository);
     };
     let nothing_known = Known::default();
     let start = repository.start(match compare {
-        Compare::Branch(known) => known,
-        Compare::Uncommitted | Compare::Turn { .. } => &nothing_known,
+        Compare::Uncommitted(known) | Compare::Branch(known) => known,
+        Compare::Turn { .. } => &nothing_known,
     });
     let base = start.as_ref().and_then(|start| start.name.clone());
     let result = match compare {
-        Compare::Uncommitted => repository
+        Compare::Uncommitted(_) => repository
             .head_tree()
             .and_then(|from| Ok((from, repository.snapshot()?))),
         Compare::Turn { before, after } => Ok((before.clone(), after.clone())),
@@ -210,6 +221,10 @@ fn load(folder: &Path, compare: &Compare) -> Loaded {
         Ok(files) => Loaded {
             state: ChangesState::Ready,
             base,
+            elsewhere: start
+                .filter(|_| files.is_empty() && matches!(compare, Compare::Uncommitted(_)))
+                .filter(|start| has_commits(&repository, start))
+                .map(|_| ChangesScope::Branch),
             files,
         },
         Err(error) => Loaded {
@@ -218,5 +233,86 @@ fn load(folder: &Path, compare: &Compare) -> Loaded {
                 text: error.to_string(),
             })
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::work::tests::{Fixture, git};
+
+    const ELSEWHERE: Option<ChangesScope> = Some(ChangesScope::Branch);
+
+    fn uncommitted(folder: &Path) -> Loaded {
+        load(folder, &Compare::Uncommitted(Known::default()))
+    }
+
+    #[test]
+    fn what_was_committed_to_the_branch_is_offered_once_nothing_else_is_left() {
+        let fixture = Fixture::new();
+        let folder = fixture.folder.join("shop");
+        git(&folder, &["switch", "-q", "-c", "work"]);
+        assert_eq!(uncommitted(&folder).elsewhere, None, "nothing was done");
+
+        std::fs::write(folder.join("a.rs"), "a\n").unwrap();
+        let loaded = uncommitted(&folder);
+        assert_eq!((loaded.files.len(), loaded.elsewhere), (1, None));
+
+        git(&folder, &["add", "a.rs"]);
+        git(&folder, &["commit", "-q", "-m", "two"]);
+        let loaded = uncommitted(&folder);
+        assert_eq!((loaded.files.len(), loaded.elsewhere), (0, ELSEWHERE));
+        let branch = load(&folder, &Compare::Branch(Known::default()));
+        assert_eq!((branch.files.len(), branch.elsewhere), (1, None));
+
+        std::fs::write(folder.join("b.rs"), "b\n").unwrap();
+        assert_eq!(uncommitted(&folder).elsewhere, None, "there is more here");
+    }
+
+    #[test]
+    fn a_branch_without_changes_of_its_own_is_not_offered() {
+        let fixture = Fixture::new();
+        let folder = fixture.folder.join("shop");
+        std::fs::write(folder.join("a.rs"), "a\n").unwrap();
+        git(&folder, &["add", "a.rs"]);
+        git(&folder, &["commit", "-q", "-m", "two"]);
+        let loaded = uncommitted(&folder);
+        assert!(loaded.files.is_empty(), "on the main branch");
+        assert_eq!(loaded.elsewhere, None);
+
+        git(&folder, &["switch", "-q", "-c", "work"]);
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", "three"]);
+        assert_eq!(uncommitted(&folder).elsewhere, None, "no file differs");
+    }
+
+    #[test]
+    fn what_the_branch_is_known_to_begin_from_decides() {
+        let fixture = Fixture::new();
+        let folder = fixture.folder.join("shop");
+        for (branch, file) in [("next", "a.rs"), ("work", "b.rs")] {
+            git(&folder, &["switch", "-q", "-c", branch]);
+            std::fs::write(folder.join(file), "x\n").unwrap();
+            git(&folder, &["add", file]);
+            git(&folder, &["commit", "-q", "-m", file]);
+        }
+        let from = |base: &str| {
+            let pull = redshift_git::PullBranch {
+                branch: "work".into(),
+                base: base.into(),
+                head: String::new(),
+                repository: "o/r".into(),
+            };
+            let known = Known {
+                pull: Some(pull),
+                made: None,
+            };
+            load(&folder, &Compare::Uncommitted(known))
+        };
+        let loaded = from("next");
+        assert_eq!(
+            (loaded.base.as_deref(), loaded.elsewhere),
+            (Some("next"), ELSEWHERE)
+        );
+        assert_eq!(from("work").elsewhere, None, "nothing since there");
     }
 }

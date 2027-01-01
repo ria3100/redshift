@@ -2403,15 +2403,17 @@ nonisolated public struct ChangesSnapshot: Codable, Hashable, Sendable {
     public var lastTurn: UInt32?
     public var state: ChangesState
     public var files: [FileItem]
+    public var elsewhere: ChangesScope?
     public var comments: [CommentItem]
 
-    public init(session: String?, scope: ChangesScope, base: String?, lastTurn: UInt32?, state: ChangesState, files: [FileItem], comments: [CommentItem]) {
+    public init(session: String?, scope: ChangesScope, base: String?, lastTurn: UInt32?, state: ChangesState, files: [FileItem], elsewhere: ChangesScope?, comments: [CommentItem]) {
         self.session = session
         self.scope = scope
         self.base = base
         self.lastTurn = lastTurn
         self.state = state
         self.files = files
+        self.elsewhere = elsewhere
         self.comments = comments
     }
 }

@@ -1843,10 +1843,10 @@ impl State {
         let is_answer = matches!(reading, Reading::Pull { .. });
         let before = live.publish.pull_branch();
         let again = live.publish.heard(folder, reading);
-        // The pull request says what the branch is compared with.
+        // The pull request says what the branch is compared with, and whether it has changes.
         if live.publish.pull_branch() != before {
             let compares = |screen: &Screen| {
-                screen.changes.scope == ChangesScope::Branch
+                !matches!(screen.changes.scope, ChangesScope::Turn { .. })
                     && screen.changes.session.as_deref() == Some(session)
             };
             for at in self.screens.ids() {
@@ -3286,7 +3286,7 @@ impl State {
     fn compare(&self, session: &str, scope: &ChangesScope) -> Option<(PathBuf, Compare)> {
         let entry = self.workspace.session(session)?;
         let compare = match scope {
-            ChangesScope::Uncommitted => Compare::Uncommitted,
+            ChangesScope::Uncommitted => Compare::Uncommitted(self.known(session)),
             ChangesScope::Branch => Compare::Branch(self.known(session)),
             ChangesScope::Turn { id } => {
                 let (before, after) = self.turn_trees(session, *id)?;

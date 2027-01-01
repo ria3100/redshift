@@ -570,6 +570,7 @@ pub(crate) fn changes(
             state => state.clone(),
         },
         files: loaded.files.iter().map(file_item).collect(),
+        elsewhere: loaded.elsewhere.clone(),
         comments: session
             .and_then(|session| workspace.session(session))
             .map_or_else(Vec::new, |session| {

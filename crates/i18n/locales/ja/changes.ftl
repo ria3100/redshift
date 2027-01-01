@@ -14,6 +14,7 @@ changes-of-turn = このターンの変更を表示
 changes-files = { $count } ファイルを変更
 changes-lines = { $added } 行追加、{ $removed } 行削除
 changes-none = 変更なし
+changes-show-branch = ブランチの変更を表示
 changes-no-repository-title = Git リポジトリではありません
 changes-no-repository-message = 変更は Git リポジトリのプロジェクトで表示されます。
 changes-no-base-title = 比較の対象なし

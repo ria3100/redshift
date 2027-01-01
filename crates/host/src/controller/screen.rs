@@ -966,6 +966,7 @@ mod tests {
             state: ChangesState::Ready,
             base: Some(base.into()),
             files: Vec::new(),
+            elsewhere: None,
         };
         let read = ("b".to_owned(), ChangesScope::Uncommitted);
         app.state.changes_read(app.other, &read, loaded("main"));
@@ -1151,6 +1152,7 @@ mod tests {
             state: ChangesState::Ready,
             base: None,
             files: Vec::new(),
+            elsewhere: None,
         };
         app.state.changes_read(ONE, &read, late);
         assert_eq!(read_for(&app), Some(("b", &UNCOMMITTED)));

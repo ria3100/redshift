@@ -508,7 +508,11 @@ struct ChangesScreen: View {
             EmptyState(L10n.changesFailed, symbol: "exclamationmark.triangle", message: text)
         case .ready:
             if model.snapshot.files.isEmpty, model.strays.isEmpty {
-                EmptyState(L10n.changesNone, symbol: "checkmark")
+                EmptyState(L10n.changesNone, symbol: "checkmark") {
+                    if let scope = model.snapshot.elsewhere {
+                        Button(L10n.changesShowBranch) { rust.send(.showChanges(scope: scope)) }.buttonStyle(.normal)
+                    }
+                }
             } else {
                 files
             }

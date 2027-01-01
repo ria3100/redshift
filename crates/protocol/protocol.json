@@ -897,6 +897,7 @@
       "fields": {
         "base": "text?",
         "comments": "[CommentItem]",
+        "elsewhere": "ChangesScope?",
         "files": "[FileItem]",
         "lastTurn": "u32?",
         "scope": "ChangesScope",

@@ -478,6 +478,8 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
 
 - A panel on the glass like the chat's. Its top bar has the scope as a menu (uncommitted, since the base branch, last
   turn), the lines added and removed, and a close button.
+- With nothing uncommitted it says "No changes". If the branch has changes in its commits, Show Branch Changes stands under
+  that and switches to them. The host says so, and which scope that is (`ChangesSnapshot.elsewhere`).
 - Files one under another in one list. A header stays at the top while its file scrolls; a click folds it. Only this
   header has a line under it, to set it apart from the code that scrolls below. It has no background: rows are cut off
   where it is (`.cutOff(under:)`), as a second translucent layer would be denser than the panel. Names, also in the

@@ -301,7 +301,7 @@
     {"id":7,"type":"turn"}
   ],
   "ChangesSnapshot": [
-    {"session":"a","scope":{"type":"uncommitted"},"base":"a","lastTurn":7,"state":{"type":"noSession"},"files":[{"path":"a","name":"a","oldName":null,"change":{"type":"added"},"added":7,"removed":7,"binary":true,"cut":true,"hunks":[]}],"comments":[{"id":"a","path":"a","name":"a","side":{"type":"old"},"first":7,"last":7,"text":"a","mentions":[]}]}
+    {"session":"a","scope":{"type":"uncommitted"},"base":"a","lastTurn":7,"state":{"type":"noSession"},"files":[{"path":"a","name":"a","oldName":null,"change":{"type":"added"},"added":7,"removed":7,"binary":true,"cut":true,"hunks":[]}],"elsewhere":{"type":"uncommitted"},"comments":[{"id":"a","path":"a","name":"a","side":{"type":"old"},"first":7,"last":7,"text":"a","mentions":[]}]}
   ],
   "ChangesState": [
     {"type":"noSession"},
@@ -1344,7 +1344,7 @@
     {"body":{"icons":[]},"type":"icons"},
     {"body":{"sessions":[],"projects":[],"bots":[],"botsFolder":"a","project":null,"botSheet":null,"botSaved":null,"botAgents":[],"place":{"type":"sessions"},"scheduleTrouble":true,"schedules":null,"scheduleSheet":null,"scheduleHistory":null,"memory":null,"commands":null,"selected":null},"type":"sidebar"},
     {"body":{"hasProjects":true,"agents":[],"session":null,"keep":7,"grows":null,"rows":[],"keepEnd":7,"earlier":7,"find":null,"approvals":[],"inquiries":[],"workingSince":null,"comments":7,"quotes":[],"attachments":[],"coming":[],"missing":[],"held":[],"canShowFiles":true,"completion":null,"branches":null,"pick":null,"queue":[],"queueState":{"type":"goes"},"progress":{"type":"agent"},"retry":null,"panels":{"sidebar":true,"beside":null,"terminal":true},"memory":null,"commands":null,"redo":null,"unfinished":null,"asksToGoOn":true,"takesMessage":true,"canSendQueued":true,"stop":null,"departure":null,"hearsWhileAsking":true,"isRecalled":true,"unsaved":null},"type":"chat"},
-    {"body":{"session":null,"scope":{"type":"uncommitted"},"base":null,"lastTurn":null,"state":{"type":"noSession"},"files":[],"comments":[]},"type":"changes"},
+    {"body":{"session":null,"scope":{"type":"uncommitted"},"base":null,"lastTurn":null,"state":{"type":"noSession"},"files":[],"elsewhere":null,"comments":[]},"type":"changes"},
     {"body":{"sidebar":true,"session":null,"tabs":[],"shown":null,"shellObstacle":null,"first":7,"from":7,"lines":[],"project":null,"hasOperations":true,"optionIsMeta":true},"type":"terminal"},
     {"body":{"session":null,"errands":[],"shown":null,"meaning":null,"request":"a","canShowFiles":true,"given":null,"keep":7,"grows":null,"rows":[],"keepEnd":7},"type":"errands"},
     {"body":{"session":null,"number":null,"loading":true,"rests":true,"page":null,"trouble":null},"type":"pull"},

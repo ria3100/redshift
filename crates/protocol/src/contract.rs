@@ -1674,6 +1674,8 @@ redshift_shape::contract! {
         last_turn: Option<u32>,
         state: ChangesState,
         files: Vec<FileItem>,
+        /// Where there are changes, if there are none in `scope`.
+        elsewhere: Option<ChangesScope>,
         comments: Vec<CommentItem>,
     }
     }

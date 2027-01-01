@@ -242,11 +242,14 @@ mod tests {
 
     use super::super::testing::with_sessions;
     use super::*;
+    use crate::changes::Changes;
     use crate::github::tests::output;
     use crate::github::{Output, Trouble};
     use crate::publish::Reading;
     use crate::publish::tests::{Project, pull, said};
-    use redshift_protocol::contract::{Action, ProgramState, SetupKind, TroubleKind};
+    use redshift_protocol::contract::{
+        Action, ChangesScope, ProgramState, SetupKind, SidePanel, TroubleKind,
+    };
 
     /// With changes to commit and commits to push in session "a".
     fn with_changes() -> (State, PathBuf) {
@@ -757,6 +760,22 @@ mod tests {
         desk.restart();
         desk.read(&both);
         assert_eq!(desk.shown(), Some(13));
+    }
+
+    #[test]
+    fn the_changes_are_read_again_once_the_base_of_the_branch_is_known() {
+        let mut desk = Desk::new();
+        let at = ScreenId::WINDOW;
+        for scope in [ChangesScope::Uncommitted, ChangesScope::Branch] {
+            desk.state.lives.get_mut("a").unwrap().publish = Publish::default();
+            let screen = desk.state.screens.get_mut(at).unwrap();
+            screen.panel = Some(SidePanel::Changes);
+            screen.changes = Changes::default();
+            screen.changes.choose(scope, Some("a".into()));
+            desk.read(&Hub::new(&[(12, "work", "OPEN")]));
+            let reading = &desk.state.screens.get(at).unwrap().changes.reading;
+            assert!(reading.is_some());
+        }
     }
 
     #[test]
