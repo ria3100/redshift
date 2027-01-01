@@ -9,6 +9,7 @@ mod diff;
 mod latest;
 mod name;
 mod origin;
+mod remote;
 mod repository;
 mod rewind;
 

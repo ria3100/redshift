@@ -74,6 +74,7 @@ fn origin_of(folder: &Path, known: Option<Origin>) -> Option<Origin> {
     let origin = Origin {
         commits,
         remotes: marks(&addresses),
+        common: repository.common_mark().unwrap_or_default(),
     };
     (!origin.is_empty()).then_some(origin)
 }
@@ -587,6 +588,45 @@ mod tests {
         };
         answered(AT, &id, Answer::Cancelled);
         message
+    }
+
+    #[test]
+    fn the_common_mark_is_noted_and_follows_the_remote() {
+        let app = App::in_repository();
+        let note = || {
+            on(|state| state.note_origins());
+            while work::go_on() {}
+            on(|state| state.workspace.projects[0].origin.clone()).unwrap()
+        };
+        let before = note();
+        assert_eq!(before.common, None, "it has no remote");
+        let shop = app.at("shop");
+        git(
+            &shop,
+            &["remote", "add", "origin", "git@example.com:o/shop.git"],
+        );
+        let over_ssh = note();
+        assert!(over_ssh.common.is_some());
+        assert_eq!(over_ssh.commits, before.commits);
+        let with_password = "https://me:hunter2@example.com/o/shop";
+        git(&shop, &["remote", "set-url", "origin", with_password]);
+        let over_https = note();
+        assert_eq!(over_https.common, over_ssh.common);
+        assert_ne!(over_https.remotes, over_ssh.remotes);
+        let saved = serde_json::to_string(&on(|state| state.workspace.clone())).unwrap();
+        assert!(saved.contains(over_https.common.as_deref().unwrap()));
+        assert!(!saved.contains("hunter2") && !saved.contains("example.com"));
+        // What was saved before there were such marks.
+        on(|state| {
+            let entry = state.workspace.project_mut(&app.project).unwrap();
+            entry.origin.as_mut().unwrap().common = None;
+        });
+        assert_eq!(note(), over_https);
+        let fork = "https://example.com/me/shop";
+        git(&shop, &["remote", "set-url", "origin", fork]);
+        assert_ne!(note().common, over_ssh.common);
+        git(&shop, &["remote", "remove", "origin"]);
+        assert_eq!(note(), before);
     }
 
     #[test]

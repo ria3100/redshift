@@ -580,12 +580,19 @@ impl Repository {
 
     /// The addresses of its remotes, as Git uses them.
     pub fn addresses(&self) -> io::Result<Vec<String>> {
+        let remotes = self.remotes()?.into_iter();
+        Ok(remotes.map(|(_, address)| address).collect())
+    }
+
+    /// Its remotes, each with its address as Git uses it.
+    pub(crate) fn remotes(&self) -> io::Result<Vec<(String, String)>> {
         let remotes = self.run(&["remote", "-v"])?;
-        let addresses = remotes
-            .lines()
-            .filter_map(|line| line.split_once('\t')?.1.rsplit_once(" (fetch)"))
-            .map(|(address, _)| address.to_owned());
-        Ok(addresses.collect())
+        let remotes = remotes.lines().filter_map(|line| {
+            let (name, rest) = line.split_once('\t')?;
+            let (address, _) = rest.rsplit_once(" (fetch)")?;
+            Some((name.to_owned(), address.to_owned()))
+        });
+        Ok(remotes.collect())
     }
 
     /// The address of `origin`, or else of the only remote.

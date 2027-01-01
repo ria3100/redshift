@@ -64,6 +64,9 @@ pub struct Origin {
     pub commits: Vec<String>,
     /// Marks of its remotes' addresses, which can have a password in them.
     pub remotes: Vec<String>,
+    /// The mark that the folder has in common with the same one in other copies, if it has a remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common: Option<String>,
 }
 
 impl Origin {
@@ -751,6 +754,16 @@ impl Workspace {
         sessions
     }
 
+    /// The mark by which the project is shown as one with its copy on another machine. Of several
+    /// copies here, only the one that was added first has it.
+    pub fn common_mark(&self, project: &str) -> Option<&str> {
+        let mark = self.project(project)?.origin.as_ref()?.common.as_deref()?;
+        let has_it = |origin: &Origin| origin.common.as_deref() == Some(mark);
+        let mut projects = self.projects.iter();
+        let first = projects.find(|other| other.origin.as_ref().is_some_and(has_it))?;
+        (first.id == project).then_some(mark)
+    }
+
     /// The project new sessions go to when none is named: the selected session's, else the first.
     pub fn current_project(&self, selected: Option<&str>) -> Option<&Project> {
         selected
@@ -982,12 +995,42 @@ mod tests {
         let origin = Origin {
             commits: vec!["a".into(), "b".into()],
             remotes: vec!["r".into()],
+            common: None,
         };
         let remotes = |remote: &str| [remote.to_owned()];
         assert!(origin.is_in(|commit| commit == "b", &[]));
         assert!(origin.is_in(|_| false, &remotes("r")));
         assert!(!origin.is_in(|commit| commit == "c", &remotes("s")));
         assert!(Origin::default().is_empty() && !origin.is_empty());
+    }
+
+    #[test]
+    fn of_several_copies_the_one_added_first_has_the_common_mark() {
+        let mut workspace = Workspace::default();
+        let [first, second, other, alone] =
+            ["/a", "/b", "/c", "/d"].map(|path| workspace.add_project(Path::new(path)));
+        let mark = |workspace: &mut Workspace, project: &str, mark: &str| {
+            let entry = workspace.project_mut(project).unwrap();
+            entry.origin.get_or_insert_default().common = Some(mark.into());
+        };
+        // In another order than they were added.
+        mark(&mut workspace, &second, "x");
+        mark(&mut workspace, &first, "x");
+        mark(&mut workspace, &other, "y");
+        assert_eq!(workspace.common_mark(&first), Some("x"));
+        assert_eq!(workspace.common_mark(&second), None);
+        assert_eq!(workspace.common_mark(&other), Some("y"));
+        assert_eq!(workspace.common_mark(&alone), None);
+
+        // Its remote is another one now.
+        mark(&mut workspace, &first, "y");
+        assert_eq!(workspace.common_mark(&first), Some("y"));
+        assert_eq!(workspace.common_mark(&second), Some("x"));
+        assert_eq!(workspace.common_mark(&other), None);
+
+        workspace.remove_project(&first);
+        assert_eq!(workspace.common_mark(&other), Some("y"), "the next one");
+        assert_eq!(workspace.common_mark(&first), None);
     }
 
     #[test]
