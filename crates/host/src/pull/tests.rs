@@ -336,7 +336,7 @@ fn texts_of_others_are_made_visible_and_cut() {
     assert_eq!(summary.head, ":work", "the fork is gone");
     assert_eq!(summary.checks.items[0].name, "CI / a⟨U+202E⟩b c");
     assert_eq!(summary.checks.items[0].url, "", "no page");
-    assert_eq!(content.description.text, "Say hello\n⟨U+202E⟩the⟨U+202E⟩re");
+    assert_eq!(content.description.text, "Say hello\n⟨U+202E⟩the&#x202E;re");
     assert!(content.description.had_hidden && !content.description.is_cut);
     let comments = &content.comments.items;
     assert!(comments.iter().all(|comment| comment.words.is_cut));

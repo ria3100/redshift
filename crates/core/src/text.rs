@@ -27,24 +27,6 @@ pub fn visible(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// `visible` for Markdown, where a character can also be written as its number or name (`&#x202E;`).
-pub fn visible_in_markdown(text: &str) -> String {
-    let mut out = String::new();
-    let mut done = 0;
-    for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
-        if let Event::Text(shown) = event
-            && text[range.clone()].starts_with('&')
-            && let Cow::Owned(shown) = visible(&shown)
-        {
-            out.push_str(&text[done..range.start]);
-            out.push_str(&shown);
-            done = range.end;
-        }
-    }
-    out.push_str(&text[done..]);
-    visible(&out).into_owned()
-}
-
 fn is_hidden(c: char) -> bool {
     match c {
         '\n' | '\t' => false,
@@ -282,21 +264,6 @@ mod tests {
             "~~~~ x\n~~~\n<!-- a -->\n~~~~",
         ] {
             assert_eq!(without_comments(text), None, "{text}");
-        }
-    }
-
-    #[test]
-    fn characters_that_markdown_writes_as_codes_are_shown() {
-        for (text, shown) in [
-            ("a&#x202E;b", "a⟨U+202E⟩b"),
-            ("a&#8203;b &rlm;c", "a⟨U+200B⟩b ⟨U+200F⟩c"),
-            ("[a&#x202E;b](http://a.b)", "[a⟨U+202E⟩b](http://a.b)"),
-            ("a\u{202E}b", "a⟨U+202E⟩b"),
-            ("a &amp; b &lt;c&gt;", "a &amp; b &lt;c&gt;"),
-            ("`&#x202E;`", "`&#x202E;`"),
-            ("|a|\n|-|\n|&#x202E;|", "|a|\n|-|\n|⟨U+202E⟩|"),
-        ] {
-            assert_eq!(visible_in_markdown(text), shown, "{text}");
         }
     }
 

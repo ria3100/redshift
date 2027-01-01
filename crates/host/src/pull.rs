@@ -14,9 +14,7 @@ use std::time::{Duration, Instant};
 
 use redshift_core::address::is_page;
 use redshift_core::pull::{Facts, Hurdle, PullRef, Standing, Verdict};
-use redshift_core::text::{
-    visible, visible_in_markdown, without_comments, without_tags, without_unused_names,
-};
+use redshift_core::text::{visible, without_comments, without_tags, without_unused_names};
 use redshift_core::watch::Ended;
 use serde_json::Value;
 
@@ -602,7 +600,7 @@ impl Room {
         self.left -= kept.chars().count();
         Words {
             is_cut: kept.len() < body.len(),
-            text: visible_in_markdown(&kept),
+            text: visible(&kept).into_owned(),
             had_hidden,
         }
     }
