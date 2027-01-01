@@ -452,8 +452,8 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
   comes after all, or the next message goes. On a screen of another machine, neither chips nor files in a reply can be pressed.
 - **The model does not answer** and the agent asks it again later: below the working row is one line with the time and the
   agent's reason. It is not a row of the conversation: it changes with each try and goes away with the answer.
-- **The folder is not free**, as Git still writes files there from before Redshift was ended: the working row says that the
-  turn waits for Git, with its process ID. It goes on by itself, takes more messages and can be stopped.
+- **The folder is not free**, as files are taken back there for another session, or Git still does so from before Redshift was
+  ended: the working row says that the turn waits for Git, in the second case with its process ID. It goes on by itself, takes more messages and can be stopped.
 - **Stop**: once it is pressed, the working row and the sidebar's dot say "Stopping", and the button and ⌘. are off. If the
   agent does not answer within 10 s, a line over the composer says what a forced stop cuts off and has "Force Stop"; the
   button, the menu item and ⌘. mean that too then. Nothing asks again.

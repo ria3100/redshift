@@ -10,12 +10,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use redshift_agent::Standing;
-use redshift_agent::meets;
 use redshift_core::agent::AgentId;
 use redshift_core::clearing::is_time;
 use redshift_core::id::new_id;
 use redshift_core::limit::{Limit, Stage};
 use redshift_core::log;
+use redshift_core::rewind::overlap;
 use redshift_core::saving::Failing;
 use redshift_core::schedule::{
     Beginning, BotRef, Cause, Ending, MOST_WORKTREES, Plan, Run, RunPlace, RunState, Schedule,
@@ -487,10 +487,13 @@ impl State {
             return None;
         }
         self.workspace.sessions.iter().find_map(|session| {
-            let is_there = matches!(session.place, Place::Folder)
-                && meets(&self.workspace.project(&session.project)?.path, folder);
-            Some(FolderHolder {
-                why: is_there.then(|| self.holds_by(&session.id)).flatten()?,
+            if !matches!(session.place, Place::Folder) {
+                return None;
+            }
+            let why = self.holds_by(&session.id)?;
+            let there = &self.workspace.project(&session.project)?.path;
+            overlap(there, folder).then(|| FolderHolder {
+                why,
                 session: session.id.clone(),
                 title: visible(session.name()).into_owned(),
             })

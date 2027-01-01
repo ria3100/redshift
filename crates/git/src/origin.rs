@@ -9,6 +9,8 @@ use std::fs::OpenOptions;
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Component, Path, PathBuf};
 
+use redshift_os::files::real;
+
 use crate::Repository;
 
 /// Begins what the file `.git` of a worktree says.
@@ -164,17 +166,6 @@ fn was_around(entry: &Path, folder: &Path) -> bool {
     let git = above.find(|path| path.file_name().is_some_and(|name| name == ".git"));
     let root = git.and_then(Path::parent);
     root.is_some_and(|root| real(folder).starts_with(root) || folder.starts_with(root))
-}
-
-/// Without links, as far as it is still there.
-fn real(path: &Path) -> PathBuf {
-    let there = path
-        .ancestors()
-        .find_map(|above| Some((above, above.canonicalize().ok()?)));
-    there.map_or_else(
-        || path.to_path_buf(),
-        |(above, real)| real.join(path.strip_prefix(above).unwrap_or(Path::new(""))),
-    )
 }
 
 /// The way from the folder `from` to `to`, neither of which has a link or `..` in it.

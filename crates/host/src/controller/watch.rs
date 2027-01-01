@@ -17,7 +17,7 @@ use redshift_core::timeline::{Item, Reason};
 use redshift_core::watch::{
     Heard, Input, Local, Remark, Rounds, Seen, Turn, TurnResult, Wait, Watch,
 };
-use redshift_core::workspace::{Activity, Outcome, Place, Session};
+use redshift_core::workspace::{Activity, Outcome};
 use redshift_os::{after, on_main};
 
 use super::screen::ScreenId;
@@ -308,19 +308,6 @@ impl State {
         if !is_quiet {
             self.notify(session, alert);
         }
-    }
-
-    /// The other sessions that work in the folder of `session`.
-    fn sharing(&self, session: &str) -> impl Iterator<Item = &Session> {
-        let place = |entry: &Session| match entry.place {
-            Place::NewWorktree => None,
-            _ => self.workspace.folder_of(entry).map(Path::to_path_buf),
-        };
-        let folder = self.workspace.session(session).and_then(place);
-        self.workspace
-            .sessions
-            .iter()
-            .filter(move |other| other.id != session && folder.is_some() && place(other) == folder)
     }
 
     fn begin_for_watch(&mut self, session: &str, seen: &Seen, local: &Local) {

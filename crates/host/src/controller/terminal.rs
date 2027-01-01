@@ -119,19 +119,16 @@ impl Shells {
         (looks.iter()).all(|(id, look)| self.tab(id).is_none_or(|tab| has_looked(tab, *look)))
     }
 
-    fn at<'a>(&'a self, ground: &'a Path) -> impl Iterator<Item = &'a ShellTab> {
-        self.tabs.iter().filter(|tab| overlap(&tab.ground, ground))
-    }
-
     /// Those in which something runs that may change `ground`.
     pub(super) fn active_at<'a>(&'a self, ground: &'a Path) -> impl Iterator<Item = &'a ShellTab> {
-        self.at(ground).filter(|tab| !tab.shell.ran().is_empty())
+        let tabs = self.tabs.iter();
+        tabs.filter(|tab| !tab.shell.ran().is_empty() && overlap(&tab.ground, ground))
     }
 
     /// Whether the user typed since `moment` in one from which `ground` can be changed.
     pub(super) fn were_typed_in(&self, ground: &Path, moment: Instant) -> bool {
-        self.at(ground)
-            .any(|tab| tab.shell.line().was_typed_in(moment))
+        let mut tabs = self.tabs.iter();
+        tabs.any(|tab| tab.shell.line().was_typed_in(moment) && overlap(&tab.ground, ground))
     }
 
     /// All, as the host ends.

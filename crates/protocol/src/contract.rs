@@ -2250,8 +2250,8 @@ redshift_shape::contract! {
     enum SessionProgress {
         Agent,
         Preparing,
-        /// A Git that Redshift began before it was ended still writes files in the folder, and the
-        /// agent begins after that.
+        /// Git writes files in the folder for starting over, and the agent begins after that. With
+        /// its process if Redshift began it before it was ended.
         Written { process: Option<u32> },
         Rewinding,
         Removing,

@@ -520,14 +520,16 @@ impl State {
     /// In which state the worktree of a session may go now, as far as it is known without looking
     /// at that.
     fn due(&self, session: &Session, reason: &Reason) -> Option<Due> {
-        let around = self.around(&session.id);
-        let is_free = !self.agents.settings.keep_worktrees
-            && !self.screens.is_shown(&session.id)
-            && self.is_at_rest(&session.id)
-            && !self.is_rewinding(&session.id)
-            && !around.shared
-            && !around.leftover
-            && !around.pushing;
+        let is_free = || {
+            let around = self.around(&session.id);
+            !self.agents.settings.keep_worktrees
+                && !self.screens.is_shown(&session.id)
+                && self.is_at_rest(&session.id)
+                && !self.is_rewinding(&session.id)
+                && !around.shared
+                && !around.leftover
+                && !around.pushing
+        };
         let activity = activity_of(&self.lives, &session.id);
         let due = match reason {
             Reason::Age => self.workspace.clearing(session, activity, now()),
@@ -536,7 +538,7 @@ impl State {
             }
             Reason::Room(_) => None,
         };
-        due.filter(|_| is_free)
+        due.filter(|_| is_free())
     }
 
     /// The worktree of the session that is being cleared with its branch and commit, if that may

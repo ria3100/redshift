@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use redshift_os::files::real;
 use serde::{Deserialize, Serialize};
 
 use crate::lost::Lost;
@@ -239,9 +240,11 @@ pub fn judge(facts: &Facts, wanted: &Moment) -> Result<Commits, Obstacle> {
     })
 }
 
-/// Whether one of the folders is in the other, so that work in one can change the other.
+/// Whether one of the folders is in the other, so that work in one can change the other. It goes by
+/// where they really are, so it asks the system: what else decides comes first.
 pub fn overlap(one: &Path, other: &Path) -> bool {
-    one.starts_with(other) || other.starts_with(one)
+    let (one, other) = (real(one), real(other));
+    one.starts_with(&other) || other.starts_with(&one)
 }
 
 /// How far starting over, or undoing it, has come.
@@ -404,6 +407,19 @@ mod tests {
         assert!(overlap("/a/b", "/a/b/c"));
         assert!(overlap("/a/b/c", "/a/b"));
         assert!(!overlap("/a/b", "/a/bc"));
+
+        let root = std::env::temp_dir().join(format!("redshift-overlap-{}", crate::id::new_id()));
+        std::fs::create_dir_all(root.join("shop")).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(root.join("shop"), &link).unwrap();
+        let overlap = |one: &str, other: &str| super::overlap(&root.join(one), &root.join(other));
+        assert!(overlap("shop", "link"));
+        assert!(
+            overlap("shop/gone", "link"),
+            "also what is not there any more"
+        );
+        assert!(!overlap("shop/gone", "link/other"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

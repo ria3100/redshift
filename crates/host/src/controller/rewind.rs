@@ -20,9 +20,8 @@ use redshift_core::timeline::{Attachment, Item, Notice};
 use redshift_core::workspace::{Activity, Place, Session, message_with};
 use redshift_os::lock::SharedLock;
 
-use super::bots::real;
 use super::screen::ScreenId;
-use super::{State, after, now, refresh_soon, report_error, with, worktree_of};
+use super::{Live, State, after, now, refresh_soon, report_error, with};
 use crate::leftovers;
 use crate::operation::Stopping;
 use crate::rewind::{self, Around, Files, Job, Outcome, Plan};
@@ -83,7 +82,7 @@ impl Redo {
 
 /// A Git that an earlier host began to take files back with, which goes on without that.
 pub(super) struct Writer {
-    /// Where it may write, by their real paths.
+    /// Where it may write.
     grounds: Vec<PathBuf>,
     /// `None` if that cannot be told.
     pub(super) process: Option<u32>,
@@ -108,7 +107,7 @@ impl State {
         let sessions = self.workspace.sessions.iter();
         let halfway = sessions.filter(|session| session.halfway.is_some());
         let grounds = halfway.filter_map(|session| self.workspace.ground_of(session));
-        let grounds: Vec<PathBuf> = grounds.map(|ground| real(ground.to_path_buf())).collect();
+        let grounds: Vec<PathBuf> = grounds.map(Path::to_path_buf).collect();
         if !grounds.is_empty() {
             self.writer = Some(Writer {
                 grounds,
@@ -128,20 +127,15 @@ impl State {
             return std::mem::replace(&mut writer.process, process) != process;
         }
         self.writer = None;
-        let (mut waiting, mut prepared) = (Vec::new(), Vec::new());
+        let mut prepared = Vec::new();
         for (session, live) in &mut self.lives {
             live.keep_problem = None;
-            if live.preparing.as_ref().is_some_and(|it| it.waits) {
-                waiting.push(session.clone());
-            }
             if let Some(redo) = live.redo.as_mut().filter(|redo| !redo.runs) {
                 redo.problem = None;
                 prepared.push(session.clone());
             }
         }
-        for session in waiting {
-            self.prepare(&session);
-        }
+        self.begin_what_waited();
         // The files were looked at while they changed.
         for session in prepared {
             self.look_back(&session);
@@ -149,18 +143,46 @@ impl State {
         true
     }
 
-    /// Whether files where the session works may still be written by what an earlier host began. This
-    /// is the one rule for it: until then nothing begins there that reads or changes files.
+    /// Begins the turns that waited for their folder, if it is free now.
+    fn begin_what_waited(&mut self) {
+        let waits = |live: &Live| live.preparing.as_ref().is_some_and(|it| it.waits);
+        let waiting = self.lives.iter().filter(|(_, live)| waits(live));
+        let waiting: Vec<String> = waiting.map(|(session, _)| session.clone()).collect();
+        for session in waiting {
+            if !self.is_written(&session) {
+                self.prepare(&session);
+            }
+        }
+    }
+
+    /// Whether files where the session works may be written for starting over: by what an earlier host
+    /// began, or for another session now. This is the one rule for it: until then nothing begins there
+    /// that reads or changes files.
     pub(super) fn is_written(&self, session: &str) -> bool {
-        let Some(writer) = &self.writer else {
-            return false;
-        };
-        let session = self.workspace.session(session);
-        let ground = session.and_then(|session| self.workspace.ground_of(session));
-        ground.is_some_and(|ground| {
-            let ground = real(ground.to_path_buf());
-            let mut grounds = writer.grounds.iter();
-            grounds.any(|written| overlap(written, &ground))
+        self.writer_at(session).is_some() || self.goes_back_beside(session)
+    }
+
+    /// What an earlier host began, if that may write where the session works.
+    pub(super) fn writer_at(&self, session: &str) -> Option<&Writer> {
+        let writer = self.writer.as_ref()?;
+        let ground = self.workspace.ground_of(self.workspace.session(session)?)?;
+        let mut grounds = writer.grounds.iter();
+        grounds
+            .any(|written| overlap(written, ground))
+            .then_some(writer)
+    }
+
+    /// Files are being taken back for another session where this one works. That one goes on itself.
+    fn goes_back_beside(&self, session: &str) -> bool {
+        let ground = |id: &str| self.workspace.ground_of(self.workspace.session(id)?);
+        let mut lives = self.lives.iter();
+        lives.any(|(other, live)| {
+            let redo = live.redo.as_ref();
+            other != session
+                && redo.is_some_and(|redo| redo.runs && redo.files)
+                && ground(session)
+                    .zip(ground(other))
+                    .is_some_and(|(one, other)| overlap(one, other))
         })
     }
 
@@ -390,21 +412,7 @@ impl State {
     }
 
     pub(super) fn around(&self, session: &str) -> Around {
-        let root = self
-            .workspace
-            .session(session)
-            .and_then(|entry| worktree_of(&entry.place))
-            .map(|worktree| worktree.root);
-        let shared = root.is_some_and(|root| {
-            self.workspace.sessions.iter().any(|other| {
-                other.id != session
-                    && other.place != Place::NewWorktree
-                    && self
-                        .workspace
-                        .folder_of(other)
-                        .is_some_and(|folder| overlap(&root, folder))
-            })
-        });
+        let shared = self.has_worktree(session) && self.sharing(session).next().is_some();
         let live = self.lives.get(session);
         Around {
             shared,
@@ -501,6 +509,8 @@ impl State {
         } else {
             None
         };
+        // From here on the folder is not free for others. What is in it already is looked for below,
+        // in the same go, so that nothing comes in between.
         redo.runs = true;
         redo.problem = None;
         self.drop_limit(session);
@@ -609,6 +619,11 @@ impl State {
     }
 
     fn redo_ended(&mut self, session: &str, outcome: Outcome, said: Said) {
+        self.take_outcome(session, outcome, said);
+        self.begin_what_waited();
+    }
+
+    fn take_outcome(&mut self, session: &str, outcome: Outcome, said: Said) {
         let Some(live) = self.lives.get_mut(session) else {
             // Deleted meanwhile.
             report_error("remove a conversation", self.store.remove_session(session));
@@ -773,7 +788,7 @@ impl State {
     }
 }
 
-impl super::Live {
+impl Live {
     /// The conversation has the file, or gets it back with an undo.
     pub(super) fn has_sent(&self, path: &Path) -> bool {
         let undone = self.rewind.as_ref().map_or(&[][..], |rewind| &rewind.items);
@@ -814,6 +829,7 @@ mod tests {
     use super::*;
     use crate::agent::{Prompt, testing::running};
     use crate::process::testing::idle;
+    use crate::work::Prepared;
 
     fn moment() -> Moment {
         Moment {
@@ -1123,6 +1139,113 @@ mod tests {
         std::fs::remove_dir_all(data).unwrap();
     }
 
+    fn place(state: &mut State, session: &str, root: &Path) {
+        state.workspace.session_mut(session).unwrap().place = Place::Worktree(Worktree {
+            root: root.to_owned(),
+            folder: root.to_owned(),
+            branch: session.into(),
+            base: String::new(),
+            base_branch: None,
+        });
+    }
+
+    /// "a" has a worktree and can start over from its first message, with the files. "b" and "c" are
+    /// to get worktrees of their own. There is a link to the folder of "a".
+    fn about_to_start_over() -> (State, PathBuf) {
+        let (mut state, data) = with_sessions();
+        std::os::unix::fs::symlink(data.join("shop"), data.join("link")).unwrap();
+        place(&mut state, "a", &data.join("shop"));
+        for session in ["b", "c"] {
+            state.workspace.session_mut(session).unwrap().place = Place::NewWorktree;
+        }
+        prepare(&mut state, Purpose::Again { item: 0 });
+        let point = Point {
+            origin: Origin::Start,
+            moment: Some(moment()),
+        };
+        let live = state.lives.get_mut("a").unwrap();
+        live.exchange.timeline.set_point(0, point);
+        redo_of(&mut state).plan = Some(Ok(Plan::testing(moment())));
+        (state, data)
+    }
+
+    fn record(state: &State) -> Box<Rewind> {
+        Box::new(Rewind {
+            stage: Stage::Begun,
+            at: 0,
+            items: Vec::new(),
+            talk: state.workspace.session("a").unwrap().talk(),
+            moment: Some(moment()),
+            files: true,
+            kept: None,
+        })
+    }
+
+    #[test]
+    fn a_turn_waits_while_files_go_back_for_another_session() {
+        type End = fn(&State) -> Outcome;
+        let ends: [(End, bool); 3] = [
+            (|state| Outcome::Done(record(state), None), false),
+            (|_| Outcome::Refused("no".into()), false),
+            (|state| Outcome::Stuck(record(state), "no".into()), true),
+        ];
+        for (outcome, is_left_halfway) in ends {
+            let (mut state, data) = about_to_start_over();
+            let said = Said::new("new", Vec::new());
+            state.redo("a", said.clone());
+            assert!(redo_of(&mut state).runs);
+            place(&mut state, "b", &data.join("link"));
+            std::fs::create_dir(data.join("other")).unwrap();
+            place(&mut state, "c", &data.join("other"));
+            say(&mut state, "b");
+            say(&mut state, "c");
+            assert_eq!(waits(&state, "b"), Some(true));
+            assert_eq!(waits(&state, "c"), Some(false), "another folder");
+            assert!(!state.can_delete("b") && state.cannot_run("b").is_some());
+            state.select(ScreenId::WINDOW, "b");
+            let chat = state.chat(state.screens.get(ScreenId::WINDOW).unwrap());
+            assert_eq!(chat.progress, SessionProgress::Written { process: None });
+
+            let outcome = outcome(&state);
+            let is_done = matches!(outcome, Outcome::Done(..));
+            state.redo_ended("a", outcome, said);
+            assert_eq!(waits(&state, "b"), Some(false), "it goes on by itself");
+            assert_eq!(state.lives["b"].waiting.len(), 1);
+            let own = is_done.then_some(false);
+            assert_eq!(waits(&state, "a"), own, "it does not wait for itself");
+            assert_eq!(state.is_unfinished("a"), is_left_halfway);
+            std::fs::remove_dir_all(data).unwrap();
+        }
+    }
+
+    /// Whoever comes first has the folder: what is there when that is decided keeps the files from
+    /// going back, and what comes after that waits. Both are told by the same call.
+    #[test]
+    fn nobody_comes_between_the_decision_and_the_files() {
+        let (mut state, data) = about_to_start_over();
+        assert!(!state.around("a").shared);
+        place(&mut state, "b", &data.join("link"));
+        assert!(state.around("a").shared, "by a link too");
+        assert!(!state.is_written("b"));
+
+        // Gets its place while it is being prepared.
+        let entry = state.workspace.session_mut("b").unwrap();
+        entry.place = Place::NewWorktree;
+        assert!(!state.around("a").shared);
+        say(&mut state, "b");
+        let serial = state.lives["b"].preparing.as_ref().unwrap().serial;
+        state.redo("a", Said::new("new", Vec::new()));
+        assert!(redo_of(&mut state).runs);
+        let prepared = Prepared {
+            place: Some(Place::Folder),
+            ..Prepared::default()
+        };
+        state.prepared("b", serial, data.join("shop"), "b", prepared);
+        assert_eq!(waits(&state, "b"), Some(true));
+        assert_eq!(state.lives["b"].waiting.len(), 1, "its agent heard nothing");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
     /// "a" was left halfway by a host that was killed, and its Git goes on. The folder of "b" is the
     /// same by a link, and "c" works elsewhere.
     fn with_writer() -> (State, PathBuf, std::process::Child) {
@@ -1131,14 +1254,7 @@ mod tests {
         std::os::unix::fs::symlink(data.join("shop"), data.join("link")).unwrap();
         for (session, name) in [("b", "link"), ("c", "other")] {
             std::fs::create_dir_all(data.join(name)).unwrap();
-            let worktree = Worktree {
-                root: data.join(name),
-                folder: data.join(name),
-                branch: session.into(),
-                base: String::new(),
-                base_branch: None,
-            };
-            state.workspace.session_mut(session).unwrap().place = Place::Worktree(worktree);
+            place(&mut state, session, &data.join(name));
         }
         let entry = state.workspace.session_mut("a").unwrap();
         entry.stop_halfway(Halfway::Begun);
@@ -1229,6 +1345,9 @@ mod tests {
         assert!(state.look_at_writer());
         let redo = state.lives.get_mut("b").unwrap().redo.take().unwrap();
         assert_eq!(redo.problem, None, "it can be tried again");
+        let until_decided = [true, true, false];
+        assert_eq!(can(&state, "b"), until_decided, "no command beside \"a\"");
+        state.workspace.session_mut("a").unwrap().halfway = None;
         assert_eq!(can(&state, "b"), [true; 3]);
         std::fs::remove_dir_all(data).unwrap();
     }

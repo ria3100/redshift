@@ -184,7 +184,7 @@ impl Operations {
     fn active_at<'a>(&'a self, ground: &'a Path) -> impl Iterator<Item = &'a Entry> {
         self.runs
             .iter()
-            .filter(move |entry| overlap(&entry.ground, ground) && entry.run.is_active())
+            .filter(move |entry| entry.run.is_active() && overlap(&entry.ground, ground))
     }
 
     pub(super) fn remove(&mut self, run: &str) {
@@ -408,7 +408,7 @@ impl State {
         if self.is_removing(session) {
             return Some(tr!("operation-not-removing"));
         }
-        let Some(ground) = self.workspace.ground_of(entry) else {
+        if self.workspace.ground_of(entry).is_none() {
             let live = self.lives.get(session);
             return Some(if live.is_some_and(super::Live::prepares) {
                 tr!("operation-not-prepared")
@@ -417,11 +417,19 @@ impl State {
             } else {
                 tr!("operation-no-worktree")
             });
-        };
-        let is_moving = self
-            .sharing_ground(ground)
-            .any(|other| self.is_rewinding(&other.id) || self.workspace.is_halfway_at(&other.id));
-        (is_moving || self.is_written(session)).then(|| tr!("operation-not-rewinding"))
+        }
+        let is_moving = self.is_rewinding(session)
+            || self.workspace.is_halfway_at(session)
+            || self.is_written(session);
+        is_moving.then(|| tr!("operation-not-rewinding"))
+    }
+
+    /// The other sessions that may change something where the session works.
+    pub(super) fn sharing<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a Session> {
+        let ground = self.ground(session).into_iter();
+        ground
+            .flat_map(|ground| self.sharing_ground(ground))
+            .filter(move |other| other.id != session)
     }
 
     /// The sessions that may change something in `ground`.

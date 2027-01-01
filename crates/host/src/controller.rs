@@ -2662,6 +2662,9 @@ impl State {
                 Some(Notice::Unprepared { text }),
                 Some(Outcome::Failed),
             );
+        } else if self.is_written(session) {
+            // It got its place only now, and that is not free.
+            self.prepare(session);
         } else {
             self.begin_once_saved(session, serial, prepared.moment);
         }
@@ -3437,7 +3440,9 @@ impl State {
             }
             let waits = live.and_then(|live| live.preparing.as_ref());
             if waits.is_some_and(|preparing| preparing.waits) {
-                let process = self.writer.as_ref().and_then(|writer| writer.process);
+                let process = self
+                    .writer_at(&session.id)
+                    .and_then(|writer| writer.process);
                 chat.progress = SessionProgress::Written { process };
             }
             if let Some(since) = self.removing_since(&session.id) {
