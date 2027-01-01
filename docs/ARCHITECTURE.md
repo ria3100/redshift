@@ -181,6 +181,8 @@ What cannot be read counts as a no; the host logs the reason, and only closes th
 
 This does not protect against an agent that can act as the user elsewhere: one that changes what the login shell reads (`~/.zshenv`), which runs below `sshd` when the user connects the next time, or one that gets back in from another machine. In the modes that ask before commands, the user is asked before either, unless rules of their own for the agent allow more. A virtual machine with an address of its own is another machine, and so is a router that sends a connection back. `README.md` tells the user.
 
+The keys of other machines that the user agreed to are in `~/.redshift/known_hosts` (`protocol/src/known_hosts.rs`), which is looked at before each use: it and its folder have to be the user's, no links, and closed to others. Nothing is written to `~/.ssh`. `ssh` lets in a machine that either file knows, so one that the user's own files know is never added here, and a key is never replaced, only removed with its machine.
+
 ### Pieces and lanes
 
 An envelope goes in pieces of at most 32 KB (`envelope.rs`), so that a large one does not hold up what is small on a slow connection. Each piece begins with four bytes: the number of its lane, its flags (the lowest bit: more of the envelope follows; no other has a meaning yet), and its length in two bytes, the higher first. A small envelope is one piece, which any version reads. There are three lanes, and only within one everything stays in order (`link::Way`):

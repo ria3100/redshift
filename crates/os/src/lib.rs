@@ -141,6 +141,14 @@ pub fn decomposed(character: char) -> String {
 
 /// The SHA-256 of `bytes` in hexadecimal.
 pub fn sha256(bytes: &[u8]) -> String {
+    let digest = sha256_digest(bytes);
+    digest.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}
+
+pub fn sha256_digest(bytes: &[u8]) -> [u8; 32] {
     unsafe extern "C" {
         fn CC_SHA256(data: *const c_void, length: u32, digest: *mut u8) -> *mut u8;
     }
@@ -148,10 +156,7 @@ pub fn sha256(bytes: &[u8]) -> String {
     let length = u32::try_from(bytes.len()).expect("less than 4 GB is hashed");
     // SAFETY: It reads `length` bytes of `bytes` and writes the 32 bytes of a digest.
     unsafe { CC_SHA256(bytes.as_ptr().cast(), length, digest.as_mut_ptr()) };
-    digest.iter().fold(String::new(), |mut text, byte| {
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
+    digest
 }
 
 #[expect(

@@ -19,6 +19,7 @@ use crate::process::own_user;
 
 const PRIVATE_FOLDER: u32 = 0o700;
 const PRIVATE_FILE: u32 = 0o600;
+const WRITE_BY_OTHERS: u32 = 0o022;
 
 /// Makes a folder that only the user can open. It must not be there yet.
 pub fn make_folder(path: &Path) -> Result<()> {
@@ -38,6 +39,20 @@ pub fn is_private_folder(path: &Path) -> Result<bool> {
     let folder = path.symlink_metadata()?;
     let mode = folder.mode() & 0o777;
     Ok(folder.is_dir() && folder.uid() == own_user() && mode == PRIVATE_FOLDER)
+}
+
+/// Whether the folder is the user's, only they can change what is in it, and it is no link. Lists of
+/// access besides the mode are not looked at.
+pub fn is_own_folder(path: &Path) -> Result<bool> {
+    let folder = path.symlink_metadata()?;
+    Ok(folder.is_dir() && folder.uid() == own_user() && folder.mode() & WRITE_BY_OTHERS == 0)
+}
+
+/// Whether it is a plain file of the user that only they can read and write.
+pub fn is_private_file(file: &File) -> Result<bool> {
+    let about = file.metadata()?;
+    let mode = about.mode() & 0o777;
+    Ok(about.is_file() && about.uid() == own_user() && mode == PRIVATE_FILE)
 }
 
 /// Lets only the user read and write the file, also one that is a socket.

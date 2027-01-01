@@ -159,8 +159,12 @@ impl Change {
     }
 }
 
-/// Writes a new file and renames it, so a crash keeps the old contents.
-pub(crate) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes a new file that only the user can read and renames it, so a crash keeps the old contents.
+///
+/// # Errors
+///
+/// It cannot be written, or the folder cannot be made.
+pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         make_folders(folder)?;
     }
