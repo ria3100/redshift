@@ -63,6 +63,7 @@ For calls that objc2 marks unsafe but whose preconditions are guaranteed by the 
 ## UI text
 
 - Every user-visible string is in the Fluent catalogs (`crates/i18n/locales/<language>/<area>.ftl`; see "UI strings" in CLAUDE.md): `L10n.<name>` in Swift, `tr!` in Rust. English is the source; edit `en`, then every other language.
+- The labels of the sidebar are in English in every language: do not translate them. What VoiceOver and tooltips say, menus, dialogs and sentences are translated.
 - English: Title Case for menu items, buttons and window titles; sentence case for descriptions, tooltips and messages. Short verb phrases or nouns ("New Session", "Add Project…").
 - One thing has one word, and one kind of text one form: see "Words" below.
 - Items that ask for further input or confirmation when clicked end with "…" (a single ellipsis character) in every language.
@@ -94,7 +95,7 @@ For calls that objc2 marks unsafe but whose preconditions are guaranteed by the 
 | 送信待ち / 保留中 | Queued / On hold | A message that goes by itself / one that goes only when the user resumes |
 | 再開 / 続ける | Resume / Continue | Going on with what was held until some time / asking for the rest of what was cut off |
 
-| Text | Form in Japanese |
+| Text, except the labels of the sidebar | Form in Japanese |
 |---|---|
 | Explanations in dialogs, settings, panels and cards | です・ます, with 「。」 |
 | Rows of the conversation, and notes and states of one line | No 「。」 at the end, only between two sentences; a sentence is in です・ます |

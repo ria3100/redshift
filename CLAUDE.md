@@ -22,7 +22,7 @@ scripts/update.sh             # puts the last commit of main into /Applications 
 
 - Only macOS 26 or later on Apple Silicon is supported. Do not write branches or APIs for older OS versions.
 - Bindings are objc2 0.6 and objc2-app-kit 0.3. Check API names and types in `~/.cargo/registry/src/*/objc2-*-0.3.2/src/generated/`.
-- The UI is localized (English is the source, and Japanese). See "UI strings" below.
+- The UI is localized (English is the source, and Japanese), except the labels of the sidebar, which are in English in every language. See "UI strings" below.
 - Code comments and repository documents are written in English.
 
 ## Swift screens
@@ -36,7 +36,7 @@ scripts/update.sh             # puts the last commit of main into /Applications 
 
 - Every user-visible string is looked up with `tr!("key")` in Rust (`crates/i18n/src/lib.rs`, Fluent) or `L10n` in Swift. Never put UI text in code; that includes accessibility descriptions, tooltips and alerts.
 - Catalogs are `crates/i18n/locales/<language>/<area>.ftl`; `en` is the source. Keys are semantic and prefixed with the area. Use Fluent variables for interpolated values and selectors for plurals.
-- Adding or changing a string: edit `en`, then `ja` (the tests require the same keys and variables everywhere).
+- Adding or changing a string: edit `en`, then `ja` (the tests require the same keys and variables everywhere). A label of the sidebar has the English words in `ja` too.
 - Strings that are not UI stay in code in English: logs, panics, text sent to an agent.
 - To check a language on screen, launch with `-AppleLanguages "(en)"`.
 
