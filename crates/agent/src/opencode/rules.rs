@@ -9,6 +9,9 @@
 //! agent's put in again: what one of them denies stays denied, what it asks about is asked about, and
 //! what it allows is what the mode makes of it.
 
+use std::collections::BTreeSet;
+use std::path::Path;
+
 use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
@@ -44,8 +47,19 @@ const SCHEDULES: [&str; 5] = [
     "automation_delete",
 ];
 
+/// What holds in any mode, whatever the agent's own rules are.
+#[derive(Default)]
+pub(super) struct Fixed<'a> {
+    /// Others edit for now.
+    pub(super) no_edits: bool,
+    /// Folders whose files are not edited.
+    pub(super) locked: BTreeSet<&'a Path>,
+    /// The name of the server with the app's tools, and whether they are for this conversation.
+    pub(super) tools: Option<(&'a str, bool)>,
+}
+
 /// `agent` has the rules of the agent that works in the conversation.
-pub(super) fn rules(mode: Mode, agent: &[Value]) -> Value {
+pub(super) fn rules(mode: Mode, agent: &[Value], fixed: &Fixed<'_>) -> Value {
     let mut all = of_mode(mode);
     for told in agent {
         let part = |key: &str| told[key].as_str().unwrap_or(ANY);
@@ -64,6 +78,18 @@ pub(super) fn rules(mode: Mode, agent: &[Value]) -> Value {
         }
     }
     all.extend(SCHEDULES.map(|action| rule(action, ANY, "deny")));
+    for folder in &fixed.locked {
+        let folder = folder.to_string_lossy();
+        all.push(rule("edit", &folder, "deny"));
+        all.push(rule("edit", &format!("{folder}/*"), "deny"));
+    }
+    if fixed.no_edits {
+        all.push(rule("edit", ANY, "deny"));
+    }
+    if let Some((server, is_for_it)) = fixed.tools {
+        let effect = if is_for_it { "allow" } else { "deny" };
+        all.push(rule(&format!("{server}_*"), ANY, effect));
+    }
     Value::Array(all)
 }
 

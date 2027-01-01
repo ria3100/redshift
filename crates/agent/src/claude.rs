@@ -800,8 +800,9 @@ impl Connection for Claude {
         Some(sends(self.request(&request)))
     }
 
-    fn set_edits(&mut self, edits: Edits) {
+    fn set_edits(&mut self, edits: Edits) -> Vec<String> {
         self.edits = edits;
+        Vec::new()
     }
 
     fn interrupt(&mut self) -> Output {

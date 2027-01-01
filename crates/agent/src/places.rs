@@ -93,6 +93,11 @@ impl Places {
         !paths.is_empty() && paths.iter().all(is_readable)
     }
 
+    /// The folders whose files the bot must not change.
+    pub(crate) fn locked_folders(&self) -> &[PathBuf] {
+        &self.locked
+    }
+
     /// The first of them that the bot must not change.
     pub(crate) fn locked(&self, paths: &[&Path]) -> Option<String> {
         let is_locked = |path: &Path| {

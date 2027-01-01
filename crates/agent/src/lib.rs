@@ -365,8 +365,11 @@ pub trait Connection: Send {
         false
     }
 
-    /// Holds from the next edit on. An agent with a [`Gate`] hears it there.
-    fn set_edits(&mut self, _edits: Edits) {}
+    /// Holds from the next edit on. Returns what the agent has to be told for that; one with a
+    /// [`Gate`] hears it there.
+    fn set_edits(&mut self, _edits: Edits) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Stops the turn. What waits for an answer is denied.
     fn interrupt(&mut self) -> Output;

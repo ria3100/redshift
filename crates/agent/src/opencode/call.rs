@@ -37,6 +37,10 @@ impl Call {
         }
     }
 
+    pub(super) fn only_reads(&self) -> bool {
+        matches!(&*self.name, "read" | "glob" | "grep")
+    }
+
     /// What it acts on.
     pub(super) fn detail(&self) -> String {
         let input = &self.input;

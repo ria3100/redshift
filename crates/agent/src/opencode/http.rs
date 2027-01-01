@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 pub(super) enum Method {
     Get,
     Post,
+    Put,
     Patch,
     Delete,
 }
@@ -28,6 +29,7 @@ pub(super) fn request(id: u64, method: Method, path: &str, body: &Value) -> Stri
     let method = match method {
         Method::Get => "GET",
         Method::Post => "POST",
+        Method::Put => "PUT",
         Method::Patch => "PATCH",
         Method::Delete => "DELETE",
     };

@@ -244,7 +244,8 @@ impl Running {
         } else {
             edits
         };
-        self.connection.set_edits(edits);
+        let told = self.connection.set_edits(edits);
+        self.process.write(told);
         if let Some(gate) = &self.gate {
             gate.set(edits);
         }

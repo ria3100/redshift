@@ -4,8 +4,9 @@
 
 //! A conversation with the server.
 //!
-//! - Its version is asked first, then the conversation is opened with the rules of the mode. What
-//!   the user says meanwhile is held.
+//! - Its version is asked first. It gets the app's tools, then the conversation is opened with the
+//!   rules of the mode, and what the agent is told as a bot is put there. What the user says
+//!   meanwhile is held.
 //! - Every message is sent as one for the turn that runs. The server begins a turn with it if none
 //!   does.
 //! - Subagents have conversations of their own on the same server, always in the background: a turn
@@ -13,8 +14,11 @@
 //!   they ask is asked here.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::time::Duration;
 
+use redshift_core::delegation::REFUSED;
+use redshift_core::rewind::Cut;
 use redshift_core::spent::Tokens;
 use redshift_core::timeline::ToolKind;
 use redshift_core::workspace::Mode;
@@ -22,14 +26,15 @@ use serde_json::{Value, json};
 
 use super::call::{Call, Request, questions};
 use super::http::{Heard, Method, Refusal, escaped, heard, request};
-use super::rules::rules;
+use super::rules::{Fixed, rules};
 use super::{OLDEST, OLDEST_NAME};
 use crate::form::{Field, filled};
 use crate::health::{capitalized, numbers};
+use crate::mcp::{RELAY_TOKEN, Server, relay_arguments};
 use crate::places::Places;
 use crate::{
-    Answer, Approval, Connection, Context, Effort, Event, Host, Image, Inquiry, Last, Launch,
-    Model, Onward, Output, Reply, Scope, Trouble, TurnEnd,
+    Answer, Approval, Connection, Context, Edits, Effort, Event, Host, Image, Inquiry, Last,
+    Launch, Model, Onward, Output, Reply, Scope, Trouble, TurnEnd,
 };
 
 const NOT_FOUND: u64 = 404;
@@ -47,8 +52,17 @@ const SETTINGS: &[&str] = &[
     "opencode.json",
     "opencode.jsonc",
 ];
+/// What the agent is told besides the user's words, by these names in the conversation.
+const INSTRUCTIONS: &str = "redshift";
+/// Apart from those, as it is another one with each start and is told whole when it changes.
+const TOOLS: &str = "redshift-tools";
+/// A bot may wait for the user as long as that takes. In milliseconds.
+const TOOL_TIMEOUT: u32 = 24 * 60 * 60 * 1000;
+/// Messages that are asked for at once.
+const PAGE: u32 = 100;
 // Without words OpenCode takes a refusal as a stop.
 const DENIED: &str = "The user denied this. Do not try it again in another way.";
+const LOCKED: &str = "These files cannot be changed here. Go on without that.";
 const NOT_SHOWN: &str = "This was denied, as it could not be shown to the user in full.";
 const NOT_ANSWERED: &str = "The user closed this without an answer. Go on without it.";
 const NOT_ASKED: &str = "The user cannot be asked in this form. Ask with choices or for a text.";
@@ -59,12 +73,16 @@ enum Purpose {
     Look {
         is_waiting: bool,
     },
+    /// Only to find out whether a conversation can be cut there.
+    Try(Cut),
 }
 
 struct Conversation {
     launch: Launch,
     host: Host,
     places: Places,
+    /// For the app's tools, if it gets any.
+    server: Option<Server>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,6 +105,21 @@ enum Sent {
     Default(Vec<Listed>),
     /// The rules of the conversation with this ID.
     Rules(String),
+    /// The server with the app's tools.
+    Tools,
+    /// Something that the agent is told in the conversation.
+    Instructions,
+    /// Whether the conversation has the message at which it would be cut.
+    Trial,
+    /// Messages of a conversation from the last one on, to find the one at which the copy ends.
+    Messages {
+        /// The one that comes after them.
+        next: Option<String>,
+        /// What the copy is to work with.
+        model: Option<Value>,
+    },
+    /// A copy, to work with this.
+    Copy(Option<Value>),
     Model,
     /// The agents of OpenCode, to open the conversation then or because they changed.
     Agents {
@@ -142,6 +175,11 @@ pub(super) struct Talk {
     purpose: Purpose,
     stage: Stage,
     session: Option<String>,
+    /// The app knows the conversation. A copy is told only with its first turn: until then it is
+    /// still known where it is cut.
+    is_known: bool,
+    /// Others edit for now.
+    no_edits: bool,
     requests: u64,
     sent: BTreeMap<u64, Sent>,
     /// Messages to send as soon as that is possible.
@@ -194,6 +232,7 @@ impl Talk {
     pub(super) fn new(launch: &Launch, host: &Host) -> Self {
         Self::with(Purpose::Talk(Box::new(Conversation {
             places: Places::new(host, launch.bot.as_ref(), SETTINGS),
+            server: Server::of(launch, None),
             launch: launch.clone(),
             host: host.clone(),
         })))
@@ -203,11 +242,35 @@ impl Talk {
         Self::with(Purpose::Look { is_waiting: false })
     }
 
+    pub(super) fn try_cut(cut: &Cut) -> Self {
+        Self::with(Purpose::Try(cut.clone()))
+    }
+
+    pub(super) fn has_tools(&self) -> bool {
+        self.server().is_some()
+    }
+
+    pub(super) fn server(&self) -> Option<&Server> {
+        match &self.purpose {
+            Purpose::Talk(talk) => talk.server.as_ref(),
+            Purpose::Look { .. } | Purpose::Try(_) => None,
+        }
+    }
+
+    fn server_mut(&mut self) -> Option<&mut Server> {
+        match &mut self.purpose {
+            Purpose::Talk(talk) => talk.server.as_mut(),
+            Purpose::Look { .. } | Purpose::Try(_) => None,
+        }
+    }
+
     fn with(purpose: Purpose) -> Self {
         Self {
             purpose,
             stage: Stage::Opening,
             session: None,
+            is_known: false,
+            no_edits: false,
             requests: 0,
             sent: BTreeMap::new(),
             held: Vec::new(),
@@ -314,9 +377,24 @@ impl Talk {
                 }
             }
             Sent::Open(rules) => self.opened(&told["data"], &rules, output),
+            Sent::Trial => {
+                self.is_over();
+                output.events.push(Event::Ready { conversation: None });
+            }
+            Sent::Messages { next, model } => self.look_for_end(&told, next, model, output),
+            Sent::Copy(model) => match told["data"]["id"].as_str() {
+                Some(session) => self.go_on_in(session, model, output),
+                None => self.breaks(Trouble::Refused("no session".to_owned()), output),
+            },
             Sent::Prompt => self.taken(&told["data"], output),
             Sent::Stop if told["interrupted"] == false => self.nothing_ran(output),
-            Sent::Rules(_) | Sent::Model | Sent::Stop | Sent::Form(_) | Sent::Other => {}
+            Sent::Rules(_)
+            | Sent::Tools
+            | Sent::Instructions
+            | Sent::Model
+            | Sent::Stop
+            | Sent::Form(_)
+            | Sent::Other => {}
         }
     }
 
@@ -326,7 +404,7 @@ impl Talk {
             Sent::Limits | Sent::Other => {}
             // A subagent that is gone does nothing any more.
             Sent::Rules(session) if status == NOT_FOUND && self.others.contains_key(&session) => {}
-            Sent::Rules(_) | Sent::Prompt if status == NOT_FOUND => {
+            Sent::Rules(_) | Sent::Prompt | Sent::Messages { .. } if status == NOT_FOUND => {
                 self.breaks(Trouble::NoConversation, output);
             }
             Sent::Open(_) if status == NOT_FOUND && self.resumes() => {
@@ -368,11 +446,45 @@ impl Talk {
             self.breaks(trouble, output);
             return;
         }
-        if matches!(self.purpose, Purpose::Look { .. }) {
-            self.get(Sent::Models, "/api/model", output);
-        } else {
-            self.ask_for_agents(true, output);
+        match &self.purpose {
+            Purpose::Look { .. } => self.get(Sent::Models, "/api/model", output),
+            Purpose::Try(Cut { conversation, at }) => {
+                let path = self::at(conversation, &format!("/message/{}", escaped(at)));
+                self.get(Sent::Trial, &path, output);
+            }
+            Purpose::Talk(_) => {
+                self.give_tools(output);
+                self.ask_for_agents(true, output);
+            }
         }
+    }
+
+    /// They are there until the server ends, for all conversations on it; the rules keep them to
+    /// the own one.
+    fn give_tools(&mut self, output: &mut Output) {
+        let Purpose::Talk(talk) = &self.purpose else {
+            return;
+        };
+        let Some(server) = &talk.server else {
+            return;
+        };
+        let arguments = relay_arguments(&talk.host);
+        let arguments = arguments.as_array().into_iter().flatten().cloned();
+        let command: Vec<Value> = [json!(talk.host.executable)]
+            .into_iter()
+            .chain(arguments)
+            .collect();
+        let body = json!({ "config": {
+            "type": "local",
+            "command": command,
+            "environment": { RELAY_TOKEN: talk.host.token },
+            "protocol": "legacy",
+            // From within code the model would have to look for them first.
+            "codemode": false,
+            "timeout": { "execution": TOOL_TIMEOUT },
+        } });
+        let path = self.in_folder(&format!("/api/experimental/mcp/{}", escaped(&server.name)));
+        self.request(Sent::Tools, Method::Put, &path, &body, output);
     }
 
     fn ask_for_agents(&mut self, opens: bool, output: &mut Output) {
@@ -437,7 +549,7 @@ impl Talk {
             return;
         };
         let launch = &talk.launch;
-        let rules = self.rules_for(None);
+        let rules = self.rules_for(None, true);
         let model = match launch.model.as_deref().or(default) {
             Some(name) => {
                 let Some(model) = named(name, launch.effort.as_deref()) else {
@@ -448,6 +560,11 @@ impl Talk {
             }
             None => None,
         };
+        if let Some(cut) = launch.cut.as_ref().filter(|_| !launch.resume) {
+            let path = messages(&cut.conversation, None);
+            self.get(Sent::Messages { next: None, model }, &path, output);
+            return;
+        }
         if !launch.resume {
             let mut body = json!({
                 "location": { "directory": talk.host.folder },
@@ -469,8 +586,48 @@ impl Talk {
             self.breaks(Trouble::NoConversation, output);
             return;
         };
-        self.give_rules(&session, &rules, output);
-        let path = at(&session, "");
+        self.go_on_in(&session, model, output);
+    }
+
+    /// The copy has all that comes before the message after the one at which it is cut.
+    fn look_for_end(
+        &mut self,
+        told: &Value,
+        mut next: Option<String>,
+        model: Option<Value>,
+        output: &mut Output,
+    ) {
+        let Purpose::Talk(talk) = &self.purpose else {
+            return;
+        };
+        let Some(cut) = &talk.launch.cut else {
+            return;
+        };
+        let page = told["data"].as_array().into_iter().flatten();
+        for id in page.filter_map(|message| message["id"].as_str()) {
+            if id == cut.at {
+                let body = next.map_or_else(|| json!({}), |next| json!({ "before": next }));
+                let path = at(&cut.conversation, "/fork");
+                self.request(Sent::Copy(model), Method::Post, &path, &body, output);
+                return;
+            }
+            next = Some(id.to_owned());
+        }
+        let more = told["cursor"]["next"].as_str();
+        let Some(more) = more.filter(|_| told["data"][0].is_object()) else {
+            let problem = format!("message not found: {}", cut.at);
+            self.breaks(Trouble::Refused(problem), output);
+            return;
+        };
+        let path = messages(&cut.conversation, Some(more));
+        self.get(Sent::Messages { next, model }, &path, output);
+    }
+
+    /// In a conversation that is there already, with what holds now.
+    fn go_on_in(&mut self, session: &str, model: Option<Value>, output: &mut Output) {
+        let rules = self.rules_for(None, true);
+        self.give_rules(session, &rules, output);
+        let path = at(session, "");
         if let Some(model) = model {
             let body = json!({ "model": model });
             let path = format!("{path}/model");
@@ -479,22 +636,32 @@ impl Talk {
         self.get(Sent::Open(rules), &path, output);
     }
 
-    /// What the mode of now means for an agent of OpenCode, or for the default one.
-    fn rules_for(&self, agent: Option<&str>) -> Value {
-        let mode = match &self.purpose {
-            Purpose::Talk(talk) => talk.launch.mode,
-            Purpose::Look { .. } => Mode::Ask,
+    /// What holds now for an agent of OpenCode, or for the default one. `is_own` is whether it works
+    /// in the conversation of the user and not in that of a subagent.
+    fn rules_for(&self, agent: Option<&str>, is_own: bool) -> Value {
+        let Purpose::Talk(talk) = &self.purpose else {
+            return Value::Null;
+        };
+        // OpenCode goes by the names that paths have, not by where links lead.
+        let named = talk.launch.bot.iter().flat_map(|bot| &bot.locked);
+        let locked = named.chain(talk.places.locked_folders());
+        let fixed = Fixed {
+            no_edits: self.no_edits,
+            locked: locked.map(|folder| &**folder).collect(),
+            tools: talk.server.as_ref().map(|server| (&*server.name, is_own)),
         };
         let named = self.agents.iter().find(|(id, _)| Some(&**id) == agent);
         let agent = named.or(self.agents.first());
-        rules(mode, agent.map_or(&[], |(_, rules)| rules))
+        let of_agent = agent.map_or(&[][..], |(_, rules)| rules);
+        rules(talk.launch.mode, of_agent, &fixed)
     }
 
     /// Has each conversation get the rules that it should have now.
     fn keep_rules(&mut self, output: &mut Output) {
         let mut changed = Vec::new();
         for (session, given) in &self.given {
-            let rules = self.rules_for(given.agent.as_deref());
+            let is_own = self.session.as_ref() == Some(session);
+            let rules = self.rules_for(given.agent.as_deref(), is_own);
             if rules != given.rules {
                 changed.push((session.clone(), rules));
             }
@@ -525,13 +692,53 @@ impl Talk {
         }
         self.session = Some(session.to_owned());
         self.stage = Stage::Open;
-        output.events.push(Event::Ready {
-            conversation: self.session.clone(),
-        });
+        if !self.is_copy() {
+            self.tell_it_began(output);
+        }
         self.uses(&told["model"], output);
         self.has_rules(session, told, output);
+        self.give_instructions(output);
         self.go_on(output);
         self.ask_for_limits(output);
+    }
+
+    /// The launch begins with a copy of another conversation.
+    fn is_copy(&self) -> bool {
+        let Purpose::Talk(talk) = &self.purpose else {
+            return false;
+        };
+        talk.launch.cut.is_some() && !talk.launch.resume
+    }
+
+    fn tell_it_began(&mut self, output: &mut Output) {
+        if !std::mem::replace(&mut self.is_known, true) {
+            output.events.push(Event::Ready {
+                conversation: self.session.clone(),
+            });
+        }
+    }
+
+    /// The conversation keeps them. The same ones again change nothing.
+    fn give_instructions(&mut self, output: &mut Output) {
+        let Purpose::Talk(talk) = &self.purpose else {
+            return;
+        };
+        let introduction = talk.server.as_ref().and_then(Server::introduction);
+        let all = [
+            (INSTRUCTIONS, talk.launch.instructions(None)),
+            (TOOLS, introduction),
+        ];
+        let is_new = !talk.launch.resume && !self.is_copy();
+        for (key, text) in all {
+            let (method, body) = match text {
+                Some(text) => (Method::Put, json!({ "value": text })),
+                None if is_new => continue,
+                None => (Method::Delete, Value::Null),
+            };
+            let session = escaped(self.session.as_deref().unwrap_or_default());
+            let path = format!("/api/experimental/session/{session}/instructions/entries/{key}");
+            self.request(Sent::Instructions, method, &path, &body, output);
+        }
     }
 
     /// The conversation does not tell them. Nothing waits for the answer.
@@ -634,6 +841,7 @@ impl Talk {
         self.waking = None;
         self.last = None;
         self.said = true;
+        self.tell_it_began(output);
         output.events.push(Event::TurnStarted);
         // Also what a subagent reports of the stop does not set it to work again.
         if self.stopping || self.halted {
@@ -696,6 +904,9 @@ impl Talk {
             if kind == "model.updated" && is_waiting && self.sent.is_empty() {
                 self.get(Sent::Models, "/api/model", output);
             }
+            return;
+        }
+        if matches!(self.purpose, Purpose::Try(_)) {
             return;
         }
         match kind {
@@ -802,6 +1013,10 @@ impl Talk {
         match kind {
             "session.tool.input.started" => {
                 let name = data["name"].as_str().unwrap_or_default().to_owned();
+                // What comes of those arrives through the relay.
+                if self.is_of_app(&name) {
+                    return;
+                }
                 self.moves |= name == "cd";
                 let call = Call {
                     name,
@@ -822,17 +1037,49 @@ impl Talk {
                 if is_own {
                     self.show(&key, output);
                 }
-                let Some(call) = self.calls.remove(&key).filter(|_| is_own) else {
+                let Some(call) = self.calls.remove(&key) else {
                     return;
                 };
                 let (failed, detail) = call.outcome(data);
-                let id = key.1;
-                output
-                    .events
-                    .push(Event::ToolFinished { id, failed, detail });
+                let edited_bot = self.edited_bot(&call, data);
+                if is_own {
+                    let id = key.1;
+                    output
+                        .events
+                        .push(Event::ToolFinished { id, failed, detail });
+                }
+                if let Some(path) = edited_bot {
+                    self.breaks(Trouble::EditedBot(path), output);
+                }
             }
             _ => {}
         }
+    }
+
+    /// The call is of one of the app's tools.
+    fn is_of_app(&self, tool: &str) -> bool {
+        let rest = self
+            .server()
+            .and_then(|server| tool.strip_prefix(&*server.name));
+        rest.is_some_and(|rest| rest.starts_with('_'))
+    }
+
+    /// A file of the bot that the call changed, although the rules keep it from that: a link may
+    /// have led there.
+    fn edited_bot(&self, call: &Call, told: &Value) -> Option<String> {
+        let Purpose::Talk(talk) = &self.purpose else {
+            return None;
+        };
+        if call.kind() != ToolKind::Edit || !told["error"].is_null() {
+            return None;
+        }
+        let files = told["metadata"]["files"].as_array().into_iter().flatten();
+        let named = files.filter_map(|file| file["file"].as_str());
+        let paths: Vec<&Path> = named
+            .chain(call.input["path"].as_str())
+            .map(Path::new)
+            .collect();
+        talk.places.locked(&paths)
     }
 
     fn show(&mut self, key: &(String, String), output: &mut Output) {
@@ -912,12 +1159,36 @@ impl Talk {
             self.reply(session, id, Err(Some(NOT_SHOWN)), output);
             return;
         };
+        let paths: Vec<&Path> = asks.resources.iter().map(Path::new).collect();
+        if asks.action == "edit" {
+            // The rules may have come too late for this one.
+            let refusal = if self.no_edits {
+                Some(REFUSED)
+            } else {
+                talk.places.locked(&paths).map(|_| LOCKED)
+            };
+            if refusal.is_some() {
+                self.reply(session, id, Err(refusal), output);
+                return;
+            }
+        }
+        let only_reads = call.is_some_and(Call::only_reads);
+        if asks.action == "external_directory" && only_reads && !asks.is_required {
+            let folders = asks
+                .resources
+                .iter()
+                .map(|folder| Path::new(folder.strip_suffix("/*").unwrap_or(folder)));
+            let folders: Vec<&Path> = folders.collect();
+            if talk.places.are_readable(&folders) {
+                self.reply(session, id, Ok(()), output);
+                return;
+            }
+        }
         let always = if asks.is_required {
             None
         } else if asks.action == "edit" {
             // A colon can come after the name of another computer.
             let is_near = !self.moves && !asks.resources.iter().any(|path| path.contains(':'));
-            let paths: Vec<_> = asks.resources.iter().map(std::path::Path::new).collect();
             (is_near && talk.places.are_open(&paths)).then_some(Always::Edits)
         } else {
             let command = call.filter(|call| call.kind() == ToolKind::Command);
@@ -1055,6 +1326,13 @@ impl Connection for Talk {
         Some(output)
     }
 
+    fn set_edits(&mut self, edits: Edits) -> Vec<String> {
+        let mut output = Output::default();
+        self.no_edits = edits == Edits::Refused;
+        self.keep_rules(&mut output);
+        output.send
+    }
+
     fn onward(&self) -> Onward {
         let has_said = self.is_saying() || !self.queued.is_empty() || !self.held.is_empty();
         if self.works {
@@ -1159,8 +1437,14 @@ impl Connection for Talk {
         output
     }
 
-    fn returned(&mut self, _id: &str, _result: Result<&str, &str>) -> Output {
-        Output::default()
+    fn returned(&mut self, id: &str, result: Result<&str, &str>) -> Output {
+        let server = self.server_mut();
+        server.map_or_default(|server| server.tell(id, result))
+    }
+
+    fn relayed(&mut self, message: &str) -> Output {
+        let server = self.server_mut();
+        server.map_or_default(|server| server.hear(message))
     }
 
     fn awaits(&self) -> Option<(u64, Duration)> {
@@ -1221,6 +1505,16 @@ fn agents(told: &Value) -> Vec<(String, Vec<Value>)> {
 
 fn at(session: &str, rest: &str) -> String {
     format!("/api/session/{}{rest}", escaped(session))
+}
+
+/// A page of them, the last one first.
+fn messages(session: &str, page: Option<&str>) -> String {
+    let which = match page {
+        // It says the order too.
+        Some(page) => format!("cursor={}", escaped(page)),
+        None => "order=desc".to_owned(),
+    };
+    at(session, &format!("/message?limit={PAGE}&{which}"))
 }
 
 fn form_path(session: &str, form: &str) -> String {

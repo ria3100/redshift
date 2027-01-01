@@ -16,15 +16,21 @@ use redshift_core::rewind::Cut;
 use redshift_core::workspace::Mode;
 
 use self::talk::Talk;
-use crate::health::{offered, version};
+use crate::health::{offered, tried, version};
 use crate::{
     Abilities, Accepts, Agent, Ask, Denial, Event, Guide, Health, Host, Launch, Model, Offers,
     Program, Standing, Start, Trouble,
 };
 
-/// Earlier ones are left out by T3 Code too.
-const OLDEST: [u64; 3] = [2, 0, 18];
-const OLDEST_NAME: &str = "2.0.18";
+/// What is said here follows the source of this one. Much of it is experimental there, and earlier
+/// ones have only parts of it.
+const OLDEST: [u64; 3] = [2, 7, 0];
+const OLDEST_NAME: &str = "2.7.0";
+/// A summary that is written ahead costs tokens, also when it is never used.
+const SETTINGS: (&str, &str) = (
+    "OPENCODE_CONFIG_CONTENT",
+    r#"{"compaction":{"background":false}}"#,
+);
 
 pub(crate) struct OpenCode;
 
@@ -38,23 +44,23 @@ impl Agent for OpenCode {
             name: "opencode",
             folders: &[".opencode/bin"],
             unset: &[],
-            set: &[],
+            set: &[SETTINGS],
         }
     }
 
     fn abilities(&self) -> Abilities {
         Abilities {
-            starts_over: false,
+            starts_over: true,
             steering: true,
             denial: Denial::GoesOn,
             // That depends on the model, which cannot be told yet.
             images: false,
             modes: &[Mode::Ask, Mode::AcceptEdits, Mode::Full],
             accepts: Accepts::Edits,
-            instructions: false,
+            instructions: true,
             needs_bot_apart: &[],
-            tools: false,
-            workers: false,
+            tools: true,
+            workers: true,
             tool_patience: None,
         }
     }
@@ -124,20 +130,20 @@ impl Agent for OpenCode {
         None
     }
 
-    fn trial(&self, _cut: &Cut, _host: &Host) -> Option<Start> {
-        None
+    fn trial(&self, cut: &Cut, _host: &Host) -> Option<Start> {
+        Some(start(Talk::try_cut(cut)))
     }
 
-    fn can_cut(&self, _heard: &[Event]) -> Result<Option<String>, Trouble> {
-        Ok(None)
+    fn can_cut(&self, heard: &[Event]) -> Result<Option<String>, Trouble> {
+        tried(heard)
     }
 }
 
 fn start(connection: Talk) -> Start {
     Start {
         arguments: ["serve", "--stdio"].map(str::to_owned).to_vec(),
+        relays: connection.has_tools(),
         connection: Box::new(connection),
-        relays: false,
         gate: None,
     }
 }

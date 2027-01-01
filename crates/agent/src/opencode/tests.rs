@@ -7,18 +7,18 @@
 
 use std::path::{Path, PathBuf};
 
-use redshift_core::delegation::Delegation;
+use redshift_core::delegation::{Delegation, REFUSED};
 use redshift_core::detail::Detail;
 use redshift_core::spent::Tokens;
 use redshift_core::timeline::ToolKind;
 use serde_json::{Value, json};
 
-use super::rules::rules;
+use super::rules::Fixed;
 use super::*;
 use crate::health::tests::program;
 use crate::{
-    Answer, Answered, Approval, Connection, Context, Effort, Image, Last, Onward, Output, Reply,
-    Role, Scope, TurnEnd,
+    Answer, Answered, Approval, BotLaunch, Connection, Context, Edits, Effort, Image, Last, Onward,
+    Output, Reply, Role, Scope, TurnEnd,
 };
 
 const OWN: &str = "ses_1";
@@ -125,8 +125,25 @@ fn explore() -> Vec<Value> {
     all
 }
 
-fn given(mode: Mode) -> Value {
-    rules(mode, &build())
+fn rules(mode: Mode, agent: &[Value]) -> Value {
+    rules::rules(mode, agent, &Fixed::default())
+}
+
+/// The rules of the user's conversation.
+fn given(talk: &Talk, mode: Mode) -> Value {
+    with_tools(talk, rules(mode, &build()), "allow")
+}
+
+/// Those of a subagent.
+fn lent(talk: &Talk, mode: Mode, agent: &[Value]) -> Value {
+    with_tools(talk, rules(mode, agent), "deny")
+}
+
+fn with_tools(talk: &Talk, mut rules: Value, effect: &str) -> Value {
+    let tools = format!("{}_*", talk.server().unwrap().name);
+    let all = rules.as_array_mut().unwrap();
+    all.push(rule(&tools, "*", effect));
+    rules
 }
 
 /// Of `Agent.Info`, as far as it is read. The default one comes first.
@@ -136,11 +153,16 @@ fn agents() -> Value {
     ] })
 }
 
-/// Answers the first steps. Returns the last one, which opens the conversation.
+/// Answers the first steps. Returns what opens the conversation.
 fn greeted(talk: &mut Talk) -> Value {
     let info = sent(&talk.start()).remove(0);
-    let list = sent(&reply(talk, &info, 200, &json!({ "version": "2.7.0" }))).remove(0);
-    sent(&reply(talk, &list, 200, &agents())).remove(0)
+    let steps = sent(&reply(talk, &info, 200, &json!({ "version": "2.7.0" })));
+    let [tools, list] = &steps[..] else {
+        panic!("{steps:?}");
+    };
+    assert_eq!(tools["method"], "PUT");
+    assert_eq!(reply(talk, tools, 204, &Value::Null), Output::default());
+    sent(&reply(talk, list, 200, &agents())).remove(0)
 }
 
 /// Answers each step until the conversation is open. Returns what was sent and heard on the way.
@@ -163,7 +185,8 @@ fn open(talk: &mut Talk) -> (Vec<Value>, Vec<Event>) {
             }
             _ if path.ends_with("/prompt") => continue,
             _ if path.starts_with("/api/model?") => json!({ "data": [] }),
-            _ if method == "PATCH" || path.ends_with("/model") => Value::Null,
+            _ if ["PUT", "PATCH", "DELETE"].contains(&method.as_str().unwrap()) => Value::Null,
+            _ if path.ends_with("/model") => Value::Null,
             _ => session(&permissions),
         };
         let output = reply(talk, &request, 200, &body);
@@ -361,10 +384,11 @@ fn what_the_user_denies_stays_denied() {
 #[test]
 fn each_conversation_gets_the_rules_of_its_agent() {
     let mut talk = working(Mode::Ask);
-    let child = json!({ "parentID": OWN, "agent": "explore", "permissions": given(Mode::Ask) });
+    let child =
+        json!({ "parentID": OWN, "agent": "explore", "permissions": given(&talk, Mode::Ask) });
     let output = of(&mut talk, CHILD, "created", &child);
     assert_eq!(asked(&output), ["PATCH /api/session/ses_2"]);
-    let expected = rules(Mode::Ask, &explore());
+    let expected = lent(&talk, Mode::Ask, &explore());
     assert_eq!(sent(&output)[0]["body"]["permissions"], expected);
 
     // The user changed the settings.
@@ -378,7 +402,7 @@ fn each_conversation_gets_the_rules_of_its_agent() {
     assert_eq!(asked(&output), ["PATCH /api/session/ses_1"]);
     assert_eq!(
         sent(&output)[0]["body"]["permissions"],
-        rules(Mode::Ask, &strict)
+        with_tools(&talk, rules(Mode::Ask, &strict), "allow")
     );
 }
 
@@ -386,18 +410,18 @@ fn each_conversation_gets_the_rules_of_its_agent() {
 fn a_new_conversation_gets_its_rules_and_model() {
     let mut talk = Talk::new(&launch(Mode::Ask), &host());
     let (all, events) = open(&mut talk);
-    assert_eq!(all.len(), 4);
+    assert_eq!(all.len(), 5);
     assert_eq!(all[0]["path"], "/api/info");
-    assert_eq!(all[1]["path"], "/api/agent?location%5Bdirectory%5D=%2Fw");
-    assert_eq!(all[2]["path"], "/api/session");
+    assert_eq!(all[2]["path"], "/api/agent?location%5Bdirectory%5D=%2Fw");
+    assert_eq!(all[3]["path"], "/api/session");
     assert_eq!(
-        all[2]["body"],
+        all[3]["body"],
         json!({
-            "location": { "directory": "/w" }, "permissions": given(Mode::Ask),
+            "location": { "directory": "/w" }, "permissions": given(&talk, Mode::Ask),
             "model": { "providerID": "acme", "id": "big/one", "variant": "high" },
         })
     );
-    assert_eq!(all[3]["path"], LIMITS);
+    assert_eq!(all[4]["path"], LIMITS);
     let conversation = Some(OWN.to_owned());
     let using = Event::Using("acme/big/one".into());
     assert_eq!(events, [Event::Ready { conversation }, using]);
@@ -410,20 +434,20 @@ fn an_effort_alone_goes_with_the_default_model() {
     launch.model = None;
     let (all, _) = open(&mut Talk::new(&launch, &host()));
     let default = "/api/model/default?location%5Bdirectory%5D=%2Fw";
-    assert_eq!(all[2]["path"], default);
+    assert_eq!(all[3]["path"], default);
     let model = json!({ "providerID": "acme", "id": "small", "variant": "high" });
-    assert_eq!(all[3]["body"]["model"], model);
+    assert_eq!(all[4]["body"]["model"], model);
     launch.effort = None;
     let (all, _) = open(&mut Talk::new(&launch, &host()));
-    assert_eq!(all.len(), 4);
-    assert!(all[2]["body"]["model"].is_null());
+    assert_eq!(all.len(), 5);
+    assert!(all[3]["body"]["model"].is_null());
 }
 
 #[test]
 fn a_conversation_goes_on_with_the_rules_of_now() {
     let mut talk = Talk::new(&resumed(Mode::AcceptEdits), &host());
     let (all, events) = open(&mut talk);
-    let steps: Vec<_> = all[2..]
+    let steps: Vec<_> = all[3..]
         .iter()
         .map(|sent| (&sent["method"], &sent["path"]))
         .collect();
@@ -433,10 +457,21 @@ fn a_conversation_goes_on_with_the_rules_of_now() {
             ["PATCH", "/api/session/ses_1"],
             ["POST", "/api/session/ses_1/model"],
             ["GET", "/api/session/ses_1"],
+            [
+                "DELETE",
+                "/api/experimental/session/ses_1/instructions/entries/redshift"
+            ],
+            [
+                "DELETE",
+                "/api/experimental/session/ses_1/instructions/entries/redshift-tools"
+            ],
             ["GET", LIMITS],
         ])
     );
-    assert_eq!(all[2]["body"]["permissions"], given(Mode::AcceptEdits));
+    assert_eq!(
+        all[3]["body"]["permissions"],
+        given(&talk, Mode::AcceptEdits)
+    );
     assert!(matches!(events[0], Event::Ready { .. }));
 }
 
@@ -445,7 +480,8 @@ fn a_conversation_with_other_rules_is_not_used() {
     let mut talk = Talk::new(&launch(Mode::Ask), &host());
     talk.prompt(None, "Go", &[]);
     let create = greeted(&mut talk);
-    let output = reply(&mut talk, &create, 200, &session(&given(Mode::Full)));
+    let other = session(&given(&talk, Mode::Full));
+    let output = reply(&mut talk, &create, 200, &other);
     assert!(matches!(
         output.events[..],
         [Event::Broken(Trouble::Refused(_))]
@@ -460,20 +496,20 @@ fn what_keeps_it_from_starting_is_told() {
         let mut talk = Talk::new(launch, &host());
         let info = sent(&talk.start()).remove(0);
         let mut output = reply(&mut talk, &info, 200, &json!({ "version": version }));
-        if let Some(list) = sent(&output).first() {
+        if let Some(list) = sent(&output).last() {
             output = reply(&mut talk, list, 200, &agents());
         }
         (talk, output)
     };
-    let (_, output) = hello(&launch(Mode::Ask), "2.0.17");
-    let found = Some("2.0.17".to_owned());
+    let (_, output) = hello(&launch(Mode::Ask), "2.6.7");
+    let found = Some("2.6.7".to_owned());
     let old = Trouble::TooOld {
         found,
         needed: OLDEST_NAME,
     };
     assert_eq!(output.events, [Event::Broken(old)]);
 
-    let (mut talk, output) = hello(&resumed(Mode::Ask), "2.0.18");
+    let (mut talk, output) = hello(&resumed(Mode::Ask), "2.7.0");
     let gone = reply(
         &mut talk,
         &sent(&output)[0],
@@ -482,7 +518,7 @@ fn what_keeps_it_from_starting_is_told() {
     );
     assert_eq!(gone.events, [Event::Broken(Trouble::NoConversation)]);
 
-    let (mut talk, output) = hello(&launch(Mode::Ask), "2.0.18");
+    let (mut talk, output) = hello(&launch(Mode::Ask), "2.7.0");
     let refused = reply(
         &mut talk,
         &sent(&output)[0],
@@ -494,13 +530,13 @@ fn what_keeps_it_from_starting_is_told() {
 
     let mut odd = launch(Mode::Ask);
     odd.model = Some("one".into());
-    let (_, output) = hello(&odd, "2.0.18");
+    let (_, output) = hello(&odd, "2.7.0");
     assert_eq!(
         output.events,
         [Event::Broken(Trouble::NoModel("one".into()))]
     );
 
-    let (mut talk, _) = hello(&launch(Mode::Ask), "2.0.18");
+    let (mut talk, _) = hello(&launch(Mode::Ask), "2.7.0");
     let (awaited, _) = talk.awaits().unwrap();
     assert_eq!(talk.give_up(awaited + 1), Output::default());
     assert_eq!(
@@ -532,7 +568,7 @@ fn it_is_as_before_until_a_message_is_sent() {
 #[test]
 fn a_changed_mode_holds_at_once_and_for_subagents() {
     let mut talk = working(Mode::Full);
-    let child = json!({ "parentID": OWN, "permissions": given(Mode::Full) });
+    let child = json!({ "parentID": OWN, "permissions": lent(&talk, Mode::Full, &build()) });
     assert_eq!(of(&mut talk, CHILD, "created", &child).send, [""; 0]);
     let output = talk.set_mode(Mode::Ask).unwrap();
     assert_eq!(
@@ -540,9 +576,9 @@ fn a_changed_mode_holds_at_once_and_for_subagents() {
         ["PATCH /api/session/ses_1", "PATCH /api/session/ses_2"]
     );
     let requests = sent(&output);
-    for request in &requests {
-        assert_eq!(request["body"]["permissions"], given(Mode::Ask));
-    }
+    let told = |index: usize| &requests[index]["body"]["permissions"];
+    assert_eq!(*told(0), given(&talk, Mode::Ask));
+    assert_eq!(*told(1), lent(&talk, Mode::Ask, &build()));
     let gone = error("SessionNotFoundError");
     assert_eq!(
         reply(&mut talk, &requests[1], 404, &gone),
@@ -556,7 +592,7 @@ fn a_changed_mode_holds_at_once_and_for_subagents() {
 #[test]
 fn a_subagent_that_keeps_looser_rules_ends_the_conversation() {
     let mut talk = working(Mode::Ask);
-    let child = json!({ "parentID": OWN, "permissions": given(Mode::Full) });
+    let child = json!({ "parentID": OWN, "permissions": given(&talk, Mode::Full) });
     let output = of(&mut talk, CHILD, "created", &child);
     assert_eq!(asked(&output), ["PATCH /api/session/ses_2"]);
     let output = reply(&mut talk, &sent(&output)[0], 500, &Value::Null);
@@ -581,14 +617,18 @@ fn the_mode_can_change_while_the_conversation_opens() {
     let create = greeted(&mut talk);
     talk.prompt(None, "Go", &[]);
     assert_eq!(talk.set_mode(Mode::Ask).unwrap().send, [""; 0]);
-    let output = reply(&mut talk, &create, 200, &session(&given(Mode::Full)));
+    let full = session(&given(&talk, Mode::Full));
+    let output = reply(&mut talk, &create, 200, &full);
     let steps = [
         "PATCH /api/session/ses_1",
         "POST /api/session/ses_1/prompt",
         &format!("GET {LIMITS}"),
     ];
     assert_eq!(asked(&output), steps, "the stricter rules come first");
-    assert_eq!(sent(&output)[0]["body"]["permissions"], given(Mode::Ask));
+    assert_eq!(
+        sent(&output)[0]["body"]["permissions"],
+        given(&talk, Mode::Ask)
+    );
 }
 
 #[test]
@@ -865,7 +905,7 @@ fn accepted_edits_are_those_of_the_folder() {
 #[test]
 fn a_subagent_can_ask_too() {
     let mut talk = working(Mode::Ask);
-    let child = json!({ "parentID": OWN, "permissions": given(Mode::Ask) });
+    let child = json!({ "parentID": OWN, "permissions": given(&talk, Mode::Ask) });
     of(&mut talk, CHILD, "created", &child);
     let output = called(
         &mut talk,
@@ -1125,7 +1165,7 @@ fn a_message_that_was_not_sent_is_dropped_by_a_stop() {
 #[test]
 fn subagents_work_on_after_the_turn() {
     let mut talk = working(Mode::Ask);
-    let child = json!({ "parentID": OWN, "permissions": given(Mode::Ask) });
+    let child = json!({ "parentID": OWN, "permissions": given(&talk, Mode::Ask) });
     of(&mut talk, CHILD, "created", &child);
     of(&mut talk, CHILD, "execution.started", &json!({}));
     own(&mut talk, "execution.succeeded", &json!({}));
@@ -1145,7 +1185,7 @@ fn subagents_work_on_after_the_turn() {
 #[test]
 fn a_stop_holds_for_subagents_too() {
     let mut talk = working(Mode::Ask);
-    let child = json!({ "parentID": OWN, "permissions": given(Mode::Ask) });
+    let child = json!({ "parentID": OWN, "permissions": given(&talk, Mode::Ask) });
     of(&mut talk, CHILD, "created", &child);
     of(&mut talk, CHILD, "execution.started", &json!({}));
     let stops = [
@@ -1267,7 +1307,7 @@ fn it_tells_whether_it_can_be_used() {
     let old = Standing::TooOld {
         needed: OLDEST_NAME,
     };
-    for (said, version) in [("opencode v2.0.17", "2.0.17"), ("1.3.2", "1.3.2")] {
+    for (said, version) in [("opencode v2.6.7", "2.6.7"), ("1.3.2", "1.3.2")] {
         let mut installed = Installed {
             version: said,
             ..installed()
@@ -1395,4 +1435,341 @@ fn without_the_limits_the_conversation_goes_on() {
         panic!("{output:?}");
     };
     assert_eq!(*how, TurnEnd::Done);
+}
+
+/// A bot that may read `/bots/a` and must not change `/w/bot`, nor what it is read from.
+fn bot() -> BotLaunch {
+    BotLaunch {
+        instructions: "Review".into(),
+        memory: "- a".into(),
+        reads: vec!["/bots/a".into()],
+        locked: vec!["/w/bot".into(), "/bots/a".into()],
+    }
+}
+
+fn as_bot(launch: Launch) -> Launch {
+    Launch {
+        bot: Some(bot()),
+        ..launch
+    }
+}
+
+fn entry(key: &str) -> String {
+    format!("/api/experimental/session/ses_1/instructions/entries/{key}")
+}
+
+#[test]
+fn the_tools_of_the_app_are_there_before_the_conversation() {
+    let mut talk = Talk::new(&as_bot(launch(Mode::Ask)), &host());
+    let (all, _) = open(&mut talk);
+    let name = talk.server().unwrap().name.clone();
+    let path = format!("/api/experimental/mcp/{name}?location%5Bdirectory%5D=%2Fw");
+    assert_eq!(
+        (&all[1]["method"], &all[1]["path"]),
+        (&json!("PUT"), &json!(path))
+    );
+    // `Mcp.LocalConfig`
+    let config = json!({
+        "type": "local",
+        "command": ["/app/redshift", "--relay-tools", "/run/tools", "1"],
+        "environment": { "REDSHIFT_RELAY_TOKEN": "secret" },
+        "protocol": "legacy", "codemode": false, "timeout": { "execution": 86_400_000 },
+    });
+    assert_eq!(all[1]["body"], json!({ "config": config }));
+    assert!(OpenCode.launch(&launch(Mode::Ask), &host()).relays);
+    let errand = Launch {
+        role: Role::Errand,
+        ..launch(Mode::Ask)
+    };
+    assert!(!OpenCode.launch(&errand, &host()).relays, "it has none");
+    let (all, _) = open(&mut Talk::new(&errand, &host()));
+    assert!(all.iter().all(|sent| sent["method"] != "PUT"));
+
+    let mut talk = Talk::new(&launch(Mode::Ask), &host());
+    let info = sent(&talk.start()).remove(0);
+    let steps = sent(&reply(
+        &mut talk,
+        &info,
+        200,
+        &json!({ "version": "2.7.0" }),
+    ));
+    let output = reply(&mut talk, &steps[0], 400, &error("InvalidRequestError"));
+    let trouble = Trouble::Refused("It did not work".into());
+    assert_eq!(output.events, [Event::Broken(trouble)]);
+}
+
+#[test]
+fn only_the_own_conversation_uses_the_tools_of_the_app() {
+    let mut talk = working(Mode::Ask);
+    let name = talk.server().unwrap().name.clone();
+    let tool = format!("{name}_ask_bot");
+    assert_eq!(effect(&given(&talk, Mode::Ask), &tool, "*"), "allow");
+    let child = json!({ "parentID": OWN, "permissions": given(&talk, Mode::Ask) });
+    let output = of(&mut talk, CHILD, "created", &child);
+    let lent = &sent(&output)[0]["body"]["permissions"];
+    assert_eq!(effect(lent, &tool, "*"), "deny");
+
+    let input = json!({ "bot": "a", "request": "b" });
+    let call = json!({
+        "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": { "name": "ask_bot", "arguments": input },
+    });
+    let output = called(&mut talk, OWN, "call_1", &tool, &input);
+    assert_eq!(output.events, [], "the app shows what comes of it");
+    let output = talk.relayed(&call.to_string());
+    let [Event::Called(call)] = &output.events[..] else {
+        panic!("{output:?}");
+    };
+    let output = talk.returned(&call.id, Ok("Done"));
+    assert!(output.relay[0].contains("Done"));
+    assert_eq!(output.send, [""; 0]);
+    let output = own(&mut talk, "tool.success", &json!({ "id": "call_1" }));
+    assert_eq!(output.events, []);
+}
+
+#[test]
+fn a_bot_is_told_who_it_is_before_the_first_message() {
+    let mut talk = Talk::new(&as_bot(launch(Mode::Ask)), &host());
+    talk.prompt(None, "Go", &[]);
+    let (all, _) = open(&mut talk);
+    let steps: Vec<&str> = all[4..]
+        .iter()
+        .map(|sent| sent["path"].as_str().unwrap())
+        .collect();
+    let (own, tools) = (entry("redshift"), entry("redshift-tools"));
+    assert_eq!(steps, [&*own, &tools, "/api/session/ses_1/prompt", LIMITS]);
+    assert_eq!(all[4]["method"], "PUT");
+    assert_eq!(all[4]["body"], json!({ "value": "Review\n\n- a" }));
+    let introduction = talk.server().unwrap().introduction().unwrap();
+    assert_eq!(all[5]["body"], json!({ "value": introduction }));
+
+    let (all, _) = open(&mut Talk::new(&launch(Mode::Ask), &host()));
+    let tells = |sent: &Value| sent["path"].as_str().unwrap().contains("/instructions/");
+    assert!(!all.iter().any(tells), "there is nothing to tell");
+
+    let mut talk = Talk::new(&as_bot(launch(Mode::Ask)), &host());
+    let create = greeted(&mut talk);
+    let told = session(&create["body"]["permissions"]);
+    let output = reply(&mut talk, &create, 200, &told);
+    let output = reply(&mut talk, &sent(&output)[0], 413, &Value::Null);
+    let trouble = Trouble::Refused("HTTP 413".into());
+    assert_eq!(output.events, [Event::Broken(trouble)]);
+}
+
+#[test]
+fn a_bot_cannot_change_its_own_files() {
+    let edit = |path: &str| permission(OWN, "edit", &[path], &json!({ "files": [file(path)] }));
+    for mode in [Mode::Ask, Mode::AcceptEdits, Mode::Full] {
+        let mut talk = Talk::new(&as_bot(launch(mode)), &host());
+        let (all, _) = open(&mut talk);
+        let rules = &all[3]["body"]["permissions"];
+        for path in ["/w/bot/SOUL.md", "/bots/a", "/bots/a/x/y.md"] {
+            assert_eq!(effect(rules, "edit", path), "deny", "{mode:?} {path}");
+        }
+        let expected = if mode == Mode::Full { "allow" } else { "ask" };
+        assert_eq!(effect(rules, "edit", "a.rs"), expected);
+        // The rules go by names, which can lead there in other ways.
+        for path in ["bot/SOUL.md", "/W/Bot/a"] {
+            let output = event(&mut talk, "permission.asked", &edit(path));
+            assert_eq!(output.events, [], "{path}");
+            assert_eq!(verdict(&output)["decision"], "reject");
+        }
+    }
+    for session in [OWN, CHILD] {
+        let mut talk = Talk::new(&as_bot(launch(Mode::Full)), &host());
+        open(&mut talk);
+        called(
+            &mut talk,
+            session,
+            "call_1",
+            "edit",
+            &json!({ "path": "link/a" }),
+        );
+        let changed = json!({ "id": "call_1", "metadata": { "files": [file("bot/a")] } });
+        let output = of(&mut talk, session, "tool.success", &changed);
+        let trouble = Trouble::EditedBot("bot/a".into());
+        assert_eq!(output.events.last(), Some(&Event::Broken(trouble)));
+    }
+}
+
+#[test]
+fn a_bot_reads_its_own_files_without_asking() {
+    let mut talk = Talk::new(&as_bot(launch(Mode::Ask)), &host());
+    open(&mut talk);
+    let outside = |folder: &str| permission(OWN, "external_directory", &[folder], &json!({}));
+    called(
+        &mut talk,
+        OWN,
+        "call_1",
+        "read",
+        &json!({ "path": "/bots/a/b" }),
+    );
+    let output = event(&mut talk, "permission.asked", &outside("/bots/a/*"));
+    assert_eq!(verdict(&output), json!({ "decision": "once" }));
+    let output = event(&mut talk, "permission.asked", &outside("/bots/*"));
+    approval(&output);
+    talk.answer("per_1", &Answer::Deny);
+    called(
+        &mut talk,
+        OWN,
+        "call_1",
+        "shell",
+        &json!({ "command": "ls" }),
+    );
+    let output = event(&mut talk, "permission.asked", &outside("/bots/a/*"));
+    approval(&output);
+}
+
+#[test]
+fn edits_are_refused_while_a_worker_makes_them() {
+    let edit = permission(OWN, "edit", &["a.rs"], &json!({ "files": [file("a.rs")] }));
+    for mode in [Mode::AcceptEdits, Mode::Full] {
+        let mut talk = working(mode);
+        let child = json!({ "parentID": OWN, "permissions": lent(&talk, mode, &build()) });
+        of(&mut talk, CHILD, "created", &child);
+        let told = Output {
+            send: talk.set_edits(Edits::Refused),
+            ..Output::default()
+        };
+        let own_and_child = ["PATCH /api/session/ses_1", "PATCH /api/session/ses_2"];
+        assert_eq!(asked(&told), own_and_child);
+        for request in sent(&told) {
+            let rules = &request["body"]["permissions"];
+            assert_eq!(effect(rules, "edit", "a.rs"), "deny");
+            assert_ne!(effect(rules, "shell", "ls"), "deny");
+        }
+        let output = event(&mut talk, "permission.asked", &edit);
+        assert_eq!(verdict(&output)["message"], REFUSED, "it was on its way");
+        assert_eq!(talk.set_edits(Edits::Refused), [""; 0]);
+        let told = Output {
+            send: talk.set_edits(Edits::Allowed),
+            ..Output::default()
+        };
+        let rules = &sent(&told)[0]["body"]["permissions"];
+        assert_eq!(*rules, given(&talk, mode));
+    }
+    // Before the conversation is open.
+    let mut talk = Talk::new(&launch(Mode::Full), &host());
+    assert_eq!(talk.set_edits(Edits::Refused), [""; 0]);
+    let create = greeted(&mut talk);
+    let rules = &create["body"]["permissions"];
+    assert_eq!(effect(rules, "edit", "a.rs"), "deny");
+}
+
+fn cut() -> Cut {
+    Cut {
+        conversation: "ses_0".into(),
+        at: "msg_4".into(),
+    }
+}
+
+fn copied(mode: Mode) -> Launch {
+    Launch {
+        cut: Some(cut()),
+        ..launch(mode)
+    }
+}
+
+/// `SessionMessagesResponse`, the last one first.
+fn page(ids: &[&str], next: Option<&str>) -> Value {
+    let all: Vec<Value> = ids.iter().map(|id| json!({ "id": id })).collect();
+    json!({ "data": all, "cursor": { "next": next } })
+}
+
+#[test]
+fn a_conversation_that_starts_over_is_a_copy_up_to_a_message() {
+    let list = "/api/session/ses_0/message?limit=100&";
+    for (pages, before) in [
+        (vec![page(&["msg_4", "msg_3"], None)], json!({})),
+        (
+            vec![page(&["msg_6", "msg_5", "msg_4"], Some("c="))],
+            json!({ "before": "msg_5" }),
+        ),
+        (
+            vec![
+                page(&["msg_6", "msg_5"], Some("c=")),
+                page(&["msg_4"], None),
+            ],
+            json!({ "before": "msg_5" }),
+        ),
+    ] {
+        let mut talk = Talk::new(&copied(Mode::Ask), &host());
+        talk.prompt(None, "Go", &[]);
+        let mut request = greeted(&mut talk);
+        assert_eq!(request["path"], format!("{list}order=desc"));
+        for (index, page) in pages.iter().enumerate() {
+            if index > 0 {
+                assert_eq!(request["path"], format!("{list}cursor=c%3D"));
+            }
+            request = sent(&reply(&mut talk, &request, 200, page)).remove(0);
+        }
+        assert_eq!(
+            (&request["method"], &request["path"], &request["body"]),
+            (&json!("POST"), &json!("/api/session/ses_0/fork"), &before)
+        );
+        let rules = given(&talk, Mode::Ask);
+        let steps = reply(&mut talk, &request, 200, &session(&rules));
+        let paths = [
+            "PATCH /api/session/ses_1",
+            "POST /api/session/ses_1/model",
+            "GET /api/session/ses_1",
+        ];
+        assert_eq!(asked(&steps), paths);
+        let output = reply(&mut talk, &sent(&steps)[2], 200, &session(&rules));
+        // It has what the other one was told, and this launch has no bot.
+        let (own_entry, tools) = (entry("redshift"), entry("redshift-tools"));
+        assert_eq!(
+            asked(&output)[..2],
+            [format!("DELETE {own_entry}"), format!("DELETE {tools}"),]
+        );
+        let using = Event::Using("acme/big/one".into());
+        assert_eq!(output.events, [using], "no turn has begun");
+        let output = own(&mut talk, "execution.started", &json!({}));
+        let conversation = Some(OWN.to_owned());
+        let ready = Event::Ready { conversation };
+        assert_eq!(output.events, [ready, Event::TurnStarted]);
+    }
+
+    // Once it is known the copy itself goes on.
+    let again = Launch {
+        cut: Some(cut()),
+        ..resumed(Mode::Ask)
+    };
+    let (all, _) = open(&mut Talk::new(&again, &host()));
+    assert_eq!(all[3]["path"], "/api/session/ses_1");
+}
+
+#[test]
+fn a_copy_that_cannot_be_made_is_told() {
+    let heard = |status: u64, body: &Value| {
+        let mut talk = Talk::new(&copied(Mode::Ask), &host());
+        let request = greeted(&mut talk);
+        reply(&mut talk, &request, status, body).events
+    };
+    let gone = Event::Broken(Trouble::NoConversation);
+    assert_eq!(heard(404, &error("SessionNotFoundError")), [gone]);
+    for nothing in [page(&["msg_9"], None), page(&[], Some("c"))] {
+        let told = heard(200, &nothing);
+        assert!(matches!(told[..], [Event::Broken(Trouble::Refused(_))]));
+    }
+}
+
+#[test]
+fn a_cut_is_tried_first_and_leaves_nothing() {
+    let tried = |status: u64, body: &Value| {
+        let mut talk = OpenCode.trial(&cut(), &host()).unwrap().connection;
+        let hello = json!({ "id": 1, "status": 200, "body": { "version": "2.7.0" } });
+        talk.start();
+        let output = talk.handle(&hello.to_string());
+        assert_eq!(asked(&output), ["GET /api/session/ses_0/message/msg_4"]);
+        let answer = json!({ "id": 2, "status": status, "body": body });
+        let output = talk.handle(&answer.to_string());
+        assert_eq!((&output.send[..], talk.awaits()), (&[][..], None));
+        OpenCode.can_cut(&output.events)
+    };
+    let message = json!({ "data": { "id": "msg_4" } });
+    assert_eq!(tried(200, &message), Ok(None), "the copy is made later");
+    let refused = Err(Trouble::Refused("It did not work".into()));
+    assert_eq!(tried(404, &error("MessageNotFoundError")), refused);
+    assert_eq!(OpenCode.can_cut(&[]), Err(Trouble::NoAnswer));
 }
