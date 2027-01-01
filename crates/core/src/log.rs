@@ -102,6 +102,11 @@ pub fn refused(what: &'static str, why: Option<&'static str>, who: impl Display)
 /// Notes what may be the last of this process, and waits a moment until it is on the disk.
 pub fn finish(entry: Entry) {
     note(entry);
+    settle();
+}
+
+/// Waits a moment until all that was noted is on the disk.
+pub fn settle() {
     let (told, hears) = channel();
     let orders = ORDERS.get();
     if orders.is_some_and(|orders| orders.try_send(Order::Settle(told)).is_ok()) {

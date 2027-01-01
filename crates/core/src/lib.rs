@@ -42,3 +42,4 @@ pub mod trigger;
 pub mod usage;
 pub mod watch;
 pub mod workspace;
+pub mod writing;

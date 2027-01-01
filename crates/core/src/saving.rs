@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use redshift_os::files::{Opening as _, make_folders};
 use redshift_os::sha256;
 
-use crate::log;
+use crate::{log, writing};
 
 /// Between the attempts to write a file. After the last of them, what comes later goes first.
 const PAUSES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
@@ -81,6 +81,10 @@ pub(crate) enum Change {
 
 impl Change {
     fn make(&self) -> io::Result<()> {
+        writing::write(|| self.write())
+    }
+
+    fn write(&self) -> io::Result<()> {
         match self {
             Self::Write { path, bytes } => write(path, bytes),
             Self::Append { path, line, most } => append(path, line, *most),

@@ -14,6 +14,7 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use redshift_core::writing;
 use redshift_os::files::{end_of, free_start, on_disk, rewrite};
 
 use crate::process::tail_of;
@@ -50,8 +51,11 @@ impl ErrorLog {
     fn with(path: &Path, limits: Limits) -> Result<Self> {
         // What is written later goes to the end wherever that is by then.
         let mut options = OpenOptions::new();
-        let file = options.read(true).append(true).create(true).open(path)?;
-        file.set_len(0)?;
+        options.read(true).append(true).create(true);
+        let file = writing::write(|| {
+            let file = options.open(path)?;
+            file.set_len(0).map(|()| file)
+        })?;
         let same = file.try_clone()?;
         let (writes, ended) = channel::<()>();
         let Limits { most, kept, pause } = limits;
@@ -86,7 +90,7 @@ impl ErrorLog {
             .metadata()
             .is_ok_and(|file| file.len() > self.limits.most)
         {
-            let _ = rewrite(&self.file, &end);
+            let _ = writing::write(|| rewrite(&self.file, &end));
         }
         tail_of(&end)
     }
@@ -112,7 +116,7 @@ fn trim(file: &File, most: u64, kept: u64) -> Result<()> {
     }
     let length = file.metadata()?.len();
     // Not every kind of disk can do that; there, all goes.
-    free_start(file, length.saturating_sub(kept)).or_else(|_| file.set_len(0))
+    writing::write(|| free_start(file, length.saturating_sub(kept)).or_else(|_| file.set_len(0)))
 }
 
 #[cfg(test)]

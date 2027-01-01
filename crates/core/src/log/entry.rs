@@ -27,6 +27,8 @@ pub enum Entry {
     /// The process before this one did not note its end.
     Vanished,
     Ended,
+    /// The host let another one have the data before it was gone itself, as something did not end.
+    LetGo,
     /// The process ends as it cannot do what it is for.
     Failed {
         fault: Fault,
@@ -91,6 +93,7 @@ impl Entry {
             Self::Began { .. } => BEGAN,
             Self::Vanished => "vanished",
             Self::Ended => ENDED,
+            Self::LetGo => "let-go",
             Self::Failed { .. } => FAILED,
             Self::Panicked { .. } => "panicked",
             Self::SaveFailed { .. } => "save-failed",
@@ -155,7 +158,7 @@ impl fmt::Display for Entry {
                 entries,
                 had_no_room,
             } => write!(out, " entries={entries} disk-full={had_no_room}"),
-            Self::Vanished | Self::Ended | Self::DayIsFull => Ok(()),
+            Self::Vanished | Self::Ended | Self::LetGo | Self::DayIsFull => Ok(()),
         }
     }
 }
@@ -546,6 +549,7 @@ mod tests {
         assert!(!is_cut_off(""));
         assert!(is_cut_off(&of(&[Entry::Ended, began(), Entry::Vanished])));
         assert!(!is_cut_off(&of(&[began(), Entry::Ended])));
+        assert!(!is_cut_off(&of(&[began(), Entry::Ended, Entry::LetGo])));
         assert!(!is_cut_off(&of(&[began(), Entry::Failed { fault }])));
     }
 }

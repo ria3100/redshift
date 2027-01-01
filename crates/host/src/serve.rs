@@ -22,6 +22,7 @@ use crate::controller::screen::ScreenId;
 use crate::controller::{self, attention, question};
 use crate::{sharing, shells};
 use redshift_core::log::{self, Who};
+use redshift_core::writing;
 use redshift_protocol::arguments::KEPT_ARGUMENT;
 use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
 use redshift_protocol::link::{Heard, Link, Outlet};
@@ -40,6 +41,8 @@ const ALONE_POLL: f64 = 5.0;
 const UPDATE_POLL: f64 = 1.0;
 /// For a screen to take the last message.
 const PARTING: Duration = Duration::from_secs(2);
+/// For what is being written when the lock is let go of.
+const LAST_WRITE: Duration = Duration::from_secs(1);
 /// Seconds that the screen of a connection that broke off waits for its app.
 const RETURN: f64 = 120.0;
 /// Seconds between looks at whether a command can be told what came of sharing.
@@ -243,25 +246,26 @@ fn end() {
         }
         guest.link.finish(PARTING);
     }
-    leave_lock(has_ended);
+    leave_lock(has_ended, || writing::end(LAST_WRITE));
     std::process::exit(0);
 }
 
 /// The lock goes with the process, unless something did not end: then a thread that is held up in the
-/// system may keep both. What others write into the data until the process exits is the price of
-/// letting go of it before, so that is not for every end.
-fn leave_lock(has_ended: bool) {
+/// system may keep both. `end_writes` has nobody write any more what the next host does too.
+fn leave_lock(has_ended: bool, end_writes: impl FnOnce() -> bool) {
     if has_ended {
         return;
     }
-    LOCK.with_borrow(|lock| {
-        if let Some(lock) = lock {
-            match lock.release() {
-                Ok(()) => eprintln!("redshift: something did not end, so the lock is let go of"),
-                Err(error) => eprintln!("redshift: could not let go of the lock: {error}"),
-            }
-        }
-    });
+    if !end_writes() {
+        log::could_not_for("end what is being written", "it takes too long");
+    }
+    let words = "something did not end, so the lock is let go of";
+    log::tell(log::Entry::LetGo, words);
+    log::settle();
+    let released = LOCK.with_borrow(|lock| lock.as_ref().map_or(Ok(()), Lock::release));
+    if let Err(error) = released {
+        log::could_not("let go of the lock", &error);
+    }
 }
 
 fn let_in(stream: &UnixStream, token: Token, role: Role) {
@@ -670,10 +674,16 @@ mod tests {
         let data = std::env::temp_dir().join(format!("redshift-lock-{}", new_id()));
         LOCK.set(Lock::take(&data).unwrap());
         let is_free = || Lock::try_take(&data).unwrap().is_some();
-        leave_lock(true);
+        leave_lock(true, || {
+            panic!("others may write until the process is gone")
+        });
         assert!(!is_free(), "the process has it until it is gone");
-        leave_lock(false);
-        assert!(is_free());
+        let was_free = Cell::new(true);
+        leave_lock(false, || {
+            was_free.set(is_free());
+            true
+        });
+        assert!(!was_free.get() && is_free(), "only once nobody writes");
         assert!(LOCK.with_borrow(Option::is_some), "it is still open here");
         std::fs::remove_dir_all(data).unwrap();
     }
