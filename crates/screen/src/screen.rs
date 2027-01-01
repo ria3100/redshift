@@ -276,7 +276,7 @@ impl Screen {
         does.extend(self.pictures.want(session, path, can_ask).map(Effect::from));
     }
 
-    fn show_not_done(&mut self, what: NotDone, does: &mut Vec<Effect>) {
+    pub(crate) fn show_not_done(&mut self, what: NotDone, does: &mut Vec<Effect>) {
         if let Some(words) = what.words() {
             self.shows_not_done = true;
             does.push(Effect::ShowNotDone(Some(words)));

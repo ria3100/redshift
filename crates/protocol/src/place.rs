@@ -53,6 +53,11 @@ pub fn logs() -> PathBuf {
     data().join("logs")
 }
 
+/// Where the app has copies of the files that it shows, which go away with it.
+pub fn shown() -> PathBuf {
+    std::env::temp_dir().join(format!("redshift-shown-{}", crate::reach::hash(&data())))
+}
+
 /// Whether this is the data that every Redshift of the user has.
 #[must_use]
 pub fn is_usual() -> bool {

@@ -470,6 +470,20 @@ redshift_shape::contract! {
             Busy,
         }
 
+        /// How the user gets to see what is in a file.
+        #[derive(Eq)]
+        enum Showing {
+            /// As the text it consists of, whatever its name says.
+            Text,
+            /// As macOS shows a file with this extension, which is empty for none.
+            Preview {
+                extension: String,
+                /// The user chose the file. So it is shown where it is if it is a folder or too large to be
+                /// copied.
+                is_chosen: bool,
+            },
+        }
+
         /// What a dialog shows.
         #[derive(Eq)]
         enum Question else Unknown {
@@ -744,8 +758,7 @@ redshift_shape::contract! {
             ShowFile {
                 path: String,
                 title: String,
-                /// It is shown as the text it consists of, whatever its name says.
-                as_text: bool,
+                how: Showing,
             },
             /// Text for the clipboard.
             Copy {

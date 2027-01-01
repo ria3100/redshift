@@ -1232,6 +1232,10 @@
     {"type":"stuck"},
     {"reason":"a","type":"ended"}
   ],
+  "Showing": [
+    {"type":"text"},
+    {"extension":"a","isChosen":true,"type":"preview"}
+  ],
   "SidePanel": [
     {"type":"changes"},
     {"type":"errand"},
@@ -1353,7 +1357,7 @@
     {"url":"a","type":"openUrl"},
     {"type":"openLoginItems"},
     {"path":"a","type":"reveal"},
-    {"path":"a","title":"a","asText":true,"type":"showFile"},
+    {"path":"a","title":"a","how":{"type":"text"},"type":"showFile"},
     {"text":"a","type":"copy"},
     {"type":"toggleSidebar"},
     {"type":"showSidebar"},

@@ -5,13 +5,14 @@
 //! Which files a screen may show: what goes with the messages of a session, and what an agent names
 //! if it is in the session's folder.
 
+use std::ffi::OsStr;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use redshift_core::text::visible_in_one_line;
 use redshift_os::files::open_without_links;
 use redshift_protocol::contract::Action;
-use redshift_protocol::message::Refusal;
+use redshift_protocol::message::{Refusal, Showing};
 
 use super::State;
 
@@ -22,6 +23,8 @@ const SEEN: [&str; 20] = [
     "mov", "mp3", "mp4", "pdf", "png", "tiff", "wav", "webp",
 ];
 
+const LONGEST_EXTENSION: usize = 16;
+
 /// Bytes at the start of a file that say whether it is text.
 const LOOKS_AT: u64 = 8 << 10;
 
@@ -30,7 +33,7 @@ pub(super) struct Viewed {
     pub(super) path: PathBuf,
     /// Says which file it really is.
     pub(super) title: String,
-    pub(super) as_text: bool,
+    pub(super) how: Showing,
 }
 
 impl State {
@@ -49,14 +52,19 @@ impl State {
     /// The user chose it, so it may be anywhere, and a folder too.
     fn attachment_to_show(&self, session: &str, path: &str) -> Result<Viewed, Refusal> {
         let file = self.attachment(session, path).ok_or(Refusal::NoFile)?;
-        let about = file.path.metadata().map_err(|_| Refusal::NoFile)?;
+        // The screen follows no links.
+        let path = file.path.canonicalize().map_err(|_| Refusal::NoFile)?;
+        let about = path.metadata().map_err(|_| Refusal::NoFile)?;
         if !about.is_file() && !about.is_dir() {
             return Err(Refusal::NoFile);
         }
         Ok(Viewed {
-            path: file.path.clone(),
             title: visible_in_one_line(&file.name).into_owned(),
-            as_text: false,
+            how: Showing::Preview {
+                extension: extension_of(&path),
+                is_chosen: true,
+            },
+            path,
         })
     }
 }
@@ -74,17 +82,28 @@ fn find(folder: &Path, place: &str) -> Result<Viewed, Refusal> {
     if !path.metadata().is_ok_and(|about| about.is_file()) {
         return Err(Refusal::NoFile);
     }
-    let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
-    let as_text = !SEEN.iter().any(|seen| extension == *seen);
-    if as_text && !is_text(&path) {
+    let extension = extension_of(&path);
+    let how = if SEEN.contains(&&*extension) {
+        Showing::Preview {
+            extension,
+            is_chosen: false,
+        }
+    } else if is_text(&path) {
+        Showing::Text
+    } else {
         return Err(Refusal::NoFile);
-    }
+    };
     let title = visible_in_one_line(&inside.to_string_lossy()).into_owned();
-    Ok(Viewed {
-        path,
-        title,
-        as_text,
-    })
+    Ok(Viewed { path, title, how })
+}
+
+/// In small letters, or nothing if it is none of a usual kind.
+fn extension_of(path: &Path) -> String {
+    let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
+    let is_usual = extension.len() <= LONGEST_EXTENSION
+        && extension.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    let extension = if is_usual { extension } else { "" };
+    extension.to_ascii_lowercase()
 }
 
 /// As Git tells it.
@@ -162,7 +181,7 @@ mod tests {
             let shown = Viewed {
                 path: root.join(real),
                 title: real.into(),
-                as_text: true,
+                how: Showing::Text,
             };
             assert_eq!(find(&folder, place), Ok(shown), "{place}");
         }
@@ -175,8 +194,13 @@ mod tests {
             ("Makefile", "", Some(true)),
         ] {
             std::fs::write(folder.join(name), text).unwrap();
-            let shown = find(&folder, name).map(|file| file.as_text);
-            assert_eq!(shown, as_text.ok_or(Refusal::NoFile), "{name}");
+            let shown = find(&folder, name).map(|file| file.how);
+            let preview = || Showing::Preview {
+                extension: "png".into(),
+                is_chosen: false,
+            };
+            let how = as_text.map(|as_text| if as_text { Showing::Text } else { preview() });
+            assert_eq!(shown, how.ok_or(Refusal::NoFile), "{name}");
         }
         let hidden = find(&folder, "b\u{202E}.txt").unwrap();
         assert_eq!(hidden.title, "b⟨U+202E⟩.txt");
@@ -204,6 +228,21 @@ mod tests {
         assert_eq!(gone, Some(Refusal::NoFile));
         drop(state);
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn only_usual_extensions_are_passed_on() {
+        for (path, extension) in [
+            ("a.PDF", "pdf"),
+            ("a.tar.gz", "gz"),
+            ("a", ""),
+            (".png", ""),
+            ("a.p\u{202E}g", ""),
+            ("a.p g", ""),
+            ("a.abcdefghijklmnopq", ""),
+        ] {
+            assert_eq!(extension_of(Path::new(path)), extension, "{path}");
+        }
     }
 
     #[test]
@@ -241,16 +280,20 @@ mod tests {
         state.perform(ScreenId::WINDOW, attachment("a", &note));
         let path = folder.canonicalize().unwrap().join("a.rs");
         let shown = [
-            (path.to_string_lossy().into_owned(), "a.rs", true),
-            (note.clone(), "note⟨U+000A⟩.txt", false),
+            (path, "a.rs", Showing::Text),
+            (
+                Path::new(&note).canonicalize().unwrap(),
+                "note⟨U+000A⟩.txt",
+                Showing::Preview {
+                    extension: "txt".into(),
+                    is_chosen: true,
+                },
+            ),
         ];
-        let shown = shown.map(|(path, title, as_text)| {
+        let shown = shown.map(|(path, title, how)| {
+            let path = path.to_string_lossy().into_owned();
             let title = title.to_owned();
-            let file = ToScreen::ShowFile {
-                path,
-                title,
-                as_text,
-            };
+            let file = ToScreen::ShowFile { path, title, how };
             (ScreenId::WINDOW, file)
         });
         assert_eq!(state.for_screens.drain(..).collect::<Vec<_>>(), shown);

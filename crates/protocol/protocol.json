@@ -2897,6 +2897,15 @@
         "stuck": {}
       }
     },
+    "Showing": {
+      "oneOf": {
+        "preview": {
+          "extension": "text",
+          "isChosen": "bool"
+        },
+        "text": {}
+      }
+    },
     "SidePanel": {
       "oneOf": {
         "changes": {},
@@ -3165,7 +3174,7 @@
           "snapshots": "[Snapshot]"
         },
         "showFile": {
-          "asText": "bool",
+          "how": "Showing",
           "path": "text",
           "title": "text"
         },

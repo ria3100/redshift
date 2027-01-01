@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use redshift_protocol::contract::{Action, GuardState, MachinesSnapshot, ReportSnapshot, Writing};
-use redshift_protocol::message::{Answer, Menus, Question, Shown, ToScreen};
+use redshift_protocol::message::{Answer, Menus, Question, Refusal, Shown, ToScreen};
 
 use crate::about_host;
 use crate::connection::{self, OwnHost, Quits, State, Trouble, User, Who};
@@ -18,6 +18,7 @@ use crate::leaving::{self, About, Host, How, Leaving, Reply};
 use crate::log::{Past, Version};
 use crate::machine::{self, Machines};
 use crate::menus::{self, Answering, Command, Item, List, Row, Seen};
+use crate::not_done::NotDone;
 use crate::put_away::{self, Pressed};
 use crate::quitting;
 use crate::report::{self, Report};
@@ -72,6 +73,8 @@ pub enum Event {
         session: String,
         path: String,
     },
+    /// The file of a [`ToScreen::ShowFile`] is not there any more, or is now something else.
+    CouldNotShowFile,
     /// The fields that could show what waited for that. Answers [`Effect::ShowDrafts`].
     DraftsShown(Vec<(Key, Writing)>),
     /// Answers [`Effect::ShowGuard`], if the chat could show it.
@@ -294,6 +297,10 @@ impl App {
             Event::Pressed(key) => self.own.pressed(key),
             Event::WindowOpened => self.own.look_at_guard(now, does),
             Event::SeesImage { session, path } => self.own.sees_image(session, path, does),
+            Event::CouldNotShowFile => {
+                let not_done = NotDone::Refused(Refusal::NoFile);
+                self.own.show_not_done(not_done, does);
+            }
             Event::DraftsShown(shown) => self.own.drafts_shown(&shown, now, does),
             Event::GuardShown(state) => self.own.guard_shown(state),
             Event::OpensQuestion { id, question } => {
@@ -535,7 +542,7 @@ mod tests {
     use redshift_protocol::contract::{ComposePlace, Decision, Field, PutAwayKind, PutAwayNotice};
     use redshift_protocol::envelope::FROM_SCREEN;
     use redshift_protocol::link::Heard;
-    use redshift_protocol::message::{Bytes, FromScreen, Refusal, Speaks};
+    use redshift_protocol::message::{Bytes, FromScreen, Showing, Speaks};
 
     use super::*;
     use crate::put_away::KeysAt;
@@ -908,11 +915,18 @@ mod tests {
             let file = ToScreen::ShowFile {
                 path: "/a".into(),
                 title: "a".into(),
-                as_text: false,
+                how: Showing::Text,
             };
             let does = trial.hear(trial.number, file);
             assert_eq!(does == ["pass"], shows, "{does:?}");
         }
+    }
+
+    #[test]
+    fn a_file_that_went_away_meanwhile_is_told_of() {
+        let does = Trial::connected().on(Event::CouldNotShowFile);
+        let words = NotDone::Refused(Refusal::NoFile).words();
+        assert_eq!(does, [format!("ShowNotDone({words:?})")]);
     }
 
     #[test]

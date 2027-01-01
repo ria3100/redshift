@@ -114,6 +114,27 @@ pub fn open_without_links(path: &Path) -> Result<File> {
         .open(path)
 }
 
+/// Makes a file at `path`, where nothing may be yet, that has what `file` has now and that only the
+/// user can read and write. Both share what is on the disk, so it takes no time and no room.
+///
+/// # Errors
+///
+/// It has to be on the same disk, and not every kind of disk can do that.
+pub fn clone_file(file: &File, path: &Path) -> Result<()> {
+    let to = CString::new(bytes_of(path)).map_err(Error::other)?;
+    // SAFETY: The descriptor is open for as long as `file`, and the path ends with a zero.
+    let result = unsafe { libc::fclonefileat(file.as_raw_fd(), libc::AT_FDCWD, to.as_ptr(), 0) };
+    if result == -1 {
+        return Err(Error::last_os_error());
+    }
+    // A file that is locked would have one that cannot be removed.
+    // SAFETY: The path ends with a zero.
+    if unsafe { libc::chflags(to.as_ptr(), 0) } == -1 {
+        return Err(Error::last_os_error());
+    }
+    make_private(path)
+}
+
 /// Replaces what the file says, wherever it was read or written before.
 pub fn rewrite(file: &File, text: &[u8]) -> Result<()> {
     file.set_len(0)?;
@@ -247,6 +268,29 @@ mod tests {
         assert!(is_below_file(
             &open_without_links(&file.join("x")).unwrap_err()
         ));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_clone_is_the_users_alone_and_can_be_removed() {
+        let root = std::env::temp_dir().join(format!("redshift-clone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        make_folder(&root).unwrap();
+        let (one, other) = (root.join("one"), root.join("other"));
+        std::fs::write(&one, "a").unwrap();
+        set_mode(&one, 0o755).unwrap();
+        let flags = |flag: &str| {
+            let mut chflags = std::process::Command::new("/usr/bin/chflags");
+            assert!(chflags.arg(flag).arg(&one).status().unwrap().success());
+        };
+        let file = File::open(&one).unwrap();
+        flags("uchg");
+        clone_file(&file, &other).unwrap();
+        flags("nouchg");
+        assert_eq!(mode(&other), 0o600);
+        assert!(clone_file(&file, &other).is_err(), "something is there");
+        std::fs::write(&one, "b").unwrap();
+        assert_eq!(std::fs::read(&other).unwrap(), b"a");
         std::fs::remove_dir_all(root).unwrap();
     }
 

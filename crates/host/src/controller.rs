@@ -1106,7 +1106,7 @@ impl State {
                     Some(Ok(file)) => ToScreen::ShowFile {
                         path: file.path.to_string_lossy().into_owned(),
                         title: file.title,
-                        as_text: file.as_text,
+                        how: file.how,
                     },
                     _ => return,
                 }

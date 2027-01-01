@@ -5,8 +5,6 @@
 //! Launch, quit, the window, and the commands of the menu bar.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::io::Read as _;
-use std::path::Path;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -24,7 +22,6 @@ use objc2_foundation::{
     NSRect, NSSize, NSString, NSUserDefaults, ns_string,
 };
 use redshift_i18n::tr;
-use redshift_os::files::open_without_links;
 use redshift_os::{after, network};
 use redshift_protocol::contract::{Action, ReportSnapshot, SidePanel};
 use redshift_protocol::message::{FromScreen, Part, Shown, Sight, ToScreen};
@@ -40,7 +37,7 @@ use crate::cocoa::{fill, keep_tab_order, keep_when_closed};
 use crate::swift_ui::Finding;
 use crate::views::Views;
 use crate::window_glass::WindowGlass;
-use crate::{front, menu, run, views};
+use crate::{front, menu, preview, run, views};
 
 /// The app name as shown to the user (menus, window titles).
 pub(crate) const APP_NAME: &str = "Redshift";
@@ -65,10 +62,6 @@ const SETTINGS_SIZE: NSSize = NSSize::new(560.0, 560.0);
 const SETTINGS_MIN_SIZE: NSSize = NSSize::new(420.0, 320.0);
 const REPORT_SIZE: NSSize = NSSize::new(640.0, 520.0);
 const REPORT_MIN_SIZE: NSSize = NSSize::new(480.0, 320.0);
-const PREVIEW_SIZE: NSSize = NSSize::new(800.0, 600.0);
-const PREVIEW_MIN_SIZE: NSSize = NSSize::new(320.0, 240.0);
-/// Bytes of a text that are shown.
-const PREVIEW_MOST: u64 = 1 << 20;
 
 /// Under these names macOS remembers the window's frame and the sizes of its parts.
 const WINDOW_AUTOSAVE: &str = "main";
@@ -86,8 +79,6 @@ thread_local! {
     static SETTINGS: OnceCell<Retained<NSWindow>> = const { OnceCell::new() };
     /// With the report of a problem.
     static REPORT: OnceCell<Retained<NSWindow>> = const { OnceCell::new() };
-    /// With what is in a file.
-    static PREVIEW: OnceCell<(Retained<NSWindow>, Retained<NSView>)> = const { OnceCell::new() };
     /// Until the window is open.
     static DELEGATE: RefCell<Option<Retained<AppDelegate>>> = const { RefCell::new(None) };
     /// The settings window opens once there is something to show in it.
@@ -169,6 +160,7 @@ define_class!(
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
             run::finish();
+            preview::clear();
             log::finish(log::Entry::Ended);
         }
     }
@@ -723,11 +715,7 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         ToScreen::OpenUrl { url } => front::open_url(&url),
         ToScreen::OpenLoginItems => redshift_os::login_item::open_login_items(),
         ToScreen::Reveal { path } => front::reveal(&path),
-        ToScreen::ShowFile {
-            path,
-            title,
-            as_text,
-        } => show_file(&path, &title, as_text),
+        ToScreen::ShowFile { path, title, how } => preview::show(path, title, how),
         ToScreen::Copy { text } => front::copy(&text),
         ToScreen::ToggleSidebar => toggle_sidebar(),
         ToScreen::ShowSidebar => {
@@ -832,6 +820,8 @@ fn open_what_came(part: Part) {
         && let Some(delegate) = DELEGATE.take()
     {
         open_window(&delegate, views);
+        // Of the apps with the same data, only one gets this far.
+        preview::clear();
         run::tell(Event::WindowOpened);
         if !crate::debug::reads_actions() {
             NSApplication::sharedApplication(delegate.mtm()).activate();
@@ -1123,7 +1113,7 @@ fn show_window() {
     }
 }
 
-fn bring_up(window: &NSWindow) {
+pub(crate) fn bring_up(window: &NSWindow) {
     if crate::debug::reads_actions() {
         window.orderBack(None);
     } else {
@@ -1193,55 +1183,9 @@ pub(crate) fn close_report() {
     }
 }
 
-/// Shows what is in the file, in one window for all. Nothing there can open or run it.
-fn show_file(path: &str, title: &str, as_text: bool) {
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
-    if crate::debug::reads_actions() {
-        eprintln!("redshift: shown: {path}");
-    }
-    let text = as_text.then(|| start_of(path));
-    if let Some(Err(error)) = text {
-        return log::could_not_for("read a file to show", error);
-    }
-    PREVIEW.with(|preview| {
-        if preview.get().is_none()
-            && let Some(content) = crate::swift_ui::make_preview()
-        {
-            let window = make_window(mtm, &content, title, (PREVIEW_SIZE, PREVIEW_MIN_SIZE));
-            let _ = preview.set((window, content));
-        }
-        if let Some((window, content)) = preview.get() {
-            window.setTitle(&NSString::from_str(title));
-            match text {
-                Some(Ok((text, is_cut))) => {
-                    crate::swift_ui::preview_text(content, &text, is_cut);
-                }
-                _ => crate::swift_ui::preview(content, path),
-            }
-            bring_up(window);
-            window.makeFirstResponder(Some(content));
-        }
-    });
-}
-
-/// The text of a file with what would not show written out, and whether there is more of it.
-fn start_of(path: &str) -> std::io::Result<(String, bool)> {
-    let mut bytes = Vec::new();
-    open_without_links(Path::new(path))?
-        .take(PREVIEW_MOST + 1)
-        .read_to_end(&mut bytes)?;
-    let most = usize::try_from(PREVIEW_MOST).unwrap_or(usize::MAX);
-    let is_cut = bytes.len() > most;
-    bytes.truncate(most);
-    let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
-    Ok((redshift_screen::visible(&text).into_owned(), is_cut))
-}
-
 /// A window beside the main one, which is there again after it was closed. `sizes` are the first and
 /// the least of its content.
-fn make_window(
+pub(crate) fn make_window(
     mtm: MainThreadMarker,
     content: &NSView,
     title: &str,

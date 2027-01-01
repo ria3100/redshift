@@ -30,7 +30,7 @@ const HASH_LENGTH: usize = 16;
 /// session of its own.
 pub const MARK: &str = "REDSHIFT_HOST";
 
-fn hash(data: &Path) -> String {
+pub(crate) fn hash(data: &Path) -> String {
     let mut hash = sha256(data.as_os_str().as_encoded_bytes());
     hash.truncate(HASH_LENGTH);
     hash

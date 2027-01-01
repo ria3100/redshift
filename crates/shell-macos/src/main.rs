@@ -6,11 +6,13 @@
 
 mod app;
 mod cocoa;
+mod copies;
 mod debug;
 mod front;
 mod keys;
 mod menu;
 mod notify;
+mod preview;
 mod run;
 mod shells;
 mod shortcuts;
