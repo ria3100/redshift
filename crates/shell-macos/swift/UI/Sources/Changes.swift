@@ -14,6 +14,8 @@ struct CommentDraft: Equatable {
     let place: CommentPlace
     var first: UInt32
     var last: UInt32
+    /// The lines as they showed when it was begun, if that is known.
+    var code: String?
     var text = ""
     var mentions: [BotMention] = []
     /// Tells one begun again on the same line apart. 0 if it was not begun here since the app runs.
@@ -122,7 +124,7 @@ final class ChangesModel {
         let old = drafts[session]?[place]
         if let comment {
             let new = CommentDraft(
-                place: place, first: comment.first, last: comment.last,
+                place: place, first: comment.first, last: comment.last, code: comment.code,
                 text: comment.text, mentions: comment.mentions, attempt: old?.attempt ?? 0
             )
             change {
@@ -158,7 +160,7 @@ final class ChangesModel {
         let place = draft.place
         if draft.text.isEmpty { return nil }
         if let saved = saved(place), saved.text == draft.text, saved.mentions == draft.mentions { return nil }
-        return WrittenComment(first: draft.first, last: draft.last, text: draft.text, mentions: draft.mentions)
+        return WrittenComment(first: draft.first, last: draft.last, code: draft.code, text: draft.text, mentions: draft.mentions)
     }
 
     /// The comment that one written at `place` changes, if it is still there.
@@ -283,6 +285,7 @@ final class ChangesModel {
         if extends, var draft, draft.place.id == nil, draft.place.path == path, draft.place.side == side {
             draft.first = min(draft.place.line, number)
             draft.last = max(draft.place.line, number)
+            draft.code = code(path, side, draft.first...draft.last)
             self.draft = draft
             return
         }
@@ -292,15 +295,26 @@ final class ChangesModel {
         // One about several lines stands under the last of them.
         let begun = here.first { $0.place.line == number } ?? here.first { $0.last == number }
         let place = CommentPlace(id: nil, path: path, side: side, line: number)
-        open(begun ?? CommentDraft(place: place, first: number, last: number))
+        open(begun ?? CommentDraft(place: place, first: number, last: number, code: code(path, side, number...number)))
     }
+
+    /// The lines as they show now.
+    private func code(_ path: String, _ side: LineSide, _ numbers: ClosedRange<UInt32>) -> String {
+        let lines = snapshot.files.filter { $0.path == path }.flatMap(\.hunks).flatMap(\.lines)
+        let those = lines.filter { (side == .old ? $0.old : $0.new).map(numbers.contains) ?? false }
+        return those.map(\.text).joined(separator: "\n")
+    }
+
+    /// The lines of the open comment are others now than when it was begun.
+    fileprivate var isOutdated: Bool { draft.map { snapshot.outdated.contains($0.place) } ?? false }
 
     /// Writes on in a comment that was saved.
     fileprivate func edit(_ comment: CommentItem) {
         editor.accept()
         let place = CommentPlace(id: comment.id, path: comment.path, side: comment.side, line: comment.last)
         open(left(of: comment) ?? CommentDraft(
-            place: place, first: comment.first, last: comment.last, text: comment.text, mentions: comment.mentions
+            place: place, first: comment.first, last: comment.last, code: comment.code,
+            text: comment.text, mentions: comment.mentions
         ))
     }
 
@@ -344,7 +358,7 @@ final class ChangesModel {
         let place = draft.place
         rust.send(.saveComment(
             session: session, place: place,
-            first: draft.first, last: draft.last, text: draft.text, mentions: draft.mentions
+            first: draft.first, last: draft.last, code: draft.code, text: draft.text, mentions: draft.mentions
         ))
         change { forget(place, in: session) }
         goBack(to: place.spot)
@@ -889,6 +903,12 @@ private struct CommentEditor: View {
                 Text(lines(draft.first, draft.last))
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryText)
+                if model.isOutdated {
+                    Label(L10n.changesCommentOutdated, systemImage: "exclamationmark.triangle")
+                        .textRole(.caption)
+                        .foregroundStyle(ColorRole.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 MessageInput(
                     text: Binding(get: { model.draft?.text ?? "" }, set: { model.write($0) }),
                     mentions: Binding(get: { model.draft?.mentions ?? [] }, set: { model.mark($0) }),

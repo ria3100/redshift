@@ -283,6 +283,9 @@ pub struct Remarking {
 pub struct Remark {
     pub first: u32,
     pub last: u32,
+    /// The lines as they showed when it was begun, if that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     pub text: String,
     /// In `text`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1023,6 +1026,7 @@ mod tests {
         Remark {
             first: 1,
             last: 2,
+            code: None,
             text: text.into(),
             mentions: Vec::new(),
         }

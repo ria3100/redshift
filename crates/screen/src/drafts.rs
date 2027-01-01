@@ -187,6 +187,7 @@ fn taken(action: &Action) -> Option<Writing> {
             place,
             first,
             last,
+            code,
             text,
             mentions,
             ..
@@ -194,6 +195,7 @@ fn taken(action: &Action) -> Option<Writing> {
             let comment = WrittenComment {
                 first,
                 last,
+                code,
                 text,
                 mentions,
             };
@@ -212,7 +214,10 @@ fn length(writing: &Writing) -> usize {
         | Writing::Again { text, .. }
         | Writing::Reply { text, .. } => text.len(),
         Writing::Comment { comment, .. } => {
-            comment.as_ref().map_or(0, |comment| comment.text.len())
+            let length = |comment: &WrittenComment| {
+                comment.text.len() + comment.code.as_ref().map_or(0, String::len)
+            };
+            comment.as_ref().map_or(0, length)
         }
         Writing::Answers { answers, .. } => answers.iter().map(|answer| answer.own.len()).sum(),
     }
@@ -715,6 +720,7 @@ mod tests {
             place: begun(2),
             first: 1,
             last: 2,
+            code: Some("a\nb".into()),
             text: "why".into(),
             mentions: Vec::new(),
         };
@@ -732,6 +738,7 @@ mod tests {
             comment: Some(WrittenComment {
                 first: 1,
                 last: 2,
+                code: None,
                 text: text.into(),
                 mentions: vec![BotMention {
                     at,

@@ -502,6 +502,7 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
   file, and one whose file is not among the changes above all files. One field is open at a time. Cancel, Esc and beginning
   elsewhere close it, and its text stays: under its last line, or in the card of the saved comment that it changes, which
   stays as it was, it shows by its first line with Continue Writing and Delete Text. The plus, Return and the pencil go on with it too.
+  If its lines are others by now, or gone, the field says so under the line numbers: "The code here is different now".
 - **Keyboard**: the files and lines are one stop for Tab. ↑ ↓ go through them, ⌥↑ ⌥↓ from file to file, ← folds (from a line it
   goes to the file first), → unfolds, Return or Space comments on the line or folds the file. Home, End, Page Up and Page
   Down scroll. Esc, saving or Delete Text goes back to the line. When the line goes away, the nearest one of its file takes its place.

@@ -35,6 +35,7 @@ changes-comment-edit = コメントを編集
 changes-comment-delete = コメントを削除
 changes-comment-left = 書きかけのコメント
 changes-comment-edit-left = 書き直しの途中
+changes-comment-outdated = この行は、今は違う内容です
 changes-comments = コメント { $count } 件
 changes-comments-remove = すべてのコメントを削除
 changes-line = { $line } 行目

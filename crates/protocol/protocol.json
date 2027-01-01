@@ -390,6 +390,7 @@
           "sheet": "text"
         },
         "saveComment": {
+          "code": "text?",
           "first": "u32",
           "last": "u32",
           "mentions": "[BotMention]",
@@ -905,6 +906,7 @@
         "elsewhere": "ChangesScope?",
         "files": "[FileItem]",
         "lastTurn": "u32?",
+        "outdated": "[CommentPlace]",
         "scope": "ChangesScope",
         "session": "text?",
         "state": "ChangesState"
@@ -1104,6 +1106,7 @@
     },
     "CommentItem": {
       "fields": {
+        "code": "text",
         "first": "u32",
         "id": "text",
         "last": "u32",
@@ -3686,6 +3689,7 @@
     },
     "WrittenComment": {
       "fields": {
+        "code": "text?",
         "first": "u32",
         "last": "u32",
         "mentions": "[BotMention]",

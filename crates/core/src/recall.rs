@@ -87,6 +87,7 @@ mod tests {
             first: 1,
             last: 1,
             excerpt: "x".into(),
+            is_outdated: false,
             text: "why?".into(),
             mentions: Vec::new(),
         };

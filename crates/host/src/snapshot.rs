@@ -55,7 +55,7 @@ use crate::rewind::saved_name;
 use redshift_protocol::contract::{
     AcceptedWork, AgentMode, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry, BotItem,
     BotMention, BotSymbol, ChangeCounts, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot,
-    ChecksState, ChoiceItem, CommentItem, Completing, CompletionItem, CompletionKind,
+    ChecksState, ChoiceItem, CommentItem, CommentPlace, Completing, CompletionItem, CompletionKind,
     CompletionList, ComposePlace, DefaultModel, DelegationChoice, EffortItem, ErrandItem,
     ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile, GivenItem, HunkItem,
     InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem, NotificationSettings,
@@ -554,6 +554,7 @@ pub(crate) fn changes(
     workspace: &Workspace,
     lives: &HashMap<String, Live>,
     changes: &Changes,
+    outdated: Vec<CommentPlace>,
 ) -> ChangesSnapshot {
     let session = changes.session.as_deref();
     let loaded = &changes.loaded;
@@ -576,6 +577,7 @@ pub(crate) fn changes(
             .map_or_else(Vec::new, |session| {
                 session.comments.iter().map(comment_item).collect()
             }),
+        outdated,
     }
 }
 
@@ -643,6 +645,7 @@ fn comment_item(comment: &Comment) -> CommentItem {
         },
         first: comment.first,
         last: comment.last,
+        code: shown(&comment.excerpt),
         text: comment.text.clone(),
         mentions: mentions(&comment.mentions),
     }
@@ -1965,6 +1968,7 @@ mod tests {
                 first: 1,
                 last: 1,
                 excerpt: String::new(),
+                is_outdated: false,
                 text: "why?".into(),
                 mentions: Vec::new(),
             };
@@ -2215,7 +2219,7 @@ mod tests {
                 lines: Vec::new(),
             }],
         }];
-        let shown = changes(&Workspace::default(), &HashMap::new(), &of);
+        let shown = changes(&Workspace::default(), &HashMap::new(), &of, Vec::new());
         assert_eq!(shown.base.unwrap(), "main⟨U+202E⟩");
         let text = "no⟨U+202E⟩".into();
         assert_eq!(shown.state, ChangesState::Failed { text });

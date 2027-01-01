@@ -68,7 +68,7 @@ struct Position {
 pub(crate) fn parse(patch: &str) -> Vec<FileDiff> {
     let mut files: Vec<FileDiff> = Vec::new();
     let mut at = Position::default();
-    let (mut kept, mut kept_of_file) = (0, 0);
+    let (mut kept_of_all, mut kept_of_file) = (0, 0);
     for line in patch.split_terminator('\n') {
         if at.old_left == 0 && at.new_left == 0 {
             if let Some(names) = line.strip_prefix("diff --git ") {
@@ -124,28 +124,28 @@ pub(crate) fn parse(patch: &str) -> Vec<FileDiff> {
             LineKind::Removed => file.removed += 1,
             LineKind::Same => {}
         }
-        if kept_of_file >= MAX_FILE_LINES || kept >= MAX_LINES {
+        if kept_of_file >= MAX_FILE_LINES || kept_of_all >= MAX_LINES {
             file.cut = true;
             continue;
         }
-        kept += 1;
+        kept_of_all += 1;
         kept_of_file += 1;
         if let Some(hunk) = file.hunks.last_mut() {
             hunk.lines.push(DiffLine {
                 kind,
                 old,
                 new,
-                text: line
-                    .get(1..)
-                    .unwrap_or_default()
-                    .trim_end_matches('\r')
-                    .chars()
-                    .take(MAX_LINE_LENGTH)
-                    .collect(),
+                text: kept(line.get(1..).unwrap_or_default()),
             });
         }
     }
     files
+}
+
+/// What is kept of a line.
+pub(crate) fn kept(line: &str) -> String {
+    let line = line.trim_end_matches('\r');
+    line.chars().take(MAX_LINE_LENGTH).collect()
 }
 
 fn file_header(file: &mut FileDiff, line: &str) {

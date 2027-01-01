@@ -12,7 +12,7 @@ use std::sync::Arc;
 use redshift_os::files::{make_folder, path_of};
 use redshift_os::lock::SharedLock;
 
-use crate::diff::{FileDiff, parse};
+use crate::diff::{FileDiff, kept, parse};
 use crate::folder_name;
 use crate::latest::Base;
 
@@ -1039,6 +1039,14 @@ impl Repository {
             None,
         )?;
         Ok(parse(&String::from_utf8_lossy(&patch)))
+    }
+
+    /// The lines of a file in `tree`, as [`Self::diff`] gives them. `None` if it is not there.
+    pub fn lines(&self, tree: &str, path: &str) -> Option<Vec<String>> {
+        let file = format!("{tree}:{path}");
+        let bytes = self.bytes(&["cat-file", "blob", &file], None).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        Some(text.split_terminator('\n').map(kept).collect())
     }
 
     pub fn stats(&self, from: &str, to: &str) -> io::Result<Stats> {

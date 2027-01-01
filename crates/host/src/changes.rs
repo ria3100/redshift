@@ -8,7 +8,9 @@
 use std::path::{Path, PathBuf};
 
 use redshift_core::detail::PatchHunk;
+use redshift_core::draft::Remark;
 use redshift_core::errand::{Changed, Given, Scope};
+use redshift_core::text::visible;
 use redshift_core::workspace::Side;
 use redshift_git::{FileDiff, Known, LineKind, Repository, Start};
 use redshift_os::on_main;
@@ -28,6 +30,46 @@ pub(crate) struct Loaded {
     pub(crate) files: Vec<FileDiff>,
     /// Where there are changes, if there are none here.
     pub(crate) elsewhere: Option<ChangesScope>,
+    /// The comments being written that were looked at, each with whether its lines were others.
+    pub(crate) begun: Vec<(Begun, bool)>,
+}
+
+/// What a comment being written is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Begun {
+    path: String,
+    first: u32,
+    last: u32,
+    /// The lines as they showed when it was begun.
+    code: String,
+}
+
+impl Begun {
+    /// `None` for lines that were removed, which do not change any more, and if it is not known how
+    /// they were.
+    pub(crate) fn of(path: &str, side: Side, remark: &Remark) -> Option<Self> {
+        Some(Self {
+            path: path.to_owned(),
+            first: remark.first,
+            last: remark.last,
+            code: remark.code.clone().filter(|_| side == Side::New)?,
+        })
+    }
+
+    /// Whether the lines are still there in the file.
+    fn is_in(&self, file: &[String]) -> bool {
+        let position = |number: u32| usize::try_from(number).ok();
+        let range = position(self.first)
+            .and_then(|first| first.checked_sub(1))
+            .zip(position(self.last));
+        let Some(lines) = range.and_then(|(from, to)| file.get(from..to)) else {
+            return false;
+        };
+        // Those between two hunks did not show.
+        let mut lines = lines.iter();
+        let mut code = self.code.split('\n');
+        code.all(|line| lines.any(|other| visible(other) == line))
+    }
 }
 
 impl Loaded {
@@ -37,6 +79,7 @@ impl Loaded {
             base: None,
             files: Vec::new(),
             elsewhere: None,
+            begun: Vec::new(),
         }
     }
 }
@@ -117,16 +160,29 @@ impl Changes {
             .collect();
         lines.join("\n")
     }
+
+    /// Whether the lines of `begun` are others in the folder now, as far as that is known.
+    pub(crate) fn is_outdated(&self, begun: &Begun) -> bool {
+        if let Some((_, differs)) = self.loaded.begun.iter().find(|(other, _)| other == begun) {
+            return *differs;
+        }
+        if matches!(self.scope, ChangesScope::Turn { .. }) {
+            return false;
+        }
+        let now = self.excerpt(&begun.path, Side::New, begun.first, begun.last);
+        !now.is_empty() && visible(&now) != begun.code
+    }
 }
 
 /// Reads the changes on a thread; `report` runs on the main thread.
 pub(crate) fn read(
     folder: PathBuf,
     compare: Compare,
+    begun: Vec<Begun>,
     report: impl FnOnce(Loaded) + Send + 'static,
 ) {
     std::thread::spawn(move || {
-        let loaded = load(&folder, &compare);
+        let loaded = load(&folder, &compare, begun);
         on_main(move || report(loaded));
     });
 }
@@ -192,7 +248,7 @@ fn has_commits(repository: &Repository, start: &Start) -> bool {
     trees.is_ok_and(|(fork, head)| fork != head)
 }
 
-fn load(folder: &Path, compare: &Compare) -> Loaded {
+fn load(folder: &Path, compare: &Compare, begun: Vec<Begun>) -> Loaded {
     let Some(repository) = crate::work::repository(folder).filter(Repository::is_repository) else {
         return Loaded::nothing(ChangesState::NoRepository);
     };
@@ -216,9 +272,9 @@ fn load(folder: &Path, compare: &Compare) -> Loaded {
                 .and_then(|from| Ok((from, repository.snapshot()?)))
         }
     }
-    .and_then(|(from, to)| repository.diff(&from, &to));
+    .and_then(|(from, to)| Ok((repository.diff(&from, &to)?, to)));
     match result {
-        Ok(files) => Loaded {
+        Ok((files, to)) => Loaded {
             state: ChangesState::Ready,
             base,
             elsewhere: start
@@ -226,6 +282,13 @@ fn load(folder: &Path, compare: &Compare) -> Loaded {
                 .filter(|start| has_commits(&repository, start))
                 .map(|_| ChangesScope::Branch),
             files,
+            begun: match compare {
+                Compare::Uncommitted(_) | Compare::Branch(_) => look_at(begun, &repository, &to),
+                Compare::Turn { .. } if begun.is_empty() => Vec::new(),
+                Compare::Turn { .. } => repository
+                    .snapshot()
+                    .map_or_default(|now| look_at(begun, &repository, &now)),
+            },
         },
         Err(error) => Loaded {
             base,
@@ -236,15 +299,100 @@ fn load(folder: &Path, compare: &Compare) -> Loaded {
     }
 }
 
+/// Compares the lines with those in `tree`.
+fn look_at(begun: Vec<Begun>, repository: &Repository, tree: &str) -> Vec<(Begun, bool)> {
+    let look = |begun: Begun| {
+        let file = repository.lines(tree, &begun.path);
+        let is_there = file.is_some_and(|file| begun.is_in(&file));
+        (begun, !is_there)
+    };
+    begun.into_iter().map(look).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::work::tests::{Fixture, git};
 
+    #[test]
+    fn lines_that_a_comment_was_begun_at_are_compared_with_the_folder() {
+        let fixture = Fixture::new();
+        let folder = fixture.folder.join("shop");
+        let lines: Vec<String> = (1..=30).map(|number| format!("line {number}")).collect();
+        let write =
+            |text: String| std::fs::write(folder.join("a.rs"), format!("{text}\n")).unwrap();
+        write(lines.join("\n"));
+        git(&folder, &["add", "a.rs"]);
+        git(&folder, &["commit", "-qm", "a"]);
+
+        let about = |first, last, code: &str| {
+            let remark = Remark {
+                first,
+                last,
+                code: Some(code.into()),
+                text: "why".into(),
+                mentions: Vec::new(),
+            };
+            Begun::of("a.rs", Side::New, &remark).unwrap()
+        };
+        let changes = |compare: &Compare, begun: &Begun| Changes {
+            loaded: load(&folder, compare, vec![begun.clone()]),
+            ..Changes::default()
+        };
+        let uncommitted = Compare::Uncommitted(Known::default());
+        let differs = |begun: &Begun| changes(&uncommitted, begun).is_outdated(begun);
+        assert!(!differs(&about(2, 3, "line 2\nline 3")), "nothing shows");
+        assert!(!differs(&about(2, 20, "line 2\nline 20")), "two hunks");
+        assert!(differs(&about(30, 31, "line 30\nline 31")), "too short");
+        assert!(differs(&about(0, 0, "")));
+
+        write(format!("line 0\n{}", lines.join("\n")));
+        let moved = about(2, 2, "line 2");
+        assert!(differs(&moved));
+        let head = crate::work::repository(&folder)
+            .unwrap()
+            .head_tree()
+            .unwrap();
+        let turn = Compare::Turn {
+            before: head.clone(),
+            after: head,
+        };
+        assert!(changes(&turn, &moved).is_outdated(&moved));
+        assert!(!changes(&turn, &about(2, 2, "line 1")).is_outdated(&about(2, 2, "line 1")));
+
+        let hidden = about(1, 1, "a⟨U+202E⟩b");
+        write("a\u{202e}b\r".into());
+        assert!(!differs(&hidden), "as it shows");
+        std::fs::remove_file(folder.join("a.rs")).unwrap();
+        assert!(differs(&hidden));
+    }
+
+    #[test]
+    fn what_was_not_compared_yet_goes_by_what_shows() {
+        let fixture = Fixture::new();
+        let folder = fixture.folder.join("shop");
+        std::fs::write(folder.join("a.rs"), "new\n").unwrap();
+        let changes = Changes {
+            loaded: uncommitted(&folder),
+            ..Changes::default()
+        };
+        let remark = |code: &str| Remark {
+            first: 1,
+            last: 1,
+            code: Some(code.into()),
+            text: String::new(),
+            mentions: Vec::new(),
+        };
+        let about = |code| Begun::of("a.rs", Side::New, &remark(code)).unwrap();
+        assert!(changes.is_outdated(&about("old")));
+        assert!(!changes.is_outdated(&about("new")));
+        assert_eq!(Begun::of("a.rs", Side::Old, &remark("old")), None);
+    }
+
     const ELSEWHERE: Option<ChangesScope> = Some(ChangesScope::Branch);
 
     fn uncommitted(folder: &Path) -> Loaded {
-        load(folder, &Compare::Uncommitted(Known::default()))
+        load(folder, &Compare::Uncommitted(Known::default()), Vec::new())
     }
 
     #[test]
@@ -262,7 +410,7 @@ mod tests {
         git(&folder, &["commit", "-q", "-m", "two"]);
         let loaded = uncommitted(&folder);
         assert_eq!((loaded.files.len(), loaded.elsewhere), (0, ELSEWHERE));
-        let branch = load(&folder, &Compare::Branch(Known::default()));
+        let branch = load(&folder, &Compare::Branch(Known::default()), Vec::new());
         assert_eq!((branch.files.len(), branch.elsewhere), (1, None));
 
         std::fs::write(folder.join("b.rs"), "b\n").unwrap();
@@ -306,7 +454,7 @@ mod tests {
                 pull: Some(pull),
                 made: None,
             };
-            load(&folder, &Compare::Uncommitted(known))
+            load(&folder, &Compare::Uncommitted(known), Vec::new())
         };
         let loaded = from("next");
         assert_eq!(

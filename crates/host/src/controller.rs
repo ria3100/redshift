@@ -1294,6 +1294,7 @@ impl State {
             Some(other) => {
                 other.text = comment.text;
                 other.mentions = comment.mentions;
+                other.is_outdated = comment.is_outdated;
             }
             None => entry.comments.push(comment),
         }
@@ -3266,7 +3267,8 @@ impl State {
             return;
         }
         let scope = screen.changes.scope.clone();
-        let is_cleared = self.is_cleared(&session) && !matches!(scope, ChangesScope::Turn { .. });
+        let has_no_folder = self.is_cleared(&session);
+        let is_cleared = has_no_folder && !matches!(scope, ChangesScope::Turn { .. });
         let found = self.compare(&session, &scope);
         let Some(screen) = self.screens.get_mut(at) else {
             return;
@@ -3280,10 +3282,16 @@ impl State {
             screen.changes.clear(Some(session), ChangesState::Loading);
             return;
         };
+        // Without its worktree the session has no folder to compare with.
+        let begun = if has_no_folder {
+            Vec::new()
+        } else {
+            self.drafts.begun(&session)
+        };
         let read = (session, scope);
         screen.changes.reading = Some(read.clone());
         screen.changes.stale = false;
-        crate::changes::read(folder, compare, move |loaded| {
+        crate::changes::read(folder, compare, begun, move |loaded| {
             with(|state| state.changes_read(at, &read, loaded));
             refresh_soon();
         });
@@ -3461,7 +3469,8 @@ impl State {
     }
 
     fn changes(&self, screen: &Screen) -> ChangesSnapshot {
-        snapshot::changes(&self.workspace, &self.lives, &screen.changes)
+        let outdated = self.drafts.outdated(&screen.changes);
+        snapshot::changes(&self.workspace, &self.lives, &screen.changes, outdated)
     }
 
     fn settings(&self, screen: &Screen) -> SettingsSnapshot {

@@ -39,6 +39,7 @@ changes-comment-edit = Edit comment
 changes-comment-delete = Delete comment
 changes-comment-left = Unfinished comment
 changes-comment-edit-left = Unfinished edit
+changes-comment-outdated = The code here is different now
 changes-comments =
     { $count ->
         [one] { $count } comment

@@ -973,6 +973,7 @@ mod tests {
             state: ChangesState::Ready,
             base: Some(base.into()),
             files: Vec::new(),
+            begun: Vec::new(),
             elsewhere: None,
         };
         let read = ("b".to_owned(), ChangesScope::Uncommitted);
@@ -1159,6 +1160,7 @@ mod tests {
             state: ChangesState::Ready,
             base: None,
             files: Vec::new(),
+            begun: Vec::new(),
             elsewhere: None,
         };
         app.state.changes_read(ONE, &read, late);

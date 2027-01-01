@@ -85,6 +85,8 @@ The host keeps it by session in `sessions/<id>.draft`: the message with its file
 
 A comment that changes a saved one is kept only as far as it differs, and the saved one stays as it is until then. Which field is open is up to the screen alone.
 
+A comment goes with the lines as they showed when it was begun (`code`), and these are what the saved one quotes, whatever is there by then. With every reading of the changes the host compares them with the same lines of the folder, also if the panel does not show them any more (`Begun` in `changes.rs`). If they are others, or if the lines or the file are gone, the field says so (`ChangesSnapshot::outdated`), and so does the saved comment to the agent, behind the place (`Comment::is_outdated`). Lines that were removed are told from before the change and are not compared. Taking in other lines takes them as they show then.
+
 What is to be said on GitHub stays when the user sends it, unlike a message. It goes once GitHub is known to have it (`State::end_replies`): from the answer, or when the panel or the watch reads the comment later. That goes for all sessions with the same text for the same place, and what was written after it stays.
 
 - **Typing waits for nothing.** A screen types into its own copy. The app tells the host at most every 0.3 s and once after the last change (`Write`; every 2 s for a text over 64 KB), and always before another action, `Leave` or `Bye`. The host saves within a second and says `Kept`. After the connection broke off, the app says again what was not kept.
@@ -562,7 +564,7 @@ A build that is signed without a certificate is the same only as itself, so an a
 - In the project's folder, a turn's changes include what others changed there meanwhile.
 - A turn to show is kept with its session (`Changes::choose`). If another session is selected, or the turn is gone, the panel shows what is not committed.
 - Only one reading runs at a time; what changes meanwhile is read once after it. The panel's snapshot is made only when something in it changed.
-- Comments are kept with the session until the next message, which carries them with the lines they are about.
+- Comments are kept with the session until the next message, which carries them with the lines they are about, as they were when the comment was begun.
 
 ## Starting over
 

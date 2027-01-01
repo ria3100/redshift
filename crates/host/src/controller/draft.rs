@@ -18,12 +18,14 @@ use redshift_core::recall::Recalled;
 use redshift_core::said::Letter;
 use redshift_core::saving::Failing;
 use redshift_core::store::{Saved, Store};
+use redshift_core::text::visible;
 use redshift_core::workspace::{Comment, Side, Workspace};
 
 use super::mention::{Outgoing, Then, mention};
 use super::reply::place_of;
 use super::screen::ScreenId;
 use super::{SAVE_INTERVAL, State, When, discard, refresh_soon, report_error, with};
+use crate::changes::{Begun, Changes};
 use crate::snapshot;
 use crate::snapshot::pull::post_to;
 use redshift_os::after;
@@ -164,6 +166,27 @@ impl Drafting {
     pub(super) fn forget(&mut self, session: &str) {
         self.0.remove(session);
     }
+
+    fn remarks(&self, session: &str) -> impl Iterator<Item = (&RemarkPlace, Begun)> {
+        let all = self.get(session).map_or(&[][..], |drafts| &drafts.remarks);
+        all.iter().filter_map(|Remarking { place, remark }| {
+            let begun = Begun::of(&place.path, place.side, remark.value().as_ref()?)?;
+            Some((place, begun))
+        })
+    }
+
+    /// What the comments being written there are about.
+    pub(super) fn begun(&self, session: &str) -> Vec<Begun> {
+        self.remarks(session).map(|(_, begun)| begun).collect()
+    }
+
+    /// The comments being written whose lines are others now than when they were begun.
+    pub(super) fn outdated(&self, changes: &Changes) -> Vec<CommentPlace> {
+        let session = changes.session.as_deref().unwrap_or_default();
+        let remarks = self.remarks(session);
+        let outdated = remarks.filter(|(_, begun)| changes.is_outdated(begun));
+        outdated.map(|(place, _)| comment_place(place)).collect()
+    }
 }
 
 fn said(text: String, mentions: Vec<BotMention>) -> Said {
@@ -198,11 +221,17 @@ fn comment_place(place: &RemarkPlace) -> CommentPlace {
     }
 }
 
-fn remark((first, last): (u32, u32), text: String, mentions: Vec<BotMention>) -> Remark {
+fn remark(
+    (first, last): (u32, u32),
+    code: Option<String>,
+    text: String,
+    mentions: Vec<BotMention>,
+) -> Remark {
     let Said { text, mentions } = said(text, mentions);
     Remark {
         first,
         last,
+        code,
         text,
         mentions,
     }
@@ -212,6 +241,7 @@ fn written_comment(remark: &Remark) -> WrittenComment {
     WrittenComment {
         first: remark.first,
         last: remark.last,
+        code: remark.code.clone(),
         text: remark.text.clone(),
         mentions: snapshot::mentions(&remark.mentions),
     }
@@ -537,11 +567,20 @@ impl State {
                 let place = remark_place(place);
                 let remark = comment.map(|comment| {
                     let lines = (comment.first, comment.last);
-                    remark(lines, comment.text, comment.mentions)
+                    remark(lines, comment.code, comment.text, comment.mentions)
                 });
+                let before = self.drafts.begun(session);
                 self.change_drafts(session, |drafts| {
                     drafts.write_remark(place, (id, after), remark);
                 });
+                let now = self.drafts.begun(session);
+                if now != before {
+                    self.screens.mark_changes(session);
+                }
+                if now.iter().any(|begun| !before.contains(begun)) {
+                    // The lines may have changed before the first letter.
+                    self.read_changes_of(session);
+                }
             }
             Writing::Answers {
                 errand,
@@ -694,6 +733,7 @@ impl State {
             place,
             first,
             last,
+            code,
             text,
             mentions,
             ..
@@ -703,9 +743,18 @@ impl State {
         };
         let CommentPlace { id, path, side, .. } = place;
         let side = self::side(side);
-        let excerpt = self.screens.get(at).map_or_else(String::new, |screen| {
-            screen.changes.excerpt(&path, side, first, last)
+        let begun = remark((first, last), code, String::new(), Vec::new());
+        let (now, is_outdated) = self.screens.get(at).map_or_default(|screen| {
+            let changes = &screen.changes;
+            let about = Begun::of(&path, side, &begun);
+            (
+                changes.excerpt(&path, side, first, last),
+                about.is_some_and(|about| changes.is_outdated(&about)),
+            )
         });
+        // What shows has codes for hidden characters. The agent gets the lines themselves if they
+        // are still there.
+        let excerpt = begun.code.filter(|code| visible(&now) != *code);
         let Said { text, mentions } = self.said(session, &text, mentions);
         let comment = Comment {
             id: id.unwrap_or_else(new_id),
@@ -713,7 +762,8 @@ impl State {
             side,
             first,
             last,
-            excerpt,
+            excerpt: excerpt.unwrap_or(now),
+            is_outdated,
             text,
             mentions,
         };
@@ -738,18 +788,20 @@ impl State {
                 Action::SaveComment {
                     first,
                     last,
+                    code,
                     text,
                     mentions,
                     ..
                 } => {
                     if let Field::Comment { place } = field {
-                        let remark = remark((first, last), text, mentions);
+                        let remark = remark((first, last), code, text, mentions);
                         drafts.add_remark(remark_place(place), remark);
                     }
                 }
                 // To start over with; it stayed in its field.
                 _ => {}
             });
+            self.screens.mark_changes(&session);
         }
         self.save_drafts(&session);
     }
@@ -846,6 +898,7 @@ mod tests {
     use redshift_core::rewind::{Origin, Point, Rewind, Stage};
     use redshift_core::timeline::{Attachment, Item, Timeline};
     use redshift_core::workspace::{Look, message_with};
+    use redshift_git::{Change, DiffLine, FileDiff, Hunk, LineKind};
 
     use super::super::bring::Coming;
     use super::super::mention::{Asking, Outgoing};
@@ -858,7 +911,7 @@ mod tests {
     use crate::bots::{FOLDER, Found, Head};
     use crate::profile;
     use crate::work::{self, Preparing};
-    use redshift_protocol::contract::{ChatRow, PointedBot};
+    use redshift_protocol::contract::{ChangesScope, ChatRow, PointedBot, SidePanel};
     use redshift_protocol::message::RedoKind;
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -1532,6 +1585,7 @@ mod tests {
         WrittenComment {
             first: 1,
             last: 2,
+            code: None,
             text: text.into(),
             mentions: Vec::new(),
         }
@@ -1560,6 +1614,7 @@ mod tests {
             place: begun(1),
             first: 1,
             last: 2,
+            code: None,
             text: text.into(),
             mentions: Vec::new(),
         };
@@ -1577,12 +1632,119 @@ mod tests {
         assert_eq!(texts, ["why?"]);
     }
 
+    #[test]
+    fn a_comment_quotes_the_lines_that_it_was_begun_at() {
+        let _app = App::new();
+        let show = |lines: &str| {
+            on(|state| {
+                let screen = state.screens.get_mut(AT).unwrap();
+                screen.changes.session = Some("a".into());
+                screen.panel = Some(SidePanel::Changes);
+                // So that nothing is read from the disk.
+                screen.changes.reading = Some(("a".into(), ChangesScope::Uncommitted));
+                screen.changes.loaded.files = vec![FileDiff {
+                    path: "f".into(),
+                    old_path: None,
+                    change: Change::Added,
+                    added: 2,
+                    removed: 0,
+                    binary: false,
+                    cut: false,
+                    hunks: vec![Hunk {
+                        context: String::new(),
+                        lines: (1..)
+                            .zip(lines.lines())
+                            .map(|(number, text)| DiffLine {
+                                kind: LineKind::Added,
+                                old: None,
+                                new: Some(number),
+                                text: text.into(),
+                            })
+                            .collect(),
+                    }],
+                }];
+            });
+        };
+        let outdated = || {
+            on(|state| {
+                let screen = state.screens.get(AT).unwrap();
+                state.changes(screen).outdated
+            })
+        };
+        let code = || Some("a⟨U+202E⟩\nb".to_owned());
+        let write = |id: &str, after: &str| {
+            let writing = Writing::Comment {
+                place: begun(1),
+                comment: Some(WrittenComment {
+                    code: code(),
+                    ..comment("why")
+                }),
+            };
+            on(|state| state.write(AT, "a", writing, &revision(id, &[after])));
+        };
+        let save = |id: &str, after: &str, code: Option<String>| {
+            let Action::SaveComment {
+                session,
+                place,
+                first,
+                last,
+                text,
+                mentions,
+                ..
+            } = saves("why", Vec::new())
+            else {
+                unreachable!()
+            };
+            let action = Action::SaveComment {
+                session,
+                place,
+                first,
+                last,
+                code,
+                text,
+                mentions,
+            };
+            on(|state| {
+                state.send_written(AT, action, &revision(id, &[after]));
+                let comments = &mut state.workspace.session_mut("a").unwrap().comments;
+                let comment = comments.pop().unwrap();
+                (comment.excerpt, comment.is_outdated)
+            })
+        };
+
+        show("a\u{202e}\nb");
+        write("1", "");
+        assert_eq!(outdated(), []);
+        assert_eq!(save("2", "1", code()), ("a\u{202e}\nb".into(), false));
+
+        write("3", "2");
+        show("a\nother");
+        assert_eq!(outdated(), [begun(1)]);
+        assert_eq!(save("4", "3", code()), (code().unwrap(), true));
+        assert_eq!(outdated(), []);
+
+        write("5", "4");
+        on(|state| {
+            let screen = state.screens.get_mut(AT).unwrap();
+            screen.changes.loaded.files.clear();
+        });
+        assert_eq!(
+            save("6", "5", code()).0,
+            code().unwrap(),
+            "the file is gone"
+        );
+        show("a\nother");
+        let unknown = save("7", "6", None);
+        assert_eq!(unknown, ("a\nother".into(), false), "of an older draft");
+    }
+
     fn saves(text: &str, mentions: Vec<BotMention>) -> Action {
         Action::SaveComment {
             session: "a".into(),
             place: begun(1),
             first: 1,
             last: 2,
+            code: None,
             text: text.into(),
             mentions,
         }

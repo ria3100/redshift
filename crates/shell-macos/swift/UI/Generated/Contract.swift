@@ -1539,12 +1539,14 @@ nonisolated public struct CommentPlace: Codable, Hashable, Sendable {
 nonisolated public struct WrittenComment: Codable, Hashable, Sendable {
     public var first: UInt32
     public var last: UInt32
+    public var code: String?
     public var text: String
     public var mentions: [BotMention]
 
-    public init(first: UInt32, last: UInt32, text: String, mentions: [BotMention]) {
+    public init(first: UInt32, last: UInt32, code: String?, text: String, mentions: [BotMention]) {
         self.first = first
         self.last = last
+        self.code = code
         self.text = text
         self.mentions = mentions
     }
@@ -2415,16 +2417,18 @@ nonisolated public struct CommentItem: Codable, Hashable, Sendable {
     public var side: LineSide
     public var first: UInt32
     public var last: UInt32
+    public var code: String
     public var text: String
     public var mentions: [BotMention]
 
-    public init(id: String, path: String, name: String, side: LineSide, first: UInt32, last: UInt32, text: String, mentions: [BotMention]) {
+    public init(id: String, path: String, name: String, side: LineSide, first: UInt32, last: UInt32, code: String, text: String, mentions: [BotMention]) {
         self.id = id
         self.path = path
         self.name = name
         self.side = side
         self.first = first
         self.last = last
+        self.code = code
         self.text = text
         self.mentions = mentions
     }
@@ -2439,8 +2443,9 @@ nonisolated public struct ChangesSnapshot: Codable, Hashable, Sendable {
     public var files: [FileItem]
     public var elsewhere: ChangesScope?
     public var comments: [CommentItem]
+    public var outdated: [CommentPlace]
 
-    public init(session: String?, scope: ChangesScope, base: String?, lastTurn: UInt32?, state: ChangesState, files: [FileItem], elsewhere: ChangesScope?, comments: [CommentItem]) {
+    public init(session: String?, scope: ChangesScope, base: String?, lastTurn: UInt32?, state: ChangesState, files: [FileItem], elsewhere: ChangesScope?, comments: [CommentItem], outdated: [CommentPlace]) {
         self.session = session
         self.scope = scope
         self.base = base
@@ -2449,6 +2454,7 @@ nonisolated public struct ChangesSnapshot: Codable, Hashable, Sendable {
         self.files = files
         self.elsewhere = elsewhere
         self.comments = comments
+        self.outdated = outdated
     }
 }
 
@@ -6382,7 +6388,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case write(session: String, writing: Writing)
     case toggleChanges
     case showChanges(scope: ChangesScope)
-    case saveComment(session: String, place: CommentPlace, first: UInt32, last: UInt32, text: String, mentions: [BotMention])
+    case saveComment(session: String, place: CommentPlace, first: UInt32, last: UInt32, code: String?, text: String, mentions: [BotMention])
     case deleteComment(session: String, id: String)
     case deleteComments(session: String)
     case nextWaiting
@@ -6432,7 +6438,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case unknown
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, at, body, bot, choice, cleanup, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, fingerprint, first, forward, full, group, id, inFolder, inView, inquiry, kind, last, machine, mark, mentions, method, mode, model, name, near, number, of, on, opens, operation, operations, own, page, pages, path, paths, place, project, pull, query, quote, redo, remark, repository, resolved, row, run, schedule, scope, session, setting, setup, sheet, shell, start, step, symbol, tab, talk, text, to, toStart, tool, until, writing
+        case type, address, agent, answers, approval, at, body, bot, choice, cleanup, code, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, fingerprint, first, forward, full, group, id, inFolder, inView, inquiry, kind, last, machine, mark, mentions, method, mode, model, name, near, number, of, on, opens, operation, operations, own, page, pages, path, paths, place, project, pull, query, quote, redo, remark, repository, resolved, row, run, schedule, scope, session, setting, setup, sheet, shell, start, step, symbol, tab, talk, text, to, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -6717,7 +6723,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case "showChanges":
             self = .showChanges(scope: try container.decode(ChangesScope.self, forKey: .scope))
         case "saveComment":
-            self = .saveComment(session: try container.decode(String.self, forKey: .session), place: try container.decode(CommentPlace.self, forKey: .place), first: try container.decode(UInt32.self, forKey: .first), last: try container.decode(UInt32.self, forKey: .last), text: try container.decode(String.self, forKey: .text), mentions: try container.decode([BotMention].self, forKey: .mentions))
+            self = .saveComment(session: try container.decode(String.self, forKey: .session), place: try container.decode(CommentPlace.self, forKey: .place), first: try container.decode(UInt32.self, forKey: .first), last: try container.decode(UInt32.self, forKey: .last), code: try container.decodeIfPresent(String.self, forKey: .code), text: try container.decode(String.self, forKey: .text), mentions: try container.decode([BotMention].self, forKey: .mentions))
         case "deleteComment":
             self = .deleteComment(session: try container.decode(String.self, forKey: .session), id: try container.decode(String.self, forKey: .id))
         case "deleteComments":
@@ -7362,12 +7368,13 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .showChanges(scope):
             try container.encode("showChanges", forKey: .type)
             try container.encode(scope, forKey: .scope)
-        case let .saveComment(session, place, first, last, text, mentions):
+        case let .saveComment(session, place, first, last, code, text, mentions):
             try container.encode("saveComment", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(place, forKey: .place)
             try container.encode(first, forKey: .first)
             try container.encode(last, forKey: .last)
+            try container.encodeIfPresent(code, forKey: .code)
             try container.encode(text, forKey: .text)
             try container.encode(mentions, forKey: .mentions)
         case let .deleteComment(session, id):

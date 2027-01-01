@@ -1073,6 +1073,8 @@ redshift_shape::contract! {
     struct WrittenComment {
         first: u32,
         last: u32,
+        /// The lines as they showed when it was begun, if that is known.
+        code: Option<String>,
         text: String,
         mentions: Vec<BotMention>,
     }
@@ -1686,6 +1688,8 @@ redshift_shape::contract! {
         side: LineSide,
         first: u32,
         last: u32,
+        /// The lines as they showed when it was begun.
+        code: String,
         text: String,
         mentions: Vec<BotMention>,
     }
@@ -1703,6 +1707,8 @@ redshift_shape::contract! {
         /// Where there are changes, if there are none in `scope`.
         elsewhere: Option<ChangesScope>,
         comments: Vec<CommentItem>,
+        /// Comments being written whose lines are not in the folder any more as they showed.
+        outdated: Vec<CommentPlace>,
     }
     }
     enums {
@@ -2573,7 +2579,7 @@ redshift_shape::contract! {
         ToggleChanges,
         ShowChanges { scope: ChangesScope },
         /// A new comment if `place` has no `id`.
-        SaveComment { session: String, place: CommentPlace, first: u32, last: u32, text: String, mentions: Vec<BotMention> },
+        SaveComment { session: String, place: CommentPlace, first: u32, last: u32, code: Option<String>, text: String, mentions: Vec<BotMention> },
         DeleteComment { session: String, id: String },
         DeleteComments { session: String },
         /// The app finds it.

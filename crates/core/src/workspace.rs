@@ -390,13 +390,21 @@ pub struct Comment {
     pub side: Side,
     pub first: u32,
     pub last: u32,
-    /// The lines when it was written.
+    /// The lines when it was begun.
     pub excerpt: String,
+    /// They were others by the time it was saved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_outdated: bool,
     pub text: String,
     /// In `text`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<Mention>,
 }
+
+/// Behind the place of a comment on lines that were removed.
+const BEFORE: &str = " (before the change)";
+/// Behind the place of a comment whose lines are not there any more as they are quoted.
+const OUTDATED: &str = " (these lines are different now)";
 
 /// A message to the agent with the comments and the quotes after it. It reads the same in every
 /// language.
@@ -418,7 +426,10 @@ pub fn message_with(
             let _ = write!(text, "-{}", comment.last);
         }
         if comment.side == Side::Old {
-            text.push_str(" (before the change)");
+            text.push_str(BEFORE);
+        }
+        if comment.is_outdated {
+            text.push_str(OUTDATED);
         }
         for line in comment.excerpt.lines() {
             text.push_str("\n> ");
@@ -478,7 +489,8 @@ fn begins_comment(text: &str) -> bool {
     let Some((place, rest)) = text.split_once('\n') else {
         return false;
     };
-    let place = place.strip_suffix(" (before the change)").unwrap_or(place);
+    let place = place.strip_suffix(OUTDATED).unwrap_or(place);
+    let place = place.strip_suffix(BEFORE).unwrap_or(place);
     let is_number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
     let is_place = place.rsplit_once(':').is_some_and(|(path, lines)| {
         let (first, last) = lines.split_once('-').unwrap_or((lines, "0"));
@@ -1358,12 +1370,17 @@ mod tests {
             first: 3,
             last,
             excerpt: "let a = 1;\n\nlet b = 2;".into(),
+            is_outdated: false,
             text: text.into(),
             mentions: Vec::new(),
         };
         let comments = [
             comment(Side::New, 3, "Why?\n\nReally"),
             comment(Side::Old, 5, "No"),
+            Comment {
+                is_outdated: true,
+                ..comment(Side::New, 4, "Yes")
+            },
         ];
         for words in ["Fix it", "Fix\n\nb.rs:3\n\n> quoted", "a.rs:x\n> b", ""] {
             let said = || Said::new(words, Vec::new());
@@ -1373,11 +1390,28 @@ mod tests {
                 assert_eq!(words_of(&all.0.text, all.1.as_deref()), words);
                 let none = message_with(said(), &[], &quotes);
                 assert_eq!(words_of(&none.0.text, None), words);
-                let last = message_with(said(), &comments[1..], &quotes);
-                assert_eq!(words_of(&last.0.text, None), words);
+                for from in 1..comments.len() {
+                    let last = message_with(said(), &comments[from..], &quotes);
+                    assert_eq!(words_of(&last.0.text, None), words);
+                }
             }
             assert_eq!(words_of(words, None), words);
         }
+    }
+
+    #[test]
+    fn the_agent_is_told_that_the_lines_of_a_comment_have_changed() {
+        let comment = Comment {
+            is_outdated: true,
+            ..comment_on("a.rs", "x", Said::new("Why?", Vec::new()))
+        };
+        let (said, _) = message_with(Said::new("", Vec::new()), &[comment], &[]);
+        let place = said.text.lines().next().unwrap();
+        assert!(
+            place.ends_with(" (these lines are different now)"),
+            "{place}"
+        );
+        assert_eq!(quoted_in(&said.text).len(), 2, "no words of the user");
     }
 
     #[test]
@@ -1389,6 +1423,7 @@ mod tests {
             first: 3,
             last: 4,
             excerpt: "a\nb".into(),
+            is_outdated: false,
             text: "Why?".into(),
             mentions: Vec::new(),
         };
@@ -1397,6 +1432,7 @@ mod tests {
             side: Side::Old,
             last: 3,
             excerpt: "x".into(),
+            is_outdated: false,
             ..comment.clone()
         };
         assert_eq!(
@@ -1432,6 +1468,7 @@ mod tests {
             first: 3,
             last: 4,
             excerpt: excerpt.into(),
+            is_outdated: false,
             text: said.text,
             mentions: said.mentions,
         }

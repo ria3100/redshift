@@ -750,6 +750,7 @@ mod tests {
                     first: 1,
                     last: 1,
                     excerpt: String::new(),
+                    is_outdated: false,
                     text: "why".into(),
                     mentions: Vec::new(),
                 });
