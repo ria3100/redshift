@@ -10,6 +10,7 @@ pub mod computer;
 pub mod files;
 pub mod group;
 pub mod image;
+pub mod lock;
 pub mod login_item;
 pub mod network;
 pub mod peer;

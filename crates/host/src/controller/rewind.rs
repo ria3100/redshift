@@ -6,6 +6,7 @@
 //! what the composer shows is another; the conversation and the files follow together.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use redshift_agent::Agent;
@@ -16,6 +17,7 @@ use redshift_core::rewind::{Halfway, Moment, Origin, Point, Rewind, Stage, overl
 use redshift_core::spent::Tally;
 use redshift_core::timeline::{Attachment, Item, Notice};
 use redshift_core::workspace::{Activity, Place, Session};
+use redshift_os::lock::SharedLock;
 
 use super::{State, now, refresh_soon, report_error, with, worktree_of};
 use crate::leftovers;
@@ -359,17 +361,27 @@ impl State {
             redo.held = Some(said);
             return;
         }
+        let lock = if redo.files {
+            match rewind::lock(&mut self.rewind_lock, self.store.root()) {
+                Ok(lock) => Some(lock),
+                Err(problem) => {
+                    redo.problem = Some(problem);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         redo.runs = true;
         redo.problem = None;
-        let takes_files = redo.files;
         self.drop_limit(session);
         let agents = self.halt(session);
-        let operations = if takes_files {
+        let operations = if lock.is_some() {
             self.stop_around(session)
         } else {
             Vec::new()
         };
-        let Some(job) = self.job(session, agents, operations) else {
+        let Some(job) = self.job(session, agents, operations, lock) else {
             self.redo_ended(session, Outcome::Refused(tr!("rewind-unrecorded")), said);
             return;
         };
@@ -417,15 +429,17 @@ impl State {
         session: &str,
         agents: Vec<JoinHandle<()>>,
         operations: Vec<Stopping>,
+        lock: Option<Arc<SharedLock>>,
     ) -> Option<Job> {
         let live = self.lives.get(session)?;
         let redo = live.redo.as_ref()?;
         let entry = self.workspace.session(session)?;
-        let files = match &redo.wanted {
-            Some(wanted) if redo.files => Some(Files {
+        let files = match (&redo.wanted, lock) {
+            (Some(wanted), Some(lock)) => Some(Files {
                 wanted: wanted.clone(),
                 around: self.around(session),
                 shown: redo.plan.clone().and_then(Result::ok),
+                lock,
             }),
             _ => None,
         };
@@ -886,6 +900,65 @@ mod tests {
         state.perform(ScreenId::WINDOW, action);
         let queue = &state.workspace.session("a").unwrap().queue;
         assert_eq!(queue.items().len(), 1);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn files_wait_for_a_git_of_an_earlier_host() {
+        let (mut state, data) = with_sessions();
+        prepare(&mut state, Purpose::Undo);
+        let root = state.store.root().to_path_buf();
+        redshift_os::files::make_folders(&root).unwrap();
+        let path = root.join("rewind.lock");
+        let lock = Arc::new(SharedLock::try_take(&path).unwrap().unwrap());
+        let mut git = std::process::Command::new("/bin/cat");
+        let mut git = lock
+            .share(&mut git)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(lock);
+        let allow = |state: &mut State| {
+            let entry = state.workspace.session_mut("a").unwrap();
+            entry.halfway = Some(Halfway::Begun);
+            let talk = entry.talk();
+            let live = state.lives.get_mut("a").unwrap();
+            live.rewind = Some(Rewind {
+                stage: Stage::Begun,
+                at: 0,
+                items: Vec::new(),
+                talk,
+                moment: Some(moment()),
+                files: true,
+                kept: None,
+            });
+            let plan = Plan::testing(moment());
+            live.redo.as_mut().unwrap().plan = Some(Ok(plan));
+        };
+        allow(&mut state);
+        state.redo("a", Said::default());
+        let redo = redo_of(&mut state);
+        assert!(!redo.runs);
+        assert_eq!(redo.problem, Some(tr!("rewind-still-writes")));
+
+        drop(git.stdin.take());
+        git.wait().unwrap();
+        state.redo("a", Said::default());
+        let redo = redo_of(&mut state);
+        assert!(redo.runs && redo.problem.is_none());
+        assert!(path.exists());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn files_are_left_when_the_lock_cannot_be_made() {
+        let (mut state, data) = with_sessions();
+        prepare(&mut state, Purpose::Undo);
+        std::fs::create_dir_all(state.store.root().join("rewind.lock")).unwrap();
+        redo_of(&mut state).plan = Some(Ok(Plan::testing(moment())));
+        state.redo("a", Said::default());
+        let redo = redo_of(&mut state);
+        assert!(!redo.runs && redo.problem.is_some());
         std::fs::remove_dir_all(data).unwrap();
     }
 }

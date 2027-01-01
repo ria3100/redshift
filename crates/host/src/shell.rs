@@ -1454,11 +1454,13 @@ pub(crate) mod tests {
         let theirs = shell.clone();
         let (command, report): (_, Report) = (Command::new("/bin/sh"), Arc::new(|| {}));
         std::thread::spawn(move || {
-            let start: Start = |_, _, _| panic!("it begins");
+            let start: Start = |_, _, _| Err(std::io::Error::other("it begins"));
             theirs.supervise("s", command, start, Box::new(look), carrier, &report);
         });
+        show(&shell, 80);
         assert!(leftovers::let_nothing_begin());
         assert!(shell.wait(), "it is over without being closed");
+        assert_eq!(shell.state().problem, None);
         shell.line().let_go();
     }
 }

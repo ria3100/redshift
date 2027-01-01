@@ -705,6 +705,13 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use super::*;
+    use std::process::{Command, Stdio};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use redshift_os::group::{Signal, exists, tell};
+    use redshift_os::lock::SharedLock;
+
     use crate::repository::tests::{Fixture, fixture};
 
     impl Repository {
@@ -1223,5 +1230,98 @@ mod tests {
         repository.write("a.txt", "again\n");
         repository.went(&before);
         assert!(repository.folder.is_dir());
+    }
+
+    /// Where the test below has what the two sides share.
+    const PLACE: &str = "REDSHIFT_TEST_PLACE";
+
+    fn until(what: &str, is_so: impl Fn() -> bool) {
+        let began = Instant::now();
+        while !is_so() {
+            assert!(began.elapsed() < Duration::from_secs(30), "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn number(path: &Path) -> Option<i32> {
+        fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
+    #[test]
+    fn git_has_the_lock_when_its_starter_is_killed_and_what_it_leaves_does_not() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let place = parent.with_file_name("place");
+        fs::create_dir(&place).unwrap();
+        let (slow, goes_on) = (place.join("slow"), place.join("go on"));
+        let (helper, git) = (place.join("helper"), place.join("git"));
+        let script = format!(
+            "#!/bin/sh\n/bin/sleep 120 >/dev/null 2>&1 </dev/null &\necho $PPID > '{}'\necho $! > '{}'\n\
+             while [ ! -e '{}' ]; do /bin/sleep 0.05; done\ncat\n",
+            git.display(),
+            helper.display(),
+            goes_on.display(),
+        );
+        fs::write(&slow, script).unwrap();
+        fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+        repository.write("big.txt", "old\n");
+        repository.write(".gitattributes", "big.txt filter=slow\n");
+        repository.commit_all("old");
+        // One that stays when Git has ended.
+        for (name, value) in [("core.fsmonitor", "true"), ("gc.auto", "1")] {
+            repository.run(&["config", name, value]).unwrap();
+        }
+        let smudge = format!("'{}'", slow.display());
+        repository.write("big.txt", "new\n");
+        repository
+            .run(&["config", "filter.slow.smudge", &smudge])
+            .unwrap();
+
+        let mut starter = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "rewind::tests::goes_back_slowly", "--ignored"])
+            .env(PLACE, &place)
+            .current_dir(&repository.folder)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        until("the filter does not begin", || number(&helper).is_some());
+        let is_free = || {
+            let taken = SharedLock::try_take(&place.join("lock")).unwrap();
+            taken.is_some()
+        };
+        assert!(!is_free());
+        starter.kill().unwrap();
+        starter.wait().unwrap();
+        assert!(!is_free(), "Git still writes");
+        fs::write(&goes_on, "").unwrap();
+        until("Git has the lock for good", is_free);
+        assert_eq!(repository.read("big.txt").as_deref(), Some("old\n"));
+        let helper = number(&helper).unwrap();
+        assert!(exists(helper), "what the filter left runs");
+        tell(helper, Signal::Kill);
+        let watches = repository.run(&["fsmonitor--daemon", "status"]);
+        assert!(watches.is_ok(), "{watches:?}");
+        repository.run(&["fsmonitor--daemon", "stop"]).unwrap();
+    }
+
+    #[test]
+    #[ignore = "the test above runs and kills it"]
+    fn goes_back_slowly() {
+        let Some(place) = std::env::var_os(PLACE).map(PathBuf::from) else {
+            return;
+        };
+        let lock = SharedLock::try_take(&place.join("lock")).unwrap().unwrap();
+        let folder = std::env::current_dir().unwrap();
+        let repository = Repository::new("git".into(), None, folder).with_lock(Arc::new(lock));
+        let now = repository.moment().unwrap();
+        let tree = repository.tree(&now.head).unwrap();
+        let to = Moment {
+            index: tree.clone(),
+            tree,
+            ..now.clone()
+        };
+        let _ = repository.go(&now, &to, Reach::Branch);
     }
 }

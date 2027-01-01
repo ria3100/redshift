@@ -126,6 +126,11 @@ impl Store {
         }
     }
 
+    /// The folder that has all.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// `heard` hears when a file begins or ceases to be left unsaved, as it cannot be written. After
     /// it begins, nothing is saved until [`Store::go_on`].
     pub fn in_line(root: impl Into<PathBuf>, heard: Heard) -> io::Result<Self> {

@@ -7,8 +7,10 @@ use std::ffi::OsStr;
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
 
 use redshift_os::files::{make_folder, path_of};
+use redshift_os::lock::SharedLock;
 
 use crate::diff::{FileDiff, parse};
 use crate::folder_name;
@@ -24,6 +26,8 @@ pub struct Repository {
     /// The `PATH` for Git and the hooks it runs.
     path: Option<String>,
     pub(crate) folder: PathBuf,
+    /// Had by every Git that runs.
+    lock: Option<Arc<SharedLock>>,
 }
 
 /// A worktree made for a session.
@@ -211,7 +215,21 @@ fn text_of(path: &Path) -> io::Result<&str> {
 
 impl Repository {
     pub fn new(git: PathBuf, path: Option<String>, folder: PathBuf) -> Self {
-        Self { git, path, folder }
+        Self {
+            git,
+            path,
+            folder,
+            lock: None,
+        }
+    }
+
+    /// Every Git has `lock` as long as it runs, also when this process is gone.
+    #[must_use]
+    pub fn with_lock(self, lock: Arc<SharedLock>) -> Self {
+        Self {
+            lock: Some(lock),
+            ..self
+        }
     }
 
     #[must_use]
@@ -236,6 +254,9 @@ impl Repository {
         }
         if let Some(path) = &self.path {
             command.env("PATH", path);
+        }
+        if let Some(lock) = &self.lock {
+            lock.share(&mut command);
         }
         command
     }

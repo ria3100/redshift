@@ -7,7 +7,7 @@
 //! saved.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,8 @@ use redshift_core::saving::Failing;
 use redshift_core::store::{Saved, Store};
 use redshift_core::text::{visible, visible_in_one_line};
 use redshift_git::{self as git, Altered, Pushed, Reach, Repository};
+use redshift_os::files::make_folders;
+use redshift_os::lock::SharedLock;
 use redshift_os::on_main;
 
 use crate::leftovers;
@@ -31,21 +33,41 @@ const POLL: Duration = Duration::from_millis(50);
 const SAVED: &str = "saved";
 const UNDONE: &str = "undone";
 
-/// Held while files are written.
-static WRITES: Mutex<()> = Mutex::new(());
+/// In the data: what writes files has it. It is never removed.
+const LOCK: &str = "rewind.lock";
 
-fn writing() -> MutexGuard<'static, ()> {
-    WRITES.lock().unwrap_or_else(PoisonError::into_inner)
+/// Whether the host ends. Read for as long as something is written.
+static ENDS: RwLock<bool> = RwLock::new(false);
+
+fn writing() -> RwLockReadGuard<'static, bool> {
+    ENDS.read().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Waits until no files are being written.
+/// Waits until nothing is being written, and lets nothing more be.
 pub(crate) fn settle() {
-    drop(writing());
+    *ENDS.write().unwrap_or_else(PoisonError::into_inner) = true;
+}
+
+/// What has to be had to write files, which the host keeps in `has` from then on. Fails with what to
+/// tell the user if a Git still writes that a host before this one began: it goes on when its host
+/// is killed.
+pub(crate) fn lock(
+    has: &mut Option<Arc<SharedLock>>,
+    data: &Path,
+) -> Result<Arc<SharedLock>, String> {
+    if let Some(lock) = has {
+        return Ok(lock.clone());
+    }
+    let taken = make_folders(data).and_then(|()| SharedLock::try_take(&data.join(LOCK)));
+    let lock = taken
+        .map_err(|error| tr!("rewind-no-lock", reason = error.to_string()))?
+        .ok_or_else(|| tr!("rewind-still-writes"))?;
+    Ok(has.insert(Arc::new(lock)).clone())
 }
 
 /// As if Git wrote files until this is dropped.
 #[cfg(test)]
-pub(crate) fn hold_up() -> MutexGuard<'static, ()> {
+pub(crate) fn hold_up() -> RwLockReadGuard<'static, bool> {
     writing()
 }
 
@@ -59,6 +81,20 @@ pub(crate) struct Plan {
     pub(crate) kept: usize,
     /// What to come back to, which leaves them alone too.
     pub(crate) saved: Moment,
+}
+
+#[cfg(test)]
+impl Plan {
+    /// One that changes nothing.
+    pub(crate) fn testing(now: Moment) -> Self {
+        Self {
+            saved: now.clone(),
+            now,
+            commits: Commits::Same,
+            changed: Vec::new(),
+            kept: 0,
+        }
+    }
 }
 
 /// What the main thread knows about the folder.
@@ -75,6 +111,7 @@ pub(crate) struct Files {
     pub(crate) around: Around,
     /// What the user has seen. Nothing else is done.
     pub(crate) shown: Option<Plan>,
+    pub(crate) lock: Arc<SharedLock>,
 }
 
 pub(crate) struct Job {
@@ -131,8 +168,9 @@ pub(crate) fn begin(job: Job, report: impl FnOnce(Outcome) + Send + 'static) {
         if !leftovers::wait() {
             return;
         }
-        let outcome = run(job).unwrap_or_else(|outcome| outcome);
-        on_main(move || report(outcome));
+        if let Some(outcome) = run(job).unwrap_or_else(Some) {
+            on_main(move || report(outcome));
+        }
     });
 }
 
@@ -193,8 +231,8 @@ fn reason(obstacle: Obstacle) -> String {
     }
 }
 
-/// An `Err` is an outcome before anything was touched.
-fn run(job: Job) -> Result<Outcome, Outcome> {
+/// An `Err` is an outcome before anything was touched, and so is `None`: the host ends.
+fn run(job: Job) -> Result<Option<Outcome>, Outcome> {
     let refused = |text: String| Outcome::Refused(text);
     let Job {
         session,
@@ -222,11 +260,15 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
             if files.shown.as_ref() != Some(&plan) {
                 return Err(Outcome::Differs(Box::new(plan)));
             }
-            Some((plan, &files.wanted))
+            Some((plan, files))
         }
         None => None,
     };
 
+    let writes = writing();
+    if *writes {
+        return Ok(None);
+    }
     let failed = |error: std::io::Error| tr!("rewind-not-saved", reason = error.to_string());
     let git = git_for(&folder);
     let saved = match (&ready, &git) {
@@ -258,26 +300,24 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
         .and_then(|()| store.wait_for(Saved::Rewind(&session), Failing::Drop))
         .map_err(|error| refused(failed(error)))?;
 
-    let (Some((plan, wanted)), Ok(git)) = (ready, git) else {
-        return Ok(Outcome::Done(Box::new(record), copy));
+    let (Some((plan, files)), Ok(git)) = (ready, git) else {
+        return Ok(Some(Outcome::Done(Box::new(record), copy)));
     };
     let reach = match plan.commits {
         Commits::Same | Commits::Back(_) => Reach::Branch,
         Commits::Stay { .. } => Reach::Files,
     };
-    let went = {
-        let _writes = writing();
-        git.go(&to_git(&plan.now), &to_git(wanted), reach)
-    };
+    let git = git.with_lock(files.lock.clone());
+    let went = git.go(&to_git(&plan.now), &to_git(&files.wanted), reach);
     let Err(failure) = went else {
-        return Ok(Outcome::Done(Box::new(record), copy));
+        return Ok(Some(Outcome::Done(Box::new(record), copy)));
     };
     let text = failure.error.to_string();
     if !failure.restored {
-        return Ok(Outcome::Stuck(
+        return Ok(Some(Outcome::Stuck(
             Box::new(record),
             tr!("rewind-stuck", reason = text),
-        ));
+        )));
     }
     // The undo there was is there again.
     let restored = match &old {
@@ -354,6 +394,8 @@ mod tests {
     use std::fs;
     use std::process::Command;
 
+    use redshift_core::rewind::Talk;
+
     use super::*;
 
     #[test]
@@ -382,5 +424,57 @@ mod tests {
         let why = plan(&folder, &then, Around::default()).unwrap_err();
         assert!(why.contains("a⟨U+000A⟩⟨U+202E⟩b"), "{why}");
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_touched_once_the_host_ends() {
+        crate::leftovers::testing::run_alone("rewind::tests::begins_when_the_host_has_ended");
+    }
+
+    #[test]
+    #[ignore = "it is run by the test above"]
+    fn begins_when_the_host_has_ended() {
+        if !crate::leftovers::testing::is_alone() {
+            return;
+        }
+        let data = std::env::temp_dir().join(redshift_core::id::new_id());
+        let store = Store::new(&data);
+        let record = Rewind {
+            stage: Stage::Begun,
+            at: 0,
+            items: Vec::new(),
+            talk: Talk {
+                conversation: None,
+                started: false,
+                cut: None,
+                last: None,
+                lost: None,
+            },
+            moment: None,
+            files: false,
+            kept: None,
+        };
+        let job = || Job {
+            session: "a".into(),
+            folder: data.clone(),
+            store: store.clone(),
+            talks_to: redshift_agent::agent(&redshift_core::agent::AgentId::ClaudeCode).unwrap(),
+            agents: Vec::new(),
+            operations: Vec::new(),
+            trial: None,
+            files: None,
+            saves: false,
+            undoes: false,
+            record: record.clone(),
+            old: None,
+        };
+        let record = || data.join("sessions/a.rewind").exists();
+        settle();
+        assert!(matches!(run(job()), Ok(None)));
+        assert!(!record(), "it is not halfway");
+        *ENDS.write().unwrap() = false;
+        assert!(matches!(run(job()), Ok(Some(Outcome::Done(..)))));
+        assert!(record());
+        fs::remove_dir_all(&data).unwrap();
     }
 }

@@ -58,6 +58,7 @@ pub(crate) mod watch;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -87,6 +88,7 @@ use redshift_core::workspace::{
     Workspace, Worktree, message_with, title_of,
 };
 use redshift_git::{Destination, Known};
+use redshift_os::lock::SharedLock;
 use redshift_os::{after, on_main};
 
 use self::agents::{Agents, can_be_bot};
@@ -339,6 +341,8 @@ fn edits(request: &Request) -> Edits {
 
 struct State {
     store: Store,
+    /// What writing files for starting over needs, once that was done.
+    rewind_lock: Option<Arc<SharedLock>>,
     workspace: Workspace,
     /// Sessions opened or worked in since launch.
     lives: HashMap<String, Live>,
@@ -789,6 +793,7 @@ impl State {
     ) -> Self {
         Self {
             store,
+            rewind_lock: None,
             screens: Screens::new(workspace.selected.clone()),
             workspace,
             lives: HashMap::new(),
