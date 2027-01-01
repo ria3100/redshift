@@ -37,6 +37,7 @@ pub enum Command {
     ToggleChanges,
     TogglePull,
     ToggleTerminal,
+    GoToMessage,
     NextWaiting,
     PreviousSession,
     NextSession,
@@ -401,11 +402,10 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         Command::ShowErrand(id) => has(&selected.errands, id),
         Command::TryAtLimit => selected.can_try,
         Command::RenewConversation => selected.is_lost,
-        Command::AttachFiles | Command::EditCommands => menus.selected.is_some(),
-        Command::ChooseEffort => {
-            let setup = selected.setup.as_ref();
-            setup.is_some_and(|setup| setup.can_go_on && !setup.efforts.is_empty())
+        Command::GoToMessage | Command::AttachFiles | Command::EditCommands => {
+            menus.selected.is_some()
         }
+        Command::ChooseEffort => can_choose_effort(selected),
         Command::UndoStartingOver => selected.can_undo,
         Command::Take(step) => selected.steps.contains(step),
         Command::OpenPull => selected.has_pull,
@@ -441,6 +441,11 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         }
     };
     Item::enabled(is_enabled)
+}
+
+fn can_choose_effort(selected: &Selected) -> bool {
+    let setup = selected.setup.as_ref();
+    setup.is_some_and(|setup| setup.can_go_on && !setup.efforts.is_empty())
 }
 
 fn has(all: &[Named], id: &str) -> bool {
@@ -526,6 +531,7 @@ impl Command {
                 | Self::ToggleChanges
                 | Self::TogglePull
                 | Self::ToggleTerminal
+                | Self::GoToMessage
                 | Self::NextWaiting
                 | Self::PreviousSession
                 | Self::NextSession
@@ -670,6 +676,7 @@ impl Command {
             | Self::ToggleChanges
             | Self::TogglePull
             | Self::ToggleTerminal
+            | Self::GoToMessage
             | Self::NextWaiting
             | Self::PreviousSession
             | Self::NextSession
@@ -731,7 +738,7 @@ mod tests {
 
     use super::*;
 
-    fn all() -> [Command; 66] {
+    fn all() -> [Command; 67] {
         [
             Command::OpenLicenses,
             Command::OpenHelp,
@@ -751,6 +758,7 @@ mod tests {
             Command::ToggleChanges,
             Command::TogglePull,
             Command::ToggleTerminal,
+            Command::GoToMessage,
             Command::NextWaiting,
             Command::PreviousSession,
             Command::NextSession,
@@ -957,6 +965,12 @@ mod tests {
         }
     }
 
+    const OF_ANY_SESSION: [Command; 3] = [
+        Command::GoToMessage,
+        Command::AttachFiles,
+        Command::EditCommands,
+    ];
+
     #[test]
     fn each_thing_that_the_session_can_do_enables_its_commands() {
         type Case = (fn(&mut Selected), &'static [Command]);
@@ -1050,8 +1064,7 @@ mod tests {
         ];
         for (index, (change, expected)) in cases.into_iter().enumerate() {
             let mut enabled = Trial::with(change).enabled();
-            // Any session has these two.
-            for command in [Command::AttachFiles, Command::EditCommands] {
+            for command in OF_ANY_SESSION {
                 let at = enabled.iter().position(|it| *it == command);
                 enabled.remove(at.unwrap());
             }
@@ -1362,6 +1375,7 @@ mod tests {
             Command::ToggleChanges,
             Command::TogglePull,
             Command::ToggleTerminal,
+            Command::GoToMessage,
             Command::Allow,
             Command::Deny,
             Command::GoToWaiting,

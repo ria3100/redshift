@@ -46,6 +46,7 @@ menu-view = 表示
 menu-toggle-sidebar = サイドバーを表示／非表示
 menu-toggle-changes = 変更を表示／非表示
 menu-toggle-pull = PR を表示／非表示
+menu-go-to-message = メッセージ欄へ移動
 menu-full-screen = フルスクリーンの切り替え
 menu-window = ウインドウ
 menu-minimize = しまう

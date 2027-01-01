@@ -140,7 +140,7 @@ const fn standard(standard: Standard, strokes: &'static [Stroke]) -> Shortcut {
 
 /// Not here on purpose: allowing and denying, as what is asked is to be read before, and the steps
 /// that make work public.
-static TABLE: [Shortcut; 36] = [
+static TABLE: [Shortcut; 37] = [
     command(Command::OpenSettings, &[on(",", COMMAND)]),
     command(Command::QuitAndStop, &[on("q", COMMAND_OPTION)]),
     command(Command::NewSession, &[on("n", COMMAND)]),
@@ -156,6 +156,7 @@ static TABLE: [Shortcut; 36] = [
         // The second by its character: where it is differs between keyboards.
         &[on("d", COMMAND_SHIFT), on("`", CONTROL)],
     ),
+    command(Command::GoToMessage, &[on("l", COMMAND)]),
     command(Command::NextWaiting, &[on("j", COMMAND)]),
     // What ⇧[ and ⇧] type: AppKit finds no item by the bracket and Shift.
     command(Command::PreviousSession, &[on("{", COMMAND)]),
@@ -466,6 +467,7 @@ mod tests {
             "g" => Key::G,
             "h" => Key::H,
             "j" => Key::J,
+            "l" => Key::L,
             "m" => Key::M,
             "n" => Key::N,
             "o" => Key::O,

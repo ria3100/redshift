@@ -241,6 +241,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   In a session with a bot, one that cannot work as a bot is off in the same way.
   If the chosen agent needs setup or cannot work as the bot, its name has the orange warning triangle. A model the agent no longer lists shows its ID. The detail under "Accept edits" says what goes without asking with this agent: edits, only those in the folder, or also commands in a sandbox. The default one
   has the name of what it turned out to be in parentheses, once the agent told it.
+- **Go to Message Field** (⌘L, in the View menu) takes the keyboard to the composer from anywhere, also from a shell, the changes or
+  the settings. It is off while no session is chosen.
 - **What sending does to approvals** stands in one line over the composer, also when it has text: that it denies them (the
   button is then "Deny and Send"), that it answers the question, or that something came while the user wrote and stays,
   with "Deny and Send" in the line. Without text, the line counts the approvals out of view, with "Show". The meaning never changes with time.

@@ -6,9 +6,9 @@
 //! build stays in the background and runs each line of its standard input as an action of a
 //! screen (the JSON of `Action`). `write` also shows what it writes, as if typed. The line
 //! `drafts` prints what the screen has of what the user is writing, `guard` what the user can do
-//! about approvals, `show-waiting` scrolls to them, `find`, `find next` and `find previous` are those
-//! of the menu, `scrolled` prints how far everything is that scrolls, `quit` quits, and `quit when done` does that
-//! once the work is done.
+//! about approvals, `show-waiting` scrolls to them, `message` goes to the message field, `find`,
+//! `find next` and `find previous` are those of the menu, `scrolled` prints how far everything is that
+//! scrolls, `quit` quits, and `quit when done` does that once the work is done.
 //!
 //! For the text fields of the window, without real keys: `fields` prints them and which one has the
 //! keyboard, `focus <number>` gives it to one, `type <text>` types there (`\n` begins a line),
@@ -80,6 +80,10 @@ pub(crate) fn start() {
                 }
                 "show-waiting" => {
                     on_main(crate::views::show_waiting);
+                    continue;
+                }
+                "message" => {
+                    on_main(crate::swift_ui::go_to_message);
                     continue;
                 }
                 "scrolled" => {

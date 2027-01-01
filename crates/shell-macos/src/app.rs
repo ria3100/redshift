@@ -303,6 +303,11 @@ define_class!(
             choose(self.mtm(), item);
         }
 
+        #[unsafe(method(goToMessage:))]
+        fn go_to_message(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
         #[unsafe(method(nextSession:))]
         fn next_session(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);
@@ -593,6 +598,7 @@ fn choose(mtm: MainThreadMarker, item: Option<&AnyObject>) {
         Command::FindPrevious => views::find(Finding::Previous),
         Command::GoToWaiting => views::show_waiting(),
         Command::ChooseEffort => views::choose_effort(),
+        Command::GoToMessage => crate::swift_ui::go_to_message(),
         Command::ToggleSidebar => toggle_sidebar(),
         Command::ToggleChanges => toggle(SidePanel::Changes),
         Command::TogglePull => toggle(SidePanel::Pull),

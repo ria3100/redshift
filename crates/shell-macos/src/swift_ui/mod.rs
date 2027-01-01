@@ -220,6 +220,7 @@ mod ffi {
         ) -> bool;
         pub(super) fn redshift_ui_show_waiting(host: *mut c_void);
         pub(super) fn redshift_ui_choose_effort(host: *mut c_void);
+        pub(super) fn redshift_ui_go_to_message();
         pub(super) fn redshift_ui_find(host: *mut c_void, step: u8);
         pub(super) fn redshift_ui_shell_changed(view: *mut c_void);
         pub(super) fn redshift_ui_shell_find(view: *mut c_void, step: u8);
@@ -308,6 +309,12 @@ pub(crate) fn show_waiting(chat: Retained<NSView>) {
 pub(crate) fn choose_effort(chat: Retained<NSView>) {
     // SAFETY: `chat` is the host view that Swift made, and is kept until then.
     defer_to_swift(move || unsafe { ffi::redshift_ui_choose_effort(pointer(&chat)) });
+}
+
+/// Takes the keyboard to the message field of the chat, if there is one.
+pub(crate) fn go_to_message() {
+    // SAFETY: Takes nothing and is called on the main thread, where the queue runs.
+    defer_to_swift(|| unsafe { ffi::redshift_ui_go_to_message() });
 }
 
 /// What the user does about a text that they look for.

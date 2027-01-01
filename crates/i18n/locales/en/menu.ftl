@@ -46,6 +46,7 @@ menu-view = View
 menu-toggle-sidebar = Show or Hide Sidebar
 menu-toggle-changes = Show or Hide Changes
 menu-toggle-pull = Show or Hide Pull Request
+menu-go-to-message = Go to Message Field
 menu-full-screen = Enter or Exit Full Screen
 menu-window = Window
 menu-minimize = Minimize

@@ -2127,6 +2127,10 @@ public func redshiftUIChooseEffort(_ host: UnsafeMutableRawPointer?) {
     model(ChatModel.self, of: host)?.chooseEffort()
 }
 
+/// Takes the keyboard to the message field, if there is one.
+@_cdecl("redshift_ui_go_to_message")
+public func redshiftUIGoToMessage() { MessageEditor.focusChat() }
+
 /// Shows the writing of a JSON `Action.write` in the chat or the changes panel `host` is. Returns
 /// whether that is possible now. If the user `goesOn` there, the insertion point goes after what is new.
 @_cdecl("redshift_ui_show_draft")

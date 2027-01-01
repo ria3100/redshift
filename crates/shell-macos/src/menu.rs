@@ -29,7 +29,7 @@ thread_local! {
 
 /// What the items are for, by the action that each sends. Without those of a [`List`], which have
 /// theirs with them.
-fn commands() -> [(Sel, Command); 65] {
+fn commands() -> [(Sel, Command); 66] {
     [
         (sel!(openSettings:), Command::OpenSettings),
         (sel!(quitAndStop:), Command::QuitAndStop),
@@ -49,6 +49,7 @@ fn commands() -> [(Sel, Command); 65] {
         (sel!(allowApproval:), Command::Allow),
         (sel!(denyApproval:), Command::Deny),
         (sel!(goToWaiting:), Command::GoToWaiting),
+        (sel!(goToMessage:), Command::GoToMessage),
         (sel!(nextSession:), Command::NextSession),
         (sel!(previousSession:), Command::PreviousSession),
         (sel!(stopSession:), Command::Stop),
@@ -366,6 +367,9 @@ fn bar() -> Vec<Entry> {
                 item(tr!("menu-toggle-changes"), sel!(toggleChanges:)),
                 item(tr!("menu-toggle-pull"), sel!(togglePull:)),
                 item(tr!("terminal-toggle"), sel!(toggleTerminal:)),
+                Entry::Line,
+                item(tr!("menu-go-to-message"), sel!(goToMessage:)),
+                Entry::Line,
                 item(tr!("menu-full-screen"), sel!(toggleFullScreen:)),
             ],
         ),
