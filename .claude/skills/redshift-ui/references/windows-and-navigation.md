@@ -105,7 +105,8 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
   as in the schedule editor (`asksToDiscard`). The first
   paragraph of the instructions is the description, so it has no field. Agent is Not Set at first; the menu of models shows once one
   is chosen. An agent that cannot be used is off with the reason, as in the schedule editor. For a bot of the project a line says that
-  this is set on this Mac only. The editor stays open with the reason when the
+  this is set on this Mac only. The instructions have room for a page and scroll; in a low window they get lower, so that the
+  buttons show (`withinWindow`). The same goes for the notes of the memory. The editor stays open with the reason when the
   file cannot be written.
 - **Memory** (`MemoryEditor`, on the chat, which is always there): the notes as text, a line each, and a menu for the
   topics when there are any. A topic is deleted when the sheet is saved, and until then that can be undone. What a

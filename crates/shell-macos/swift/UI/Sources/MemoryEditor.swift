@@ -50,7 +50,7 @@ struct MemoryEditor: View {
                     Button(L10n.memoryRestore) { texts[page.file] = nil }.buttonStyle(.normal)
                 }
             } else {
-                TextArea(L10n.memoryNotes, text: text, placeholder: L10n.memoryPlaceholder)
+                TextArea(L10n.memoryNotes, text: text, placeholder: L10n.memoryPlaceholder, height: .page)
                     .id(page.file)
             }
             if let problem = sheet.problem {

@@ -57,6 +57,7 @@ struct SidebarScreen: View {
         .sheet(item: $model.editor) { draft in
             BotEditor(draft: draft, model: model, send: rust.on(draft.machine).send)
                 .isOn(model.snapshot.machines.named(draft.machine), isAway: model.host(draft.machine)?.isAway ?? true)
+                .withinWindow()
         }
         .sheet(item: sheets.schedule == nil ? agreement : .constant(nil)) { sheet in
             BotAgreement(sheet: sheet, project: model.project(sheet.project, on: sheets.machine)?.name ?? "", send: send).isOn(machine, isAway: sheets.isAway)
@@ -68,7 +69,7 @@ struct SidebarScreen: View {
             ScheduleHistoryView(latest: { sheets.history ?? shown }, send: send).isOn(machine, isAway: sheets.isAway)
         }
         .sheet(item: sheet(\.memory) { .closeMemory(sheet: $0.id) }) { sheet in
-            MemoryEditor(sheet: sheet, send: send).isOn(machine, isAway: sheets.isAway)
+            MemoryEditor(sheet: sheet, send: send).isOn(machine, isAway: sheets.isAway).withinWindow()
         }
         .sheet(item: sheet(\.commands) { .closeCommands(sheet: $0.id) }) { sheet in
             CommandEditor(sheet: sheet, send: send).isOn(machine, isAway: sheets.isAway)
@@ -78,6 +79,7 @@ struct SidebarScreen: View {
             model.editor = BotDraft(sheet, of: sheets.machine)
             send(.closeBotSheet(sheet: sheet.id))
         }
+        .tellsSheetsItsHeight()
     }
 
     private var sheets: HostSheets { model.snapshot.sheets }

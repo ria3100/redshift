@@ -390,7 +390,7 @@ struct ChatScreen: View {
         }
         .ignoresSafeArea()
         .sheet(item: memory) { sheet in
-            MemoryEditor(sheet: sheet) { rust.send($0) }
+            MemoryEditor(sheet: sheet) { rust.send($0) }.withinWindow()
         }
         .sheet(item: commands) { sheet in
             CommandEditor(sheet: sheet) { rust.send($0) }
@@ -398,6 +398,7 @@ struct ChatScreen: View {
         .sheet(item: pick) { pick in
             if let session = model.snapshot.session { StartPicker(pick: pick, session: session.id) { rust.send($0) } }
         }
+        .tellsSheetsItsHeight()
     }
 
     private var pick: Binding<StartPick?> {

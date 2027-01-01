@@ -73,7 +73,7 @@ struct BotEditor: View {
             }
             if draft.bot == nil, let project = model.project(host?.project, on: draft.machine) { scope(project) }
             part(L10n.botsEditorInstructions) {
-                TextArea(L10n.botsEditorInstructions, text: $draft.instructions, placeholder: L10n.botsEditorInstructionsPlaceholder)
+                TextArea(L10n.botsEditorInstructions, text: $draft.instructions, placeholder: L10n.botsEditorInstructionsPlaceholder, height: .page)
             }
             part(L10n.botsEditorSymbol) {
                 HStack(spacing: Spacing.small) {

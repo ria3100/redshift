@@ -136,7 +136,7 @@ Every part has these states, each visible without color: normal; hover; pressed;
 | `.controlSize(.large)` | large buttons | 32 tall instead of 24 |
 | `IconButton` | an action shown as a symbol | always has a label (VoiceOver and tooltip; `tooltip` replaces the latter when it says more, such as a shortcut); `isOn` shows the selected fill and the filled symbol; `.toolbar` size in toolbars, `.large` with a larger, lighter symbol (16, regular) in a bar with few of them, at the bottom of a sidebar |
 | `InputField` | a line of text | `error:` turns the border red and shows the reason below with a symbol |
-| `TextArea` | longer text | Return starts a line, Tab moves on; the window decides ⌘Return |
+| `TextArea` | longer text | scrolls, and shows its scroll bar for a moment when it opens. Return starts a line, Tab moves on, Option-Tab types a tab. Typing goes on at the end, or where it was left. `.lines` has room for a few lines; `.page` is higher, and gives way where there is less room |
 | `SearchField` | searching a list as you type | `.large` for a screen built around one search; it searches on Return. `onCommand` sees keys first (arrows through results, Esc on an empty field to leave); `onMake` hands over the field to focus it |
 | `TextInput` | the base of fields, for fields a part draws itself | AppKit's field editor, so input methods, undo and services behave as in any Mac field; Return, Esc and arrows reach `onCommand` only when no text is being composed. With `onAccept`, `text` changes only once the user accepts what is composed |
 | `Badge` | a count or a status beside something | status badges add a symbol in the status color |

@@ -276,6 +276,47 @@ extension EnvironmentValues {
     @Entry var isAway = false
     /// The name of that host; `nil` is this Mac.
     @Entry var sheetMachine: String?
+    /// The height of the window that a sheet is shown in.
+    @Entry fileprivate var windowHeight = CGFloat.infinity
+}
+
+/// As high as its content, up to `height` if that can give way.
+private struct AtMostHigh: Layout {
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let ideal = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return ideal.height <= height ? ideal : content.sizeThatFits(ProposedViewSize(width: proposal.width, height: height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+private struct WithinWindow: ViewModifier {
+    @Environment(\.windowHeight) private var height
+
+    func body(content: Content) -> some View { AtMostHigh(height: height) { content } }
+}
+
+private struct TellsSheetsItsHeight: ViewModifier {
+    @State private var height = CGFloat.infinity
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.windowHeight, height)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+    }
+}
+
+extension View {
+    /// A sheet is no higher than the window where its content can give way, so that its buttons show.
+    func withinWindow() -> some View { modifier(WithinWindow()) }
+
+    /// For the sheets in a view that is as high as the window.
+    func tellsSheetsItsHeight() -> some View { modifier(TellsSheetsItsHeight()) }
 }
 
 /// Says above a sheet which other machine it is of.
