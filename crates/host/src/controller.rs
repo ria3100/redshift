@@ -218,6 +218,8 @@ pub(crate) struct Live {
     pub(crate) redo: Option<Redo>,
     /// Undoes the last time the session started over.
     pub(crate) rewind: Option<Rewind>,
+    /// Why what was not finished cannot be left as it is.
+    pub(crate) keep_problem: Option<String>,
     /// What is different in the worktree that was made again.
     pub(crate) note: Option<String>,
     /// The model that the agent says it works with.

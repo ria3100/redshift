@@ -423,14 +423,16 @@ fn unfinished(session: &Session, live: &Live) -> Option<Unfinished> {
         return None;
     }
     let kept = live.rewind.as_ref().and_then(|rewind| rewind.kept.as_ref());
+    let mut text = match (session.halfway?, kept) {
+        (Halfway::Unreadable, _) => tr!("rewind-unreadable", name = saved_name(&session.id)),
+        (Halfway::Begun, Some(kept)) => tr!("rewind-unfinished-kept", name = kept.clone()),
+        (Halfway::Begun, None) => tr!("rewind-unfinished"),
+    };
+    if let Some(problem) = &live.keep_problem {
+        text = format!("{text}\n{problem}");
+    }
     Some(Unfinished {
-        text: match (session.halfway?, kept) {
-            (Halfway::Unreadable, _) => {
-                tr!("rewind-unreadable", name = saved_name(&session.id))
-            }
-            (Halfway::Begun, Some(kept)) => tr!("rewind-unfinished-kept", name = kept.clone()),
-            (Halfway::Begun, None) => tr!("rewind-unfinished"),
-        },
+        text,
         can_undo: live.rewind.is_some(),
     })
 }

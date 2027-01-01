@@ -102,6 +102,12 @@ impl State {
                     && let Some(live) = self.lives.get_mut(&session)
                     && !live.redo.as_ref().is_some_and(|redo| redo.runs)
                 {
+                    // The agent would write beside a Git that still does.
+                    if let Err(problem) = rewind::lock(&mut self.rewind_lock, self.store.root()) {
+                        live.keep_problem = Some(problem);
+                        return;
+                    }
+                    live.keep_problem = None;
                     live.rewind = None;
                     let entry = self.workspace.session_mut(&session);
                     let forgot = match entry.and_then(|entry| entry.halfway.take()) {
@@ -241,6 +247,7 @@ impl State {
         };
         let wanted = rewind.moment.clone().filter(|_| has_worktree);
         live.redo = Some(Redo::new(Purpose::Undo, wanted, rewind.files));
+        live.keep_problem = None;
         self.look_back(session);
     }
 
@@ -903,21 +910,47 @@ mod tests {
         std::fs::remove_dir_all(data).unwrap();
     }
 
+    /// Has the lock until its input is closed.
+    fn git_of_an_earlier_host(state: &State) -> std::process::Child {
+        let root = state.store.root();
+        redshift_os::files::make_folders(root).unwrap();
+        let lock = SharedLock::try_take(&root.join("rewind.lock")).unwrap();
+        let mut git = std::process::Command::new("/bin/cat");
+        Arc::new(lock.unwrap())
+            .share(&mut git)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn what_is_not_finished_is_not_left_while_an_earlier_git_writes() {
+        let (mut state, data) = with_sessions();
+        let mut git = git_of_an_earlier_host(&state);
+        let entry = state.workspace.session_mut("a").unwrap();
+        entry.halfway = Some(Halfway::Begun);
+        let keep = |state: &mut State| {
+            let session = "a".into();
+            state.perform(ScreenId::WINDOW, Action::KeepUnfinished { session });
+            let screen = state.screens.get(ScreenId::WINDOW).unwrap();
+            state.chat(screen).unfinished.map(|it| it.text)
+        };
+        let text = keep(&mut state).unwrap();
+        assert!(text.ends_with(&tr!("rewind-still-writes")), "{text}");
+        assert!(state.is_closed("a"));
+
+        drop(git.stdin.take());
+        git.wait().unwrap();
+        assert_eq!(keep(&mut state), None);
+        assert!(!state.is_closed("a"));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
     #[test]
     fn files_wait_for_a_git_of_an_earlier_host() {
         let (mut state, data) = with_sessions();
         prepare(&mut state, Purpose::Undo);
-        let root = state.store.root().to_path_buf();
-        redshift_os::files::make_folders(&root).unwrap();
-        let path = root.join("rewind.lock");
-        let lock = Arc::new(SharedLock::try_take(&path).unwrap().unwrap());
-        let mut git = std::process::Command::new("/bin/cat");
-        let mut git = lock
-            .share(&mut git)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        drop(lock);
+        let mut git = git_of_an_earlier_host(&state);
         let allow = |state: &mut State| {
             let entry = state.workspace.session_mut("a").unwrap();
             entry.halfway = Some(Halfway::Begun);
@@ -946,7 +979,7 @@ mod tests {
         state.redo("a", Said::default());
         let redo = redo_of(&mut state);
         assert!(redo.runs && redo.problem.is_none());
-        assert!(path.exists());
+        assert!(state.store.root().join("rewind.lock").exists());
         std::fs::remove_dir_all(data).unwrap();
     }
 
