@@ -229,7 +229,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   nothing does.
 - **Composer**: grows with its text. Return sends, ⇧Return breaks the line, and keys never act on text an input method
   is composing. Empty while the agent works, its button stops; with text, it sends. Below: branch, approval mode, whether to use Workers, who
-  works, model, and how much it thinks if the agent has told the choices. Until the first message, a menu in place of the branch chooses a new worktree or the project's folder,
+  works, model, and how much it thinks if the agent has told the choices (⇧⌘E opens them). Until the first message, a menu in place of the branch chooses a new worktree or the project's folder,
   and who works is a menu of the agents. One that needs setup is off in it, with the reason under its name; the last item opens the settings.
   In a session with a bot, one that cannot work as a bot is off in the same way.
   If the chosen agent needs setup or cannot work as the bot, its name has the orange warning triangle. A model the agent no longer lists shows its ID. The detail under "Accept edits" says what goes without asking with this agent: edits, only those in the folder, or also commands in a sandbox. The default one

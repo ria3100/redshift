@@ -29,7 +29,7 @@ thread_local! {
 
 /// What the items are for, by the action that each sends. Without those of a [`List`], which have
 /// theirs with them.
-fn commands() -> [(Sel, Command); 61] {
+fn commands() -> [(Sel, Command); 62] {
     [
         (sel!(openSettings:), Command::OpenSettings),
         (sel!(quitAndStop:), Command::QuitAndStop),
@@ -60,6 +60,7 @@ fn commands() -> [(Sel, Command); 61] {
         (sel!(renewConversation:), Command::RenewConversation),
         (sel!(undoStartingOver:), Command::UndoStartingOver),
         (sel!(attachFiles:), Command::AttachFiles),
+        (sel!(chooseEffort:), Command::ChooseEffort),
         (sel!(commitChanges:), Command::Take(Step::Commit)),
         (sel!(pushBranch:), Command::Take(Step::Push)),
         (sel!(createPullRequest:), Command::Take(Step::CreatePull)),
@@ -142,7 +143,7 @@ pub(crate) fn set_shared(mtm: MainThreadMarker, on: bool) {
         (None, true) => {
             // Before the shortcut is there twice.
             hide_rival(&menu);
-            add(mtm, &menu, &tr!("menu-quit-all"), sel!(quitAndStop:));
+            add(mtm, &menu, &tr!("menu-quit-all"), sel!(quitAndStop:), 1);
         }
         (Some(item), false) => {
             menu.removeItem(&item);
@@ -194,6 +195,8 @@ fn own_item(menu: &NSMenu) -> Option<Retained<NSMenuItem>> {
 /// What a menu has. Values, so that the keys of the whole menu bar can be checked.
 enum Entry {
     Item(String, Sel),
+    /// Not seen, and there only for its keys: what it does is shown elsewhere.
+    Keys(String, Sel),
     Line,
     Menu(String, Vec<Self>),
     /// Filled each time it opens.
@@ -279,7 +282,8 @@ fn menu(mtm: MainThreadMarker, title: &str, entries: Vec<Entry>) -> Retained<NSM
     };
     for entry in entries {
         match entry {
-            Entry::Item(title, action) => add(mtm, &menu, &title, action),
+            Entry::Item(title, action) => add(mtm, &menu, &title, action, 1),
+            Entry::Keys(title, action) => add(mtm, &menu, &title, action, 0),
             Entry::Line => menu.addItem(&NSMenuItem::separatorItem(mtm)),
             Entry::Menu(title, entries) => {
                 hold(&title, &self::menu(mtm, &title, entries));
@@ -297,8 +301,8 @@ fn menu(mtm: MainThreadMarker, title: &str, entries: Vec<Entry>) -> Retained<NSM
     menu
 }
 
-/// Adds an item with its keys, and a hidden one for each further way to press it.
-fn add(mtm: MainThreadMarker, menu: &NSMenu, title: &str, action: Sel) {
+/// Adds an item for each way to press it, or one without keys. Those after the first `seen` are hidden.
+fn add(mtm: MainThreadMarker, menu: &NSMenu, title: &str, action: Sel, seen: usize) {
     let strokes = does(action).map_or(&[][..], |does| shortcuts::strokes(&does));
     if strokes.is_empty() {
         menu.addItem(&menu_item(mtm, title, Some(action), ""));
@@ -306,7 +310,7 @@ fn add(mtm: MainThreadMarker, menu: &NSMenu, title: &str, action: Sel) {
     for (place, stroke) in strokes.iter().enumerate() {
         let item = menu_item(mtm, title, Some(action), stroke.key);
         item.setKeyEquivalentModifierMask(stroke.held);
-        if place > 0 {
+        if place >= seen {
             item.setHidden(true);
             item.setAllowsKeyEquivalentWhenHidden(true);
         }
@@ -435,6 +439,7 @@ fn session_entries() -> Entry {
             Entry::List(tr!("agent-title"), List::Agents),
             Entry::List(tr!("model-title"), List::Models),
             Entry::List(tr!("effort-title"), List::Efforts),
+            Entry::Keys(tr!("effort-title"), sel!(chooseEffort:)),
             Entry::List(tr!("mode-title"), List::Modes),
             Entry::List(tr!("delegation-title"), List::Delegation),
             Entry::List(tr!("place-title"), List::Places),
@@ -502,7 +507,7 @@ mod tests {
 
     fn actions(entries: Vec<Entry>) -> Vec<Sel> {
         let of = |entry| match entry {
-            Entry::Item(_, action) => vec![action],
+            Entry::Item(_, action) | Entry::Keys(_, action) => vec![action],
             Entry::Menu(_, entries) => actions(entries),
             Entry::Line | Entry::List(..) => Vec::new(),
         };

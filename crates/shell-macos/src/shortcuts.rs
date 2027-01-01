@@ -135,7 +135,7 @@ const fn standard(standard: Standard, strokes: &'static [Stroke]) -> Shortcut {
 
 /// Not here on purpose: allowing and denying, as what is asked is to be read before, and the steps
 /// that make work public.
-static TABLE: [Shortcut; 34] = [
+static TABLE: [Shortcut; 35] = [
     command(Command::OpenSettings, &[on(",", COMMAND)]),
     command(Command::QuitAndStop, &[on("q", COMMAND_OPTION)]),
     command(Command::NewSession, &[on("n", COMMAND)]),
@@ -157,6 +157,7 @@ static TABLE: [Shortcut; 34] = [
     command(Command::NextSession, &[on("}", COMMAND)]),
     command(Command::Stop, &[on(".", COMMAND)]),
     command(Command::SendNextQueued, &[on(RETURN, COMMAND_SHIFT)]),
+    command(Command::ChooseEffort, &[on("e", COMMAND_SHIFT)]),
     command(Command::Archive, &[on("s", COMMAND_SHIFT)]),
     command(Command::RunFirstOperation, &[on("r", COMMAND)]),
     command(Command::StopOperations, &[on("r", COMMAND_OPTION)]),
@@ -241,6 +242,7 @@ pub enum Named {
     SendLater,
     EditLastQueued,
     SendNextQueued,
+    ChooseEffort,
 }
 
 impl Named {
@@ -258,6 +260,7 @@ impl Named {
             Self::Stop => Command::Stop,
             Self::RunFirst => Command::RunFirstOperation,
             Self::SendNextQueued => Command::SendNextQueued,
+            Self::ChooseEffort => Command::ChooseEffort,
             Self::Send => return Does::Send,
             Self::SendLater => return Does::SendLater,
             Self::EditLastQueued => return Does::EditLastQueued,
@@ -307,7 +310,7 @@ mod tests {
     use super::*;
     use crate::keys::{Meaning, meaning};
 
-    const NAMED: [(Named, &str); 15] = [
+    const NAMED: [(Named, &str); 16] = [
         (Named::Settings, "⌘,"),
         (Named::AddProject, "⌘O"),
         (Named::NewSession, "⌘N"),
@@ -323,6 +326,7 @@ mod tests {
         (Named::SendLater, "⌘↩"),
         (Named::EditLastQueued, "⌥↑"),
         (Named::SendNextQueued, "⇧⌘↩"),
+        (Named::ChooseEffort, "⇧⌘E"),
     ];
 
     #[test]
@@ -384,6 +388,7 @@ mod tests {
             "a" => Key::A,
             "c" => Key::C,
             "d" => Key::D,
+            "e" => Key::E,
             "f" => Key::F,
             "g" => Key::G,
             "h" => Key::H,

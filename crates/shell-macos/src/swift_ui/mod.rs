@@ -217,6 +217,7 @@ mod ffi {
             len: usize,
         ) -> bool;
         pub(super) fn redshift_ui_show_waiting(host: *mut c_void);
+        pub(super) fn redshift_ui_choose_effort(host: *mut c_void);
         pub(super) fn redshift_ui_find(host: *mut c_void, step: u8);
         pub(super) fn redshift_ui_shell_changed(view: *mut c_void);
         pub(super) fn redshift_ui_shell_find(view: *mut c_void, step: u8);
@@ -299,6 +300,12 @@ pub(crate) fn show_guard(chat: &NSView, state: &GuardState) -> bool {
 pub(crate) fn show_waiting(chat: Retained<NSView>) {
     // SAFETY: `chat` is the host view that Swift made, and is kept until then.
     defer_to_swift(move || unsafe { ffi::redshift_ui_show_waiting(pointer(&chat)) });
+}
+
+/// Opens the choices of how much the agent thinks.
+pub(crate) fn choose_effort(chat: Retained<NSView>) {
+    // SAFETY: `chat` is the host view that Swift made, and is kept until then.
+    defer_to_swift(move || unsafe { ffi::redshift_ui_choose_effort(pointer(&chat)) });
 }
 
 /// What the user does about a text that they look for.

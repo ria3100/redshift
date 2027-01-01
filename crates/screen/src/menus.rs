@@ -51,6 +51,7 @@ pub enum Command {
     TryAtLimit,
     RenewConversation,
     AttachFiles,
+    ChooseEffort,
     UndoStartingOver,
     Take(Step),
     OpenPull,
@@ -396,6 +397,10 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         Command::TryAtLimit => selected.can_try,
         Command::RenewConversation => selected.is_lost,
         Command::AttachFiles | Command::EditCommands => menus.selected.is_some(),
+        Command::ChooseEffort => {
+            let setup = selected.setup.as_ref();
+            setup.is_some_and(|setup| setup.can_go_on && !setup.efforts.is_empty())
+        }
         Command::UndoStartingOver => selected.can_undo,
         Command::Take(step) => selected.steps.contains(step),
         Command::OpenPull => selected.has_pull,
@@ -516,6 +521,7 @@ impl Command {
                 | Self::NextSession
                 | Self::GoToWaiting
                 | Self::AttachFiles
+                | Self::ChooseEffort
                 | Self::UndoStartingOver
                 | Self::RunFirstOperation
                 | Self::RunOperation(_)
@@ -656,7 +662,8 @@ impl Command {
             | Self::NextSession
             | Self::Allow
             | Self::Deny
-            | Self::GoToWaiting => return Vec::new(),
+            | Self::GoToWaiting
+            | Self::ChooseEffort => return Vec::new(),
         };
         vec![action]
     }
@@ -711,7 +718,7 @@ mod tests {
 
     use super::*;
 
-    fn all() -> [Command; 62] {
+    fn all() -> [Command; 63] {
         [
             Command::OpenLicenses,
             Command::OpenSettings,
@@ -744,6 +751,7 @@ mod tests {
             Command::TryAtLimit,
             Command::RenewConversation,
             Command::AttachFiles,
+            Command::ChooseEffort,
             Command::UndoStartingOver,
             Command::Take(Step::Commit),
             Command::Take(Step::Push),
@@ -1334,6 +1342,7 @@ mod tests {
             Command::Allow,
             Command::Deny,
             Command::GoToWaiting,
+            Command::ChooseEffort,
         ];
         assert_eq!(silent, expected);
     }
@@ -1395,6 +1404,19 @@ mod tests {
             place: SessionPlace::NewWorktree,
             can_choose_place: true,
         }
+    }
+
+    #[test]
+    fn the_efforts_open_by_their_keys_where_the_chat_shows_them() {
+        let can_open = |change: fn(&mut Setup)| {
+            let mut setup = setup();
+            change(&mut setup);
+            let trial = Trial::with(|it| it.setup = Some(setup));
+            trial.item(&Command::ChooseEffort).is_enabled
+        };
+        assert!(can_open(|_| {}));
+        assert!(!can_open(|it| it.efforts.clear()));
+        assert!(!can_open(|it| it.can_go_on = false));
     }
 
     const CHOICES: [List; 6] = [

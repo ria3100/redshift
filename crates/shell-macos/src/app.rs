@@ -345,6 +345,11 @@ define_class!(
             choose(self.mtm(), item);
         }
 
+        #[unsafe(method(chooseEffort:))]
+        fn choose_effort(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
         #[unsafe(method(attachFiles:))]
         fn attach_files(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);
@@ -562,6 +567,7 @@ fn choose(mtm: MainThreadMarker, item: Option<&AnyObject>) {
         Command::FindNext => views::find(Finding::Next),
         Command::FindPrevious => views::find(Finding::Previous),
         Command::GoToWaiting => views::show_waiting(),
+        Command::ChooseEffort => views::choose_effort(),
         Command::ToggleSidebar => toggle_sidebar(),
         Command::ToggleChanges => toggle(SidePanel::Changes),
         Command::ToggleTerminal => set_terminal_shown(!is_terminal_shown()),

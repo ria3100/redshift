@@ -50,6 +50,7 @@ typedef enum __attribute__((enum_extensibility(closed))) : uint8_t {
     RedshiftShortcutSendLater,
     RedshiftShortcutEditLastQueued,
     RedshiftShortcutSendNextQueued,
+    RedshiftShortcutChooseEffort,
 } RedshiftShortcut;
 
 /// The keys as they are shown, as "⇧⌘D". Free the result with redshift_ui_free_string.

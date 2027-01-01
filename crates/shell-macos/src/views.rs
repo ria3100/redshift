@@ -89,6 +89,13 @@ pub(crate) fn show_waiting() {
     }
 }
 
+/// Opens the choices of how much the agent thinks.
+pub(crate) fn choose_effort() {
+    if let Some(chat) = VIEWS.with_borrow(|views| Some(views.get(&Part::Chat)?.view.clone())) {
+        crate::swift_ui::choose_effort(chat);
+    }
+}
+
 /// Looks for a text in the shell that the user works in, else in the conversation of the chat.
 pub(crate) fn find(step: Finding) {
     if crate::shells::find(step) {

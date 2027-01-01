@@ -45,6 +45,7 @@ final class ChatModel {
     @ObservationIgnored private var answering: String?
     fileprivate let rust: RustBridge
     fileprivate let editor = MessageEditor(isChat: true)
+    fileprivate let effortPlace = MenuPlace()
     private let search: ChatSearch
     var finder: Finder { search.finder }
 
@@ -130,6 +131,21 @@ final class ChatModel {
         }
         guard let first = (hidden ?? snapshot.approvals.first)?.key ?? snapshot.inquiries.first?.key else { return }
         list.show(snapshot.approvals.count + snapshot.inquiries.count > 1 ? first : nil)
+    }
+
+    /// Opens what the button for it opens.
+    fileprivate func chooseEffort() {
+        guard let session = snapshot.session else { return }
+        let levels = [nil] + session.efforts.map { Optional($0.id) }
+        let names = [L10n.effortDefault] + session.efforts.map(\.name)
+        // Not on the main queue, which would stand still while the menu is open.
+        RunLoop.main.perform { [rust, effortPlace] in
+            MainActor.assumeIsolated {
+                effortPlace.open(title: L10n.effortTitle, names: names, current: levels.firstIndex(of: session.effort)) {
+                    rust.send(.setEffort(session: session.id, effort: levels[$0]))
+                }
+            }
+        }
     }
 
     /// What the menu or a button does about the text that the user looks for, as in `redshift_ui_find`.
@@ -1896,7 +1912,8 @@ private struct Composer: View {
         }
         .menuStyle(.bare())
         .fixedSize()
-        .help(L10n.effortTitle)
+        .background(MenuAnchor(place: model.effortPlace).accessibilityHidden(true))
+        .help(Shortcut.chooseEffort.after(L10n.effortTitle))
     }
 
     private func sendLater() {
@@ -2022,6 +2039,12 @@ public func redshiftUIShowGuard(_ host: UnsafeMutableRawPointer?, _ json: Unsafe
 @_cdecl("redshift_ui_show_waiting")
 public func redshiftUIShowWaiting(_ host: UnsafeMutableRawPointer?) {
     model(ChatModel.self, of: host)?.showWaiting()
+}
+
+/// Opens the choices of how much the agent thinks in the chat `host` is.
+@_cdecl("redshift_ui_choose_effort")
+public func redshiftUIChooseEffort(_ host: UnsafeMutableRawPointer?) {
+    model(ChatModel.self, of: host)?.chooseEffort()
 }
 
 /// Shows the writing of a JSON `Action.write` in the chat or the changes panel `host` is. Returns
