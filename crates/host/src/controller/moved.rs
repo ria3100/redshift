@@ -436,6 +436,7 @@ impl State {
         if let Some(entry) = self.workspace.project_mut(project) {
             entry.origin = origin;
         }
+        self.look_for_icons();
         let sessions: Vec<String> = (self.workspace.sessions_of(project))
             .map(|session| session.id.clone())
             .collect();

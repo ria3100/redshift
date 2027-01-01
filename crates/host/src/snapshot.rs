@@ -135,6 +135,7 @@ pub(crate) fn sidebar(
             id: project.id.clone(),
             name: project.name.clone(),
             monogram: monogram(&project.name),
+            icon: None,
             path: with_tilde(&project.path),
             expanded: project.expanded,
             sessions: items(listed.active),

@@ -751,6 +751,7 @@ fn drop_project(at: ScreenId, project: &str, goes: &[String]) {
             state.forget(&session);
         }
         state.drop_schedules(|schedule| schedule.plan.project == project);
+        state.look_for_icons();
         state.show_what_is_left();
         if let Some(folder) = folder {
             for worktree in worktrees {

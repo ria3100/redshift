@@ -18,6 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
 base64.workspace = true
+resvg.workspace = true
 
 [dev-dependencies]
 redshift-protocol = { workspace = true, features = ["temporary"] }

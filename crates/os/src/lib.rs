@@ -58,6 +58,8 @@ macro_rules! eprintln {
 pub const APP_DATA: &str = "Library/Application Support";
 /// The user's files are here too, under a second name.
 pub const DATA_VOLUME: &str = "/System/Volumes/Data";
+/// Fetches what is on the web.
+pub const CURL: &str = "/usr/bin/curl";
 
 /// Calls `f` once on the main thread after `seconds`, also while a menu or an alert is open.
 pub fn after(seconds: f64, f: impl FnOnce() + 'static) {

@@ -31,6 +31,8 @@ const WRITE_LIMIT: Duration = Duration::from_mins(1);
 /// Bytes of what `gh` says about an error that are kept.
 const MOST_ERROR: u64 = 64 * 1024;
 const POLL: Duration = Duration::from_millis(50);
+/// Of a user, with room for what GitHub adds to those of a company.
+const LONGEST_NAME: usize = 64;
 /// What `gh` ends with when it knows no account.
 const NO_ACCOUNT: i32 = 4;
 
@@ -206,6 +208,26 @@ fn version(said: &str) -> Option<String> {
 /// Whether a remote's address is on GitHub, as far as the address tells: a company's own server can
 /// have any name.
 pub(crate) fn is_github(address: &str) -> bool {
+    let host = host_of(address);
+    is_public(&host) || host.ends_with(".ghe.com")
+}
+
+/// Who owns the repository at `address`, if that is on github.com itself, whose users all can see.
+pub(crate) fn public_owner(address: &str) -> Option<&str> {
+    let is_name = |owner: &&str| {
+        let allowed = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+        owner.len() <= LONGEST_NAME && owner.chars().all(allowed)
+    };
+    owner(address)
+        .filter(|_| is_public(&host_of(address)))
+        .filter(is_name)
+}
+
+fn is_public(host: &str) -> bool {
+    ["github.com", "ssh.github.com"].contains(&host)
+}
+
+fn host_of(address: &str) -> String {
     let host = match address.split_once("://") {
         Some((_, rest)) => rest.split('/').next(),
         // As in `git@github.com:owner/name`.
@@ -213,8 +235,7 @@ pub(crate) fn is_github(address: &str) -> bool {
     };
     let host = host.unwrap_or_default().to_lowercase();
     let host = host.rsplit('@').next().unwrap_or_default();
-    let host = host.split(':').next().unwrap_or_default();
-    ["github.com", "ssh.github.com"].contains(&host) || host.ends_with(".ghe.com")
+    host.split(':').next().unwrap_or_default().to_owned()
 }
 
 /// Who owns the repository at `address`, as in `git@github.com:owner/name.git`.
@@ -342,6 +363,17 @@ pub(crate) mod tests {
         }
         for address in ["", "shop", "/shop", "origin"] {
             assert_eq!(owner(address), None, "{address}");
+        }
+        for (address, expected) in [
+            ("https://me:secret@github.com/alice/shop.git", Some("alice")),
+            ("git@github.com:alice/shop.git", Some("alice")),
+            ("https://shop.ghe.com/alice/shop", None),
+            ("https://gitlab.com/alice/shop", None),
+            ("https://github.com/shop", None),
+            ("https://github.com/a?b/shop", None),
+            ("https://github.com/../shop", None),
+        ] {
+            assert_eq!(public_owner(address), expected, "{address}");
         }
     }
 }

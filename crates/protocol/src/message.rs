@@ -19,8 +19,8 @@ use serde_json::value::RawValue;
 
 use crate::contract::{
     Action, AgentMode, ChangesSnapshot, ChatSnapshot, DelegationChoice, Departure, EffortItem,
-    ErrandsSnapshot, LimitOffer, ModelItem, PullSnapshot, SessionPlace, SettingsSnapshot, Sharing,
-    SidePanel, SidebarSnapshot, Step, TerminalSnapshot, Writing,
+    ErrandsSnapshot, IconsSnapshot, LimitOffer, ModelItem, PullSnapshot, SessionPlace,
+    SettingsSnapshot, Sharing, SidePanel, SidebarSnapshot, Step, TerminalSnapshot, Writing,
 };
 use crate::link::{Sent, Way};
 
@@ -423,6 +423,7 @@ redshift_shape::contract! {
 
         /// What a part of the screen shows from now on, without what it has already.
         enum Snapshot {
+            Icons { body: IconsSnapshot },
             Sidebar { body: Box<SidebarSnapshot> },
             Chat { body: Box<ChatSnapshot> },
             Changes { body: ChangesSnapshot },
@@ -1059,6 +1060,8 @@ pub struct Shown {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Part {
+    /// Of projects, for all the others.
+    Icons,
     Sidebar,
     Chat,
     Changes,

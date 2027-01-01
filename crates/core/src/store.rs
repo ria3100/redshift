@@ -20,6 +20,7 @@ use crate::carry_over::schedules::carry_over;
 use crate::detail::Detail;
 use crate::draft::Drafts;
 use crate::errand::{Given, Record, Talk};
+use crate::icon::Owners;
 use crate::id::is_valid_id;
 use crate::launched::{Keeper, Launched, LaunchedGroup, Login};
 use crate::machine::Machine;
@@ -46,6 +47,7 @@ const AGENTS_FILE: &str = "agents.json";
 const OPERATIONS_FILE: &str = "operations.json";
 const SETTINGS_FILE: &str = "settings.json";
 const OFFERS_FILE: &str = "offers.json";
+const OWNERS_FILE: &str = "owners.json";
 const SCHEDULES_FILE: &str = "schedules.json";
 const REST_FILE: &str = "host.rest";
 const KEEPER_FILE: &str = "host.keeper";
@@ -331,6 +333,15 @@ impl Store {
 
     pub fn save_offers(&self, offers: &HashMap<AgentId, Offers>) -> io::Result<()> {
         self.write(self.root.join(OFFERS_FILE), offers)
+    }
+
+    /// The pictures of those who own repositories.
+    pub fn load_owners(&self) -> io::Result<Option<Owners>> {
+        self.read(&self.root.join(OWNERS_FILE))
+    }
+
+    pub fn save_owners(&self, owners: &Owners) -> io::Result<()> {
+        self.write(self.root.join(OWNERS_FILE), owners)
     }
 
     /// `offset_at` is how far local time is ahead of UTC. A file of the first version stays beside

@@ -48,6 +48,9 @@ pub(crate) fn show(shown: Shown) -> bool {
     if shown.part == Part::Unknown {
         return true;
     }
+    if shown.part == Part::Icons {
+        return crate::swift_ui::show_icons(shown.body.get());
+    }
     let view = VIEWS.with_borrow(|views| Some(views.get(&shown.part)?.view.clone()));
     if let Some(view) = view {
         crate::swift_ui::update(&view, shown.body.get())

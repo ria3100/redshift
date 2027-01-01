@@ -19,6 +19,7 @@ pub mod errand;
 pub mod find;
 pub mod fold;
 pub mod git;
+pub mod icon;
 pub mod id;
 pub mod launched;
 pub mod limit;

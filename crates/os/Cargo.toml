@@ -11,6 +11,7 @@ libc.workspace = true
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-core-foundation = { workspace = true, default-features = false, features = ["std", "block2", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFRunLoop", "CFString", "CFURL"] }
+objc2-core-graphics = { workspace = true, features = ["std", "CGImage"] }
 objc2-image-io.workspace = true
 block2.workspace = true
 

@@ -19,8 +19,8 @@ private let numberWidth: CGFloat = 34
 private let signWidth: CGFloat = 14
 private let lineFill: Double = 0.14
 
-private let monogramSide: CGFloat = 18
-private let monogramRadius: CGFloat = 4
+let monogramSide: CGFloat = 18
+let monogramRadius: CGFloat = 4
 
 private let copiedTime: Duration = .seconds(1.5)
 

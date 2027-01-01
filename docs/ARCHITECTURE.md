@@ -396,6 +396,13 @@ A build that is signed without a certificate is the same only as itself, so an a
 - Nothing starts by itself. The row in the chat and the Session menu offer to go on while nothing else was said, the agent can hear it, and no usage limit asks the same. The agent gets an `Item::App` with `Reason::CutOff`. What it was told while its folder was still being prepared it did not hear; the notice counts that, and it goes with whatever the agent is told next.
 - A turn that only a watch began has the row, but neither the mark nor the offer while the watch is on: that asks again by itself.
 
+## Icons of projects
+
+- A project is shown by an icon of its own, else by the picture that GitHub has of who owns its repository, else by two letters. If two projects or more have the same picture, all of them get letters, as it would tell none from another. `host/src/icon.rs` looks on a thread, one look at a time, at launch, when a project is added, moved or removed, and when the user comes back to the app after 10 minutes or more. `core/icon.rs` has the files that are tried, in their order, and reads which ones a page names; no other files are looked at.
+- Nobody vouches for a repository. A file is read only if it is in the project's folder with all links followed, up to a size, and in a format that icons have. macOS or, for SVG, `resvg` draws it anew as a PNG of at most 64 pixels, and only that goes on. `resvg` is built without fonts and pictures and told to load nothing that an SVG names; an SVG that could take long to draw is left out before that (`icon/svg.rs`).
+- GitHub is asked only for a repository on github.com, only with the name of the owner, and without a login: `/usr/bin/curl` reads no settings of the user. It may send the request on once, to where it has the pictures. An owner is asked about once a day at most, also after a failure. Pictures are kept in `owners.json`, by the hash of the owner's name, until no project needs them.
+- Icons are a part of the screen of their own (`Snapshot::Icons`) and sent when one changes; the list of projects, which is sent often, has only their IDs. `ProjectIcon` draws them.
+
 ## Where sessions work
 
 - A new session gets a worktree with a branch of its own, or works in the project's folder; the choice is open until its first message. Without a repository or a commit it is the project's folder.

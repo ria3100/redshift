@@ -314,6 +314,20 @@ mod tests {
     }
 
     #[test]
+    fn the_usual_address_is_that_of_origin_or_the_only_one() {
+        let (fixture, origin) = Fixture::with_origin();
+        let repository = &fixture.repository;
+        let run = |args: &[&str]| repository.run(args).unwrap();
+        run(&["remote", "add", "other", "git@example.com:o/r"]);
+        assert_eq!(repository.usual_address(), Some(origin));
+        run(&["remote", "remove", "origin"]);
+        let other = Some("git@example.com:o/r".to_owned());
+        assert_eq!(repository.usual_address(), other);
+        run(&["remote", "remove", "other"]);
+        assert_eq!(repository.usual_address(), None);
+    }
+
+    #[test]
     fn new_work_is_compared_with_the_main_branch_at_the_remote() {
         let (fixture, origin) = Fixture::with_origin();
         let repository = &fixture.repository;

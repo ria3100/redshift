@@ -206,6 +206,7 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var monogram: String
+    public var icon: String?
     public var path: String
     public var expanded: Bool
     public var sessions: [SessionItem]
@@ -217,10 +218,11 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
     public var canRemove: Bool
     public var isMissing: Bool
 
-    public init(id: String, name: String, monogram: String, path: String, expanded: Bool, sessions: [SessionItem], inactive: [SessionItem], inactiveExpanded: Bool, archived: [SessionItem], archiveExpanded: Bool, checksWorktrees: Bool, canRemove: Bool, isMissing: Bool) {
+    public init(id: String, name: String, monogram: String, icon: String?, path: String, expanded: Bool, sessions: [SessionItem], inactive: [SessionItem], inactiveExpanded: Bool, archived: [SessionItem], archiveExpanded: Bool, checksWorktrees: Bool, canRemove: Bool, isMissing: Bool) {
         self.id = id
         self.name = name
         self.monogram = monogram
+        self.icon = icon
         self.path = path
         self.expanded = expanded
         self.sessions = sessions
@@ -231,6 +233,24 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
         self.checksWorktrees = checksWorktrees
         self.canRemove = canRemove
         self.isMissing = isMissing
+    }
+}
+
+nonisolated public struct IconsSnapshot: Codable, Hashable, Sendable {
+    public var icons: [IconImage]
+
+    public init(icons: [IconImage]) {
+        self.icons = icons
+    }
+}
+
+nonisolated public struct IconImage: Codable, Hashable, Sendable {
+    public var id: String
+    public var png: String
+
+    public init(id: String, png: String) {
+        self.id = id
+        self.png = png
     }
 }
 

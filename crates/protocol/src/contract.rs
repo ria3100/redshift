@@ -146,6 +146,8 @@ redshift_shape::contract! {
         id: String,
         name: String,
         monogram: String,
+        /// That of [`IconImage`]. Without one the monogram stands for the project.
+        icon: Option<String>,
         /// Abbreviated with a tilde.
         path: String,
         expanded: bool,
@@ -161,6 +163,18 @@ redshift_shape::contract! {
         can_remove: bool,
         /// Its folder is not there, so the user can choose it again.
         is_missing: bool,
+    }
+
+    /// The icons of projects. They are apart from the list, which changes often.
+    struct IconsSnapshot {
+        icons: Vec<IconImage>,
+    }
+
+    struct IconImage {
+        /// Another picture has another one.
+        id: String,
+        /// A small PNG in Base64.
+        png: String,
     }
 
     struct SidebarSnapshot {

@@ -538,6 +538,12 @@ impl Repository {
         Ok(addresses.collect())
     }
 
+    /// The address of `origin`, or else of the only remote.
+    pub fn usual_address(&self) -> Option<String> {
+        let remote = self.usual_remote()?;
+        self.run(&["remote", "get-url", "--", &remote]).ok()
+    }
+
     /// The commit that is checked out.
     pub fn head(&self) -> io::Result<String> {
         self.commit("HEAD")

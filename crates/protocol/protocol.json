@@ -1407,6 +1407,17 @@
         "lines": "[LineItem]"
       }
     },
+    "IconImage": {
+      "fields": {
+        "id": "text",
+        "png": "text"
+      }
+    },
+    "IconsSnapshot": {
+      "fields": {
+        "icons": "[IconImage]"
+      }
+    },
     "Input": {
       "oneOf": {
         "answer": {
@@ -1773,6 +1784,7 @@
         "canRemove": "bool",
         "checksWorktrees": "bool",
         "expanded": "bool",
+        "icon": "text?",
         "id": "text",
         "inactive": "[SessionItem]",
         "inactiveExpanded": "bool",
@@ -2650,6 +2662,9 @@
         },
         "errands": {
           "body": "ErrandsSnapshot"
+        },
+        "icons": {
+          "body": "IconsSnapshot"
         },
         "pull": {
           "body": "PullSnapshot"

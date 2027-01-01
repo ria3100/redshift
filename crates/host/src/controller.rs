@@ -21,6 +21,7 @@ mod draft;
 pub(crate) mod errand;
 mod find;
 pub(crate) mod github;
+mod icons;
 pub(crate) mod limit;
 mod looking;
 pub(crate) mod lost;
@@ -90,6 +91,7 @@ use self::draft::Drafting;
 pub use self::draft::{once_drafts_saved, write};
 use self::errand::Errands;
 use self::github::Github;
+use self::icons::Pictures;
 use self::notices::Notices;
 use self::operation::Operations;
 use self::question::About;
@@ -339,6 +341,7 @@ struct State {
     /// The commands of an agent in a project; empty while they are asked for.
     commands: HashMap<(AgentId, PathBuf), Vec<Command>>,
     agents: Agents,
+    icons: Pictures,
     next_serial: u64,
     bots: Bots,
     /// Sessions with a notification that macOS may still show.
@@ -463,6 +466,7 @@ pub fn load(carry_out: CarryOut) {
     }
     state.tell_if_lost();
     state.note_origins();
+    state.look_for_icons();
     STATE.set(Some(state));
     watch_pull();
     watch::start();
@@ -543,6 +547,7 @@ pub fn activated() {
         state.check_github_to_set_up();
         state.look_at_usage(usage::STALE);
         state.look_at_schedules();
+        state.look_for_icons_again();
         for screen in state.screens.iter_mut() {
             screen.publish_of.clone_from(&screen.selected);
         }
@@ -773,6 +778,7 @@ impl State {
             latest_mains: HashMap::new(),
             commands: HashMap::new(),
             agents,
+            icons: Pictures::default(),
             next_serial: 0,
             bots,
             notified: HashSet::new(),
@@ -1114,6 +1120,7 @@ impl State {
     fn add_project(&mut self, at: ScreenId, folder: &Path) {
         let project = self.workspace.add_project(folder);
         self.note_origins();
+        self.look_for_icons();
         self.new_session(at, Some(&project), None, None);
     }
 
@@ -3197,6 +3204,7 @@ impl State {
         }
         for item in &mut sidebar.projects {
             let group = looking::Group::Project(item.id.clone());
+            item.icon = self.icons.of(&item.id);
             item.checks_worktrees = self.looking.is_told(&group);
             item.can_remove = self.can_remove(&item.id);
             item.is_missing = self.can_choose_folder(screen.id, &item.id);

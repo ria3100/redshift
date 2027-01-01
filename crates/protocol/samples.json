@@ -514,6 +514,12 @@
   "HunkItem": [
     {"context":"a","lines":[{"kind":{"type":"same"},"old":null,"new":null,"text":"a"}]}
   ],
+  "IconImage": [
+    {"id":"a","png":"a"}
+  ],
+  "IconsSnapshot": [
+    {"icons":[{"id":"a","png":"a"}]}
+  ],
   "Input": [
     {"event":{"key":"unidentified","action":"press","modifiers":{"shift":true,"control":true,"option":true,"command":true,"capsLock":true},"text":"a","alone":null,"option":"types"},"type":"key"},
     {"edit":"wordLeft","type":"edit"},
@@ -817,7 +823,7 @@
     {"type":"unclear"}
   ],
   "ProjectItem": [
-    {"id":"a","name":"a","monogram":"a","path":"a","expanded":true,"sessions":[{"id":"a","title":"a","status":{"type":"needsApproval"},"meaning":null,"canMarkUnread":true,"canArchive":true,"canSnooze":true,"waitingFor":null,"question":null,"branch":null,"changedAt":0.5,"snoozedUntil":null,"agent":null,"bot":null,"operation":null,"workers":7,"archived":true,"canDelete":true,"archiveStops":true,"canRename":true,"hasFolder":true,"canReveal":true}],"inactive":[{"id":"a","title":"a","status":{"type":"needsApproval"},"meaning":null,"canMarkUnread":true,"canArchive":true,"canSnooze":true,"waitingFor":null,"question":null,"branch":null,"changedAt":0.5,"snoozedUntil":null,"agent":null,"bot":null,"operation":null,"workers":7,"archived":true,"canDelete":true,"archiveStops":true,"canRename":true,"hasFolder":true,"canReveal":true}],"inactiveExpanded":true,"archived":[{"id":"a","title":"a","status":{"type":"needsApproval"},"meaning":null,"canMarkUnread":true,"canArchive":true,"canSnooze":true,"waitingFor":null,"question":null,"branch":null,"changedAt":0.5,"snoozedUntil":null,"agent":null,"bot":null,"operation":null,"workers":7,"archived":true,"canDelete":true,"archiveStops":true,"canRename":true,"hasFolder":true,"canReveal":true}],"archiveExpanded":true,"checksWorktrees":true,"canRemove":true,"isMissing":true}
+    {"id":"a","name":"a","monogram":"a","icon":"a","path":"a","expanded":true,"sessions":[{"id":"a","title":"a","status":{"type":"needsApproval"},"meaning":null,"canMarkUnread":true,"canArchive":true,"canSnooze":true,"waitingFor":null,"question":null,"branch":null,"changedAt":0.5,"snoozedUntil":null,"agent":null,"bot":null,"operation":null,"workers":7,"archived":true,"canDelete":true,"archiveStops":true,"canRename":true,"hasFolder":true,"canReveal":true}],"inactive":[{"id":"a","title":"a","status":{"type":"needsApproval"},"meaning":null,"canMarkUnread":true,"canArchive":true,"canSnooze":true,"waitingFor":null,"question":null,"branch":null,"changedAt":0.5,"snoozedUntil":null,"agent":null,"bot":null,"operation":null,"workers":7,"archived":true,"canDelete":true,"archiveStops":true,"canRename":true,"hasFolder":true,"canReveal":true}],"inactiveExpanded":true,"archived":[{"id":"a","title":"a","status":{"type":"needsApproval"},"meaning":null,"canMarkUnread":true,"canArchive":true,"canSnooze":true,"waitingFor":null,"question":null,"branch":null,"changedAt":0.5,"snoozedUntil":null,"agent":null,"bot":null,"operation":null,"workers":7,"archived":true,"canDelete":true,"archiveStops":true,"canRename":true,"hasFolder":true,"canReveal":true}],"archiveExpanded":true,"checksWorktrees":true,"canRemove":true,"isMissing":true}
   ],
   "ProjectOption": [
     {"id":"a","name":"a","path":"a","canBeRemoved":true}
@@ -1123,7 +1129,7 @@
     {"type":"schedules"}
   ],
   "SidebarSnapshot": [
-    {"bots":[{"project":null,"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"description":"a","problem":null}],"botsFolder":"a","project":"a","botSheet":{"id":"a","purpose":{"type":"agree"},"project":null,"mark":"a","bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"body":"a","path":"a","files":[],"shown":7,"text":"a","agent":null},"botSaved":{"id":"a","draft":"a","problem":null},"botAgents":[{"id":"a","name":"a","problem":null,"models":[]}],"place":{"type":"sessions"},"scheduleTrouble":true,"schedules":{"onlyBot":null,"items":[],"isLost":true},"scheduleSheet":{"id":"a","item":null,"project":null,"bot":null,"projects":[],"agents":[],"defaultAgent":"a","leastApart":7,"mostApart":7,"refused":null},"scheduleHistory":{"id":"a","item":{"id":"a","name":"a","bot":null,"project":"a","projectName":null,"instruction":"a","place":{"type":"worktree"},"trigger":{"minutes":7,"type":"every"},"agent":"a","agentName":"a","model":null,"effort":null,"mode":{"type":"ask"},"on":true,"isPast":true,"next":null,"isOwed":true,"waitsFor":null,"problem":null,"limitResetsAt":null,"canReview":true,"sessions":7,"canTidy":true,"checksWorktrees":true,"isBusy":true,"last":null},"runs":[]},"projects":[{"id":"a","name":"a","monogram":"a","path":"a","expanded":true,"sessions":[],"inactive":[],"inactiveExpanded":true,"archived":[],"archiveExpanded":true,"checksWorktrees":true,"canRemove":true,"isMissing":true}],"attention":["a"],"selected":"a"}
+    {"bots":[{"project":null,"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"description":"a","problem":null}],"botsFolder":"a","project":"a","botSheet":{"id":"a","purpose":{"type":"agree"},"project":null,"mark":"a","bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"body":"a","path":"a","files":[],"shown":7,"text":"a","agent":null},"botSaved":{"id":"a","draft":"a","problem":null},"botAgents":[{"id":"a","name":"a","problem":null,"models":[]}],"place":{"type":"sessions"},"scheduleTrouble":true,"schedules":{"onlyBot":null,"items":[],"isLost":true},"scheduleSheet":{"id":"a","item":null,"project":null,"bot":null,"projects":[],"agents":[],"defaultAgent":"a","leastApart":7,"mostApart":7,"refused":null},"scheduleHistory":{"id":"a","item":{"id":"a","name":"a","bot":null,"project":"a","projectName":null,"instruction":"a","place":{"type":"worktree"},"trigger":{"minutes":7,"type":"every"},"agent":"a","agentName":"a","model":null,"effort":null,"mode":{"type":"ask"},"on":true,"isPast":true,"next":null,"isOwed":true,"waitsFor":null,"problem":null,"limitResetsAt":null,"canReview":true,"sessions":7,"canTidy":true,"checksWorktrees":true,"isBusy":true,"last":null},"runs":[]},"projects":[{"id":"a","name":"a","monogram":"a","icon":null,"path":"a","expanded":true,"sessions":[],"inactive":[],"inactiveExpanded":true,"archived":[],"archiveExpanded":true,"checksWorktrees":true,"canRemove":true,"isMissing":true}],"attention":["a"],"selected":"a"}
   ],
   "Sight": [
     {"isActive":true,"inView":true}
@@ -1137,6 +1143,7 @@
     {"why":{"type":"running"},"times":7}
   ],
   "Snapshot": [
+    {"body":{"icons":[]},"type":"icons"},
     {"body":{"bots":[],"botsFolder":"a","project":null,"botSheet":null,"botSaved":null,"botAgents":[],"place":{"type":"sessions"},"scheduleTrouble":true,"schedules":null,"scheduleSheet":null,"scheduleHistory":null,"projects":[],"attention":[],"selected":null},"type":"sidebar"},
     {"body":{"hasProjects":true,"agents":[],"session":null,"keep":7,"grows":null,"rows":[],"keepEnd":7,"earlier":7,"find":null,"approvals":[],"inquiries":[],"workingSince":null,"othersWaiting":7,"comments":7,"attachments":[],"completion":null,"branches":null,"queue":[],"queueState":{"type":"goes"},"progress":{"type":"agent"},"panels":{"sidebar":true,"beside":null,"terminal":true},"memory":null,"commands":null,"redo":null,"unfinished":null,"asksToGoOn":true,"takesMessage":true,"canSendQueued":true,"stop":null,"departure":null,"hearsWhileAsking":true,"isRecalled":true,"unsaved":null},"type":"chat"},
     {"body":{"session":null,"scope":{"type":"uncommitted"},"base":null,"lastTurn":null,"state":{"type":"noSession"},"files":[],"comments":[]},"type":"changes"},
@@ -1210,7 +1217,7 @@
     {"type":"ping"},
     {"revision":"a","type":"kept"},
     {"session":"a","writing":{"text":"a","mentions":[],"type":"message"},"revision":"a","heard":"a","goesOn":true,"type":"draft"},
-    {"number":7,"snapshots":[{"body":{"bots":[],"botsFolder":"a","project":null,"botSheet":null,"botSaved":null,"botAgents":[],"place":{"type":"sessions"},"scheduleTrouble":true,"schedules":null,"scheduleSheet":null,"scheduleHistory":null,"projects":[],"attention":[],"selected":null},"type":"sidebar"}],"type":"show"},
+    {"number":7,"snapshots":[{"body":{"icons":[]},"type":"icons"}],"type":"show"},
     {"id":"a","question":{"title":"a","message":"a","type":"notice"},"type":"ask"},
     {"url":"a","type":"openUrl"},
     {"type":"openLoginItems"},

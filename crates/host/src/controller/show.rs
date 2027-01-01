@@ -36,6 +36,8 @@ const SOME: Amount = Amount {
 
 /// What the parts of a screen show.
 struct Sent {
+    /// The number of the icons.
+    icons: u64,
     sidebar: SidebarSnapshot,
     /// With all rows, as the next one.
     chat: ChatSnapshot,
@@ -410,6 +412,7 @@ impl State {
     pub(super) fn refresh_sidebars(&mut self) {
         for at in self.screens.ids() {
             if self.may_send(at) {
+                self.refresh_icons(at);
                 self.refresh_sidebar(at);
                 self.send_added(at);
             }
@@ -437,6 +440,7 @@ impl State {
             return self.send_whole(at);
         }
         self.refresh_drafts(at);
+        self.refresh_icons(at);
         self.refresh_sidebar(at);
         self.refresh_menus(at);
         self.refresh_settings(at);
@@ -463,6 +467,7 @@ impl State {
     fn send_whole(&mut self, at: ScreenId) {
         let made = self.made_for(at, |screen| {
             let sent = Sent {
+                icons: self.icons.number(),
                 sidebar: self.sidebar(screen),
                 chat: self.chat(screen),
                 errands: self.errands_shown(screen),
@@ -485,6 +490,9 @@ impl State {
             .clone()
             .map(|body| Snapshot::Settings { body });
         let parts = [
+            Snapshot::Icons {
+                body: self.icons.snapshot(),
+            },
             Snapshot::Sidebar {
                 body: Box::new(sent.sidebar.clone()),
             },
@@ -527,6 +535,17 @@ impl State {
     /// To put something new in the place of what the screen was sent.
     fn sent(&mut self, at: ScreenId) -> Option<&mut Sent> {
         self.screens.get_mut(at)?.feed.sent.as_deref_mut()
+    }
+
+    fn refresh_icons(&mut self, at: ScreenId) {
+        let number = self.icons.number();
+        if let Some(sent) = self.sent(at)
+            && sent.icons != number
+        {
+            sent.icons = number;
+            let body = self.icons.snapshot();
+            self.add(at, Snapshot::Icons { body });
+        }
     }
 
     fn refresh_sidebar(&mut self, at: ScreenId) {
@@ -745,6 +764,8 @@ mod tests {
     use redshift_protocol::message::{Part, Question, Refusal, Shown};
 
     const AT: ScreenId = ScreenId::WINDOW;
+    /// How many parts a screen has without the settings.
+    const PARTS: usize = 7;
 
     fn said(id: u32, text: &str) -> ChatRow {
         ChatRow::Assistant {
@@ -1334,19 +1355,22 @@ mod tests {
         lost(AT);
         let all = on(|state| take(state, AT));
         assert_eq!(titles(&all), ["one"]);
-        assert_eq!(snapshots(&all).count(), 6, "every part: {all:?}");
+        assert_eq!(snapshots(&all).count(), PARTS, "every part: {all:?}");
         assert!(matches!(all.last(), Some(ToScreen::Ask { .. })), "{all:?}");
         lost(AT);
         assert_eq!(on(|state| take(state, AT)), [], "it would go on so");
         on(|state| rename(state, "two"));
         let all = on(|state| take(state, AT));
-        assert_eq!((titles(&all), snapshots(&all).count()), (vec!["two"], 6));
+        assert_eq!(
+            (titles(&all), snapshots(&all).count()),
+            (vec!["two"], PARTS)
+        );
         shown(AT, *numbers(&all).last().unwrap());
         on(|state| rename(state, "three"));
         lost(AT);
         let again = on(|state| take(state, AT));
         assert_eq!(titles(&again), ["three", "three"]);
-        assert_eq!(snapshots(&again).count(), 2 + 6);
+        assert_eq!(snapshots(&again).count(), 2 + PARTS);
         // The screen says so of the one before.
         shown(AT, numbers(&again)[0]);
         lost(AT);
@@ -1364,7 +1388,10 @@ mod tests {
         assert_eq!(on(|state| take(state, AT)), []);
         open_screen(AT, "ja-JP");
         let all = on(|state| take(state, AT));
-        assert_eq!((titles(&all), snapshots(&all).count()), (vec!["one"], 6));
+        assert_eq!(
+            (titles(&all), snapshots(&all).count()),
+            (vec!["one"], PARTS)
+        );
         assert!(matches!(all.last(), Some(ToScreen::Ask { .. })), "{all:?}");
         assert_eq!(on(|state| state.screens.get(AT).unwrap().language), "ja");
     }
@@ -1395,6 +1422,7 @@ mod tests {
             }
         }
         let expected = [
+            Part::Icons,
             Part::Sidebar,
             Part::Chat,
             Part::Changes,

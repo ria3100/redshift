@@ -210,6 +210,7 @@ mod ffi {
         ) -> *mut c_void;
         pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize) -> bool;
         pub(super) fn redshift_ui_show_connection(is_open: bool, is_missing: bool, silence: u8);
+        pub(super) fn redshift_ui_show_icons(json: *const u8, len: usize) -> bool;
         pub(super) fn redshift_ui_show_not_done(json: *const u8, len: usize);
         pub(super) fn redshift_ui_set_notifications_blocked(on: bool);
         pub(super) fn redshift_ui_show_draft(
@@ -261,6 +262,12 @@ pub(crate) fn show_connection(state: redshift_screen::connection::State) {
     let silence = state.silence as u8;
     // SAFETY: Takes values and is called on the main thread, where the queue runs.
     unsafe { ffi::redshift_ui_show_connection(state.is_open, state.is_missing, silence) };
+}
+
+/// Has all views draw these icons of projects. Returns whether they could be read.
+pub(crate) fn show_icons(json: &str) -> bool {
+    // SAFETY: `json` outlives the call, which is on the main thread, where the queue runs.
+    unsafe { ffi::redshift_ui_show_icons(json.as_ptr(), json.len()) }
 }
 
 /// Why the last thing that the user did does not come about.
@@ -401,7 +408,7 @@ impl SwiftView {
             Part::Errands => ffi::redshift_ui_errands_view,
             Part::Pull => ffi::redshift_ui_pull_view,
             Part::Settings => ffi::redshift_ui_settings_view,
-            Part::Unknown => return None,
+            Part::Icons | Part::Unknown => return None,
         };
         Self::make(constructor, json, handler)
     }

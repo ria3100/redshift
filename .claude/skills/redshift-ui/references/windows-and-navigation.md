@@ -114,6 +114,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   A small spinner after the chevron, "Checking worktrees", stands there while the question about removing the project takes
   longer than usual; Remove Project… and the project in File > Remove Project are off meanwhile. A schedule whose sessions are to be deleted shows the same after its
   bot's name and in its editor.
+- **What stands for a project** is `ProjectIcon(id:monogram:)`: its icon, or two letters (`Monogram`) without one, 18pt with
+  a corner radius of 4pt in both cases. VoiceOver skips it, as the name is beside it.
 - **Session rows** have two lines: the project's monogram, the title (14pt) and a dot for the state; then its word, the branch, the
   age and, at the right, the bot or the agent that works in it. Claude Code is the usual one and is not named, nor in the
   tooltip, so the branch has the room. While an approval or a question waits, what it asks replaces the branch. The title is semibold while there is something to look at.

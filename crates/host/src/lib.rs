@@ -46,6 +46,7 @@ mod display;
 mod error_log;
 mod exchange;
 mod github;
+mod icon;
 mod input;
 mod leftovers;
 mod line;
