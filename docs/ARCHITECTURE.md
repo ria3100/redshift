@@ -317,7 +317,7 @@ A build that is signed without a certificate is the same only as itself, so an a
   - "Accept edits" (`Accepts::Sandboxed`): edits and commands go without asking in a sandbox that writes to the session's folder only and has no network. It asks to leave that, and to write to `.git`, so also for a commit.
   - "Auto": the same sandbox, but Codex's own reviewer answers.
   - "Full access": no sandbox and no questions. Only tools of MCP servers can still ask, and the app consents.
-- Before the first turn it is opened with the strictest sandbox, and not used if it says that it has looser rules than asked for, which settings of an organization can cause.
+- A new conversation opens with a sandbox that can only read, in every mode, and the first turn brings that of the mode: if it could write as it opens, Codex would mark the project as trusted in the user's `config.toml`. One that goes on or is copied opens with full access if that is its mode, as Codex can go on by itself with it, and can only read otherwise. None is used if it says that it has looser rules than asked for, which settings of an organization can cause.
 - "For this session" means the same command, which Codex remembers itself, or edits in the session's folder outside `.git`, `.codex`, `.agents` and `.aws`, which the app allows itself. A request that cannot be shown for what it is is refused.
 - A message during a turn goes into it (`turn/steer`). One that comes too late begins the next turn.
 - A command is shown without the shell that Codex runs it in, if it is certain what the shell was given (`codex/shell.rs`). An approval shows all of it. Tools have the names that Claude Code gives its own; an item of an unknown kind has no row.

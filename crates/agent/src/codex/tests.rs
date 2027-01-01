@@ -199,35 +199,21 @@ fn each_mode_has_its_rules() {
         "sandbox_approval": false, "skill_approval": false,
     } });
     // What asks less in one of these lets Codex do more without the user.
-    for (mode, opening, approval, reviewer, sandbox) in [
-        (
-            Mode::Ask,
-            "read-only",
-            json!("untrusted"),
-            "user",
-            "readOnly",
-        ),
+    for (mode, approval, reviewer, sandbox) in [
+        (Mode::Ask, json!("untrusted"), "user", "readOnly"),
         (
             Mode::AcceptEdits,
-            "read-only",
             json!("on-request"),
             "user",
             "workspaceWrite",
         ),
         (
             Mode::Auto,
-            "read-only",
             json!("on-request"),
             "auto_review",
             "workspaceWrite",
         ),
-        (
-            Mode::Full,
-            "danger-full-access",
-            full,
-            "user",
-            "dangerFullAccess",
-        ),
+        (Mode::Full, full, "user", "dangerFullAccess"),
     ] {
         let mut talk = Talk::new(&launch(mode), &host());
         talk.prompt(None, "Go", &[]);
@@ -237,7 +223,7 @@ fn each_mode_has_its_rules() {
             request.unwrap()["params"].clone()
         };
         let start = params("thread/start");
-        assert_eq!(start["sandbox"], opening, "{mode:?}");
+        assert_eq!(start["sandbox"], "read-only", "{mode:?}");
         let turn = params("turn/start");
         assert_eq!(
             turn["sandboxPolicy"],
@@ -247,6 +233,31 @@ fn each_mode_has_its_rules() {
         for params in [start, turn] {
             assert_eq!(params["approvalPolicy"], approval, "{mode:?}");
             assert_eq!(params["approvalsReviewer"], reviewer, "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn a_conversation_that_is_not_new_opens_with_the_sandbox_of_its_mode() {
+    for mode in Mode::ALL {
+        let resumed = Launch {
+            conversation: Some("t".into()),
+            resume: true,
+            ..launch(mode)
+        };
+        let copied = Launch {
+            cut: Some(cut()),
+            ..launch(mode)
+        };
+        let expected = if mode == Mode::Full {
+            "danger-full-access"
+        } else {
+            "read-only"
+        };
+        for (launch, opens) in [(resumed, "thread/resume"), (copied, "thread/fork")] {
+            let (all, _) = open(&mut Talk::new(&launch, &host()));
+            let params = method(&all, opens).unwrap();
+            assert_eq!(params["sandbox"], expected, "{opens}: {mode:?}");
         }
     }
 }

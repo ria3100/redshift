@@ -45,6 +45,9 @@ const ALLOWANCE_LIMIT: Duration = Duration::from_secs(10);
 const TOOL_TIMEOUT: u32 = 24 * 60 * 60;
 /// Models that it tells at once.
 const PAGE: u32 = 100;
+/// The sandbox of a new conversation until its first turn, as the agent does nothing before that. If
+/// it could write, Codex would mark the project as trusted in the user's settings.
+const NEW: &str = "read-only";
 /// Folders of a project whose files can make it run commands or change what it may do.
 const SETTINGS: &[&str] = &[".codex", ".agents", ".aws"];
 
@@ -475,11 +478,12 @@ impl Talk {
             Purpose::Look(_) | Purpose::Allowance => return,
         };
         let rules = rules(mode);
+        let is_new = self.cut().is_none() && self.resumes().is_none();
         let mut params = json!({
             "cwd": host.folder,
             "approvalPolicy": rules.approval,
             "approvalsReviewer": rules.reviewer,
-            "sandbox": rules.opening,
+            "sandbox": if is_new { NEW } else { rules.opening },
         });
         if let Some(model) = model {
             params["model"] = json!(model);

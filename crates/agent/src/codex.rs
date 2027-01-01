@@ -250,9 +250,9 @@ struct Rules {
     /// Who answers. Codex may choose the reviewer itself if this is not said.
     reviewer: &'static str,
     sandbox: &'static str,
-    /// The sandbox until the first turn, in the words for that. Only a turn takes a sandbox that
-    /// leaves out the user's own settings of it, and Codex can go on by itself with a conversation
-    /// that it opens.
+    /// The sandbox until the first turn of a conversation that goes on or is copied, in the words
+    /// for that. Only a turn takes a sandbox that leaves out the user's own settings of it, and Codex
+    /// can go on by itself with a conversation that it opens.
     opening: &'static str,
 }
 
