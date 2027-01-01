@@ -10,7 +10,7 @@ use redshift_core::workspace::{Activity, Session};
 
 use super::screen::Screen;
 use super::{State, now};
-use crate::snapshot::{activity_of, can_resume_watch};
+use crate::snapshot::{activity_of, can_resume_watch, setup};
 use redshift_protocol::contract::{LimitState, SidebarPlace};
 use redshift_protocol::message::{Menus, Operation, Selected};
 
@@ -40,6 +40,8 @@ impl State {
         let watch = self.watch(id);
         let (operations, obstacle) = self.operation_items(id);
         let queue = session.queue_state(now());
+        let is_repository = (self.workspace.project(&session.project))
+            .is_some_and(|project| self.branches.contains_key(&project.path));
         Selected {
             session: id.to_owned(),
             project: session.project.clone(),
@@ -86,6 +88,73 @@ impl State {
             steps: (self.steps(session).1.into_iter())
                 .filter_map(|item| item.obstacle.is_none().then_some(item.step))
                 .collect(),
+            setup: Some(setup(session, is_repository, &self.agents, live)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use redshift_protocol::contract::{Action, AgentMode};
+    use redshift_protocol::message::Setup;
+
+    use super::super::screen::ScreenId;
+    use super::super::testing::with_sessions;
+
+    const AT: ScreenId = ScreenId::WINDOW;
+
+    #[test]
+    fn the_menus_offer_what_is_below_the_message_field() {
+        let (state, folder) = with_sessions();
+        let screen = state.screens.get(AT).unwrap();
+        let below = state.chat(screen).session.unwrap();
+        let setup = state.menus(screen).selected.unwrap().setup.unwrap();
+        let names = |setup: &Setup| -> Vec<String> {
+            setup.models.iter().map(|it| it.name.clone()).collect()
+        };
+        let shown: Vec<String> = below.models.iter().map(|it| it.name.clone()).collect();
+        assert_ne!(shown, Vec::<String>::new());
+        assert_eq!(names(&setup), shown);
+        assert_eq!((setup.mode, setup.modes), (below.mode, below.modes));
+        assert_eq!((setup.agent, setup.model), (below.agent_id, below.model));
+        let can_choose = setup.agents.iter().any(|agent| agent.can_be_chosen);
+        assert!(!can_choose || below.can_choose_agent);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_model_and_an_effort_that_are_not_offered_are_not_taken() {
+        let (mut state, folder) = with_sessions();
+        let agent = state.workspace.session("a").unwrap().agent.clone();
+        let effort = |id: &str| redshift_core::agent::Effort {
+            id: id.into(),
+            name: id.into(),
+        };
+        let offers = state.agents.offers.entry(agent).or_default();
+        offers.set_efforts(Some("opus"), vec![effort("low")]);
+        let mut choose = |model: Option<&str>, effort: Option<&str>| {
+            let (model, effort) = (model.map(str::to_owned), effort.map(str::to_owned));
+            let session = || "a".to_owned();
+            if model.is_some() {
+                let session = session();
+                state.set_up(Action::SetModel { session, model });
+            }
+            let session = session();
+            state.set_up(Action::SetEffort { session, effort });
+            let entry = state.workspace.session("a").unwrap();
+            (entry.model.clone(), entry.effort.clone())
+        };
+        let of =
+            |model: &str, effort: Option<&str>| (Some(model.to_owned()), effort.map(str::to_owned));
+        assert_eq!(choose(Some("opus"), Some("low")), of("opus", Some("low")));
+        assert_eq!(choose(Some("other"), Some("much")), of("opus", Some("low")));
+        assert_eq!(choose(None, None), of("opus", None));
+        state.set_up(Action::SetMode {
+            session: "a".into(),
+            mode: AgentMode::Full,
+        });
+        let mode = state.workspace.session("a").unwrap().mode;
+        assert_eq!(crate::snapshot::agent_mode(mode), AgentMode::Full);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

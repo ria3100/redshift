@@ -12,10 +12,9 @@ use objc2::{MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, s
 use objc2_app_kit::{
     NSAnimatablePropertyContainer as _, NSApplication, NSApplicationDelegate,
     NSApplicationTerminateReply, NSBackingStoreType, NSColor, NSControlStateValueOff,
-    NSControlStateValueOn, NSMenu, NSMenuDelegate, NSMenuDidAddItemNotification,
-    NSMenuDidChangeItemNotification, NSMenuItem, NSSplitView, NSSplitViewController,
-    NSSplitViewItem, NSView, NSViewController, NSWindow, NSWindowDelegate, NSWindowStyleMask,
-    NSWindowTitleVisibility, NSWorkspace,
+    NSControlStateValueOn, NSMenuDidAddItemNotification, NSMenuDidChangeItemNotification,
+    NSMenuItem, NSSplitView, NSSplitViewController, NSSplitViewItem, NSView, NSViewController,
+    NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
@@ -31,7 +30,7 @@ use redshift_screen::connection;
 use redshift_screen::leaving::{self, How, Reply};
 use redshift_screen::menus::Command;
 
-use crate::cocoa::{fill, keep_tab_order, keep_when_closed, menu_item};
+use crate::cocoa::{fill, keep_tab_order, keep_when_closed};
 use crate::swift_ui::Finding;
 use crate::views::Views;
 use crate::window_glass::WindowGlass;
@@ -189,25 +188,6 @@ define_class!(
         #[unsafe(method(windowDidResignMain:))]
         fn window_did_resign_main(&self, _notification: &NSNotification) {
             refresh_window_glass();
-        }
-    }
-
-    unsafe impl NSMenuDelegate for AppDelegate {
-        /// Lists the operations of the selected session's project.
-        #[unsafe(method(menuNeedsUpdate:))]
-        fn menu_needs_update(&self, menu: &NSMenu) {
-            menu.removeAllItems();
-            let operations = run::with(|app| {
-                let selected = app.menus().selected.as_ref();
-                selected.map_or_default(|selected| selected.operations.clone())
-            });
-            for operation in operations {
-                let action = Some(sel!(runOperation:));
-                let item = menu_item(self.mtm(), &operation.name, action, "");
-                // SAFETY: The item keeps the string, which is taken for one when it is chosen.
-                unsafe { item.setRepresentedObject(Some(&NSString::from_str(&operation.id))) };
-                menu.addItem(&item);
-            }
         }
     }
 
@@ -490,8 +470,8 @@ define_class!(
             choose(self.mtm(), item);
         }
 
-        #[unsafe(method(runOperation:))]
-        fn run_operation(&self, item: Option<&AnyObject>) {
+        #[unsafe(method(chooseListed:))]
+        fn choose_listed(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);
         }
 

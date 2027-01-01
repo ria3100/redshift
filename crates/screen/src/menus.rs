@@ -7,8 +7,11 @@
 use std::time::Instant;
 
 use redshift_i18n::tr;
-use redshift_protocol::contract::{Action, Decision, LimitOffer, SidebarPlace, SnoozeUntil, Step};
-use redshift_protocol::message::{Menus, Selected};
+use redshift_protocol::contract::{
+    Action, AgentMode, Decision, DelegationChoice, LimitOffer, SessionPlace, SidebarPlace,
+    SnoozeUntil, Step,
+};
+use redshift_protocol::message::{Menus, Selected, Setup};
 
 use crate::guard::{Guard, Target};
 
@@ -69,6 +72,154 @@ pub enum Command {
     NewTerminal,
     StopOperations,
     EditCommands,
+    /// How the session works.
+    Choose(Choice),
+}
+
+/// One of a [`List`]. The IDs are those of the host.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Choice {
+    Agent(String),
+    /// `None` is the default.
+    Model(Option<String>),
+    /// `None` is the default.
+    Effort(Option<String>),
+    Mode(AgentMode),
+    Delegation(DelegationChoice),
+    NewWorktree,
+    /// Opens the list of branches that a worktree can start from.
+    StartBranch,
+    ProjectFolder,
+}
+
+/// A menu whose items depend on the selected session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum List {
+    Operations,
+    Agents,
+    Models,
+    Efforts,
+    Modes,
+    Delegation,
+    Places,
+}
+
+/// The items of `list` now, by their titles.
+pub fn listed(list: List, menus: &Menus) -> Vec<(String, Command)> {
+    let Some(selected) = &menus.selected else {
+        return Vec::new();
+    };
+    if list == List::Operations {
+        let operations = selected.operations.iter();
+        return operations
+            .map(|it| (it.name.clone(), Command::RunOperation(it.id.clone())))
+            .collect();
+    }
+    let choices = selected.setup.as_ref().map(|setup| choices(list, setup));
+    let choices = choices.unwrap_or_default().into_iter();
+    choices
+        .map(|(title, choice)| (title, Command::Choose(choice)))
+        .collect()
+}
+
+fn choices(list: List, setup: &Setup) -> Vec<(String, Choice)> {
+    match list {
+        List::Operations => Vec::new(),
+        List::Agents => (setup.agents.iter())
+            .map(|agent| (agent.name.clone(), Choice::Agent(agent.id.clone())))
+            .collect(),
+        List::Models if !setup.can_go_on => Vec::new(),
+        List::Models => {
+            let models = (setup.models.iter())
+                .map(|model| (model.name.clone(), Choice::Model(Some(model.id.clone()))));
+            let default = (tr!("model-default"), Choice::Model(None));
+            std::iter::once(default).chain(models).collect()
+        }
+        List::Efforts if setup.efforts.is_empty() => Vec::new(),
+        List::Efforts => {
+            let efforts = (setup.efforts.iter())
+                .map(|effort| (effort.name.clone(), Choice::Effort(Some(effort.id.clone()))));
+            let default = (tr!("effort-default"), Choice::Effort(None));
+            std::iter::once(default).chain(efforts).collect()
+        }
+        List::Modes => (setup.modes.iter())
+            .map(|mode| (mode_title(mode), Choice::Mode(mode.clone())))
+            .collect(),
+        List::Delegation if setup.delegation.is_none() => Vec::new(),
+        List::Delegation => vec![
+            (
+                tr!("delegation-off"),
+                Choice::Delegation(DelegationChoice::Off),
+            ),
+            (
+                tr!("delegation-auto"),
+                Choice::Delegation(DelegationChoice::Auto),
+            ),
+            (
+                tr!("delegation-always"),
+                Choice::Delegation(DelegationChoice::Always),
+            ),
+        ],
+        List::Places => vec![
+            (tr!("place-worktree"), Choice::NewWorktree),
+            (tr!("place-branch-choose"), Choice::StartBranch),
+            (tr!("place-folder"), Choice::ProjectFolder),
+        ],
+    }
+}
+
+fn mode_title(mode: &AgentMode) -> String {
+    match mode {
+        AgentMode::Ask => tr!("mode-ask"),
+        AgentMode::AcceptEdits => tr!("mode-edits"),
+        AgentMode::Auto => tr!("mode-auto"),
+        AgentMode::Full => tr!("mode-full"),
+    }
+}
+
+impl Choice {
+    fn item(&self, setup: &Setup) -> Item {
+        let (can, is_on) = match self {
+            Self::Agent(id) => {
+                let mut agents = setup.agents.iter();
+                let can = agents.any(|agent| agent.id == *id && agent.can_be_chosen);
+                (can, setup.agent == *id)
+            }
+            Self::Model(id) => (setup.can_go_on, setup.model == *id),
+            Self::Effort(id) => (!setup.efforts.is_empty(), setup.effort == *id),
+            Self::Mode(mode) => (setup.modes.contains(mode), setup.mode == *mode),
+            Self::Delegation(choice) => {
+                let current = setup.delegation.as_ref();
+                let can = current.is_some() && setup.can_choose_delegation;
+                (can, current == Some(choice))
+            }
+            Self::NewWorktree => (setup.can_choose_place, setup.place != SessionPlace::Folder),
+            Self::StartBranch => return Item::enabled(setup.can_choose_place),
+            Self::ProjectFolder => (setup.can_choose_place, setup.place == SessionPlace::Folder),
+        };
+        Item::enabled(can).marked(is_on)
+    }
+
+    fn action(&self, session: String) -> Action {
+        match self.clone() {
+            Self::Agent(agent) => Action::SetAgent { session, agent },
+            Self::Model(model) => Action::SetModel { session, model },
+            Self::Effort(effort) => Action::SetEffort { session, effort },
+            Self::Mode(mode) => Action::SetMode { session, mode },
+            Self::Delegation(delegation) => Action::SetDelegation {
+                session,
+                delegation,
+            },
+            Self::NewWorktree | Self::ProjectFolder => Action::SetPlace {
+                session,
+                in_folder: *self == Self::ProjectFolder,
+            },
+            Self::StartBranch => Action::ListBranches {
+                session,
+                query: Some(String::new()),
+            },
+        }
+    }
 }
 
 /// What a menu item is to be like. `None` leaves it as it is.
@@ -208,6 +359,10 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         }
         Command::RunOperation(_) | Command::NewTerminal => selected.can_run,
         Command::StopOperations => !selected.runs.is_empty(),
+        Command::Choose(choice) => {
+            let setup = selected.setup.as_ref();
+            return setup.map_or_else(Item::default, |setup| choice.item(setup));
+        }
     };
     Item::enabled(is_enabled)
 }
@@ -280,6 +435,7 @@ impl Command {
                 | Self::RunOperation(_)
                 | Self::NewTerminal
                 | Self::EditCommands
+                | Self::Choose(Choice::StartBranch)
         )
     }
 
@@ -386,6 +542,7 @@ impl Command {
             Self::EditCommands => Action::EditCommands {
                 project: selected.project.clone(),
             },
+            Self::Choose(choice) => choice.action(session),
             // The window does these, or `actions` did.
             Self::OpenLicenses
             | Self::OpenSettings
@@ -417,8 +574,8 @@ impl Command {
 mod tests {
     use std::time::Duration;
 
-    use redshift_protocol::contract::ApprovalKey;
-    use redshift_protocol::message::Operation;
+    use redshift_protocol::contract::{ApprovalKey, EffortItem, ModelItem};
+    use redshift_protocol::message::{AgentOption, Operation};
     use serde_json::json;
 
     use super::*;
@@ -1019,5 +1176,221 @@ mod tests {
             Command::NextSession,
         ];
         assert_eq!(others, expected);
+    }
+
+    fn setup() -> Setup {
+        let named = |name: &str| (name.to_lowercase(), name.to_owned());
+        let model = |name| {
+            let (id, name) = named(name);
+            ModelItem { id, name }
+        };
+        let effort = |name| {
+            let (id, name) = named(name);
+            EffortItem { id, name }
+        };
+        let agent = |name, can_be_chosen| {
+            let (id, name) = named(name);
+            AgentOption {
+                id,
+                name,
+                can_be_chosen,
+            }
+        };
+        Setup {
+            agent: "one".into(),
+            agents: vec![
+                agent("One", true),
+                agent("Two", true),
+                agent("Three", false),
+            ],
+            can_go_on: true,
+            model: Some("small".into()),
+            models: vec![model("Small"), model("Large")],
+            effort: None,
+            efforts: vec![effort("Low"), effort("High")],
+            mode: AgentMode::Auto,
+            modes: vec![AgentMode::Ask, AgentMode::Auto, AgentMode::Full],
+            delegation: Some(DelegationChoice::Auto),
+            can_choose_delegation: true,
+            place: SessionPlace::NewWorktree,
+            can_choose_place: true,
+        }
+    }
+
+    const CHOICES: [List; 6] = [
+        List::Agents,
+        List::Models,
+        List::Efforts,
+        List::Modes,
+        List::Delegation,
+        List::Places,
+    ];
+
+    /// The titles of a list, with `*` for the mark and in brackets if they cannot be chosen.
+    fn shown(list: List, change: impl FnOnce(&mut Setup)) -> Vec<String> {
+        let mut setup = setup();
+        change(&mut setup);
+        let trial = Trial::with(|it| it.setup = Some(setup));
+        let listed = listed(list, &trial.menus).into_iter();
+        listed
+            .map(|(title, command)| {
+                let item = trial.item(&command);
+                assert_eq!(item.title, None, "it would replace {title}");
+                let mark = if item.is_on == Some(true) { "*" } else { "" };
+                if item.is_enabled {
+                    format!("{mark}{title}")
+                } else {
+                    format!("({mark}{title})")
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lists_have_what_can_be_chosen_with_a_mark_at_what_is() {
+        type Case = (List, fn(&mut Setup), &'static [&'static str]);
+        let cases: [Case; 16] = [
+            (List::Agents, |_| {}, &["*One", "Two", "(Three)"]),
+            (List::Models, |_| {}, &["Default", "*Small", "Large"]),
+            (
+                List::Models,
+                |it| it.model = None,
+                &["*Default", "Small", "Large"],
+            ),
+            (List::Models, |it| it.models.clear(), &["Default"]),
+            (List::Models, |it| it.can_go_on = false, &[]),
+            (List::Efforts, |_| {}, &["*Default Thinking", "Low", "High"]),
+            (
+                List::Efforts,
+                |it| it.effort = Some("high".into()),
+                &["Default Thinking", "Low", "*High"],
+            ),
+            (List::Efforts, |it| it.efforts.clear(), &[]),
+            (
+                List::Modes,
+                |_| {},
+                &["Ask for approval", "*Auto", "Full access"],
+            ),
+            (List::Modes, |it| it.modes.clear(), &[]),
+            (List::Delegation, |_| {}, &["Off", "*When useful", "Always"]),
+            (
+                List::Delegation,
+                |it| it.can_choose_delegation = false,
+                &["(Off)", "(*When useful)", "(Always)"],
+            ),
+            (List::Delegation, |it| it.delegation = None, &[]),
+            (
+                List::Places,
+                |_| {},
+                &["*New worktree", "Choose Starting Branch…", "Project folder"],
+            ),
+            (
+                List::Places,
+                |it| it.place = SessionPlace::Folder,
+                &["New worktree", "Choose Starting Branch…", "*Project folder"],
+            ),
+            (
+                List::Places,
+                |it| (it.place, it.can_choose_place) = (SessionPlace::Worktree, false),
+                &[
+                    "(*New worktree)",
+                    "(Choose Starting Branch…)",
+                    "(Project folder)",
+                ],
+            ),
+        ];
+        for (index, (list, change, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(shown(list, change), expected, "case {index}");
+        }
+    }
+
+    #[test]
+    fn what_is_listed_does_what_it_says_to_the_selected_session() {
+        let trial = Trial::with(|it| {
+            it.session = "s".into();
+            it.operations = operations();
+            it.setup = Some(setup());
+        });
+        let done = |list, at: usize| {
+            let (_, command) = listed(list, &trial.menus).swap_remove(at);
+            let [mut act] = acts(&command, &trial.menus).try_into().unwrap();
+            assert_eq!(
+                act.as_object_mut().unwrap().remove("session"),
+                Some(json!("s"))
+            );
+            act
+        };
+        let cases = [
+            (
+                List::Operations,
+                1,
+                json!({ "type": "runOperation", "operation": "build" }),
+            ),
+            (
+                List::Agents,
+                1,
+                json!({ "type": "setAgent", "agent": "two" }),
+            ),
+            (
+                List::Models,
+                0,
+                json!({ "type": "setModel", "model": null }),
+            ),
+            (
+                List::Models,
+                2,
+                json!({ "type": "setModel", "model": "large" }),
+            ),
+            (
+                List::Efforts,
+                0,
+                json!({ "type": "setEffort", "effort": null }),
+            ),
+            (
+                List::Efforts,
+                1,
+                json!({ "type": "setEffort", "effort": "low" }),
+            ),
+            (
+                List::Modes,
+                2,
+                json!({ "type": "setMode", "mode": { "type": "full" } }),
+            ),
+            (
+                List::Delegation,
+                2,
+                json!({ "type": "setDelegation", "delegation": { "type": "always" } }),
+            ),
+            (
+                List::Places,
+                0,
+                json!({ "type": "setPlace", "inFolder": false }),
+            ),
+            (
+                List::Places,
+                1,
+                json!({ "type": "listBranches", "query": "" }),
+            ),
+            (
+                List::Places,
+                2,
+                json!({ "type": "setPlace", "inFolder": true }),
+            ),
+        ];
+        for (list, at, expected) in cases {
+            assert_eq!(done(list, at), expected);
+        }
+    }
+
+    #[test]
+    fn without_a_session_or_a_connection_nothing_listed_can_be_chosen() {
+        let mut trial = Trial::with(|it| it.setup = Some(setup()));
+        trial.is_closed = true;
+        for list in CHOICES {
+            assert_eq!(listed(list, &Menus::default()), []);
+            for (title, command) in listed(list, &trial.menus) {
+                assert!(!trial.item(&command).is_enabled, "{title}");
+            }
+        }
     }
 }

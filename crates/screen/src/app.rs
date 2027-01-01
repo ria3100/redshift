@@ -15,7 +15,7 @@ use crate::connection::{self, OwnHost, Quits, State, Trouble, User, Who};
 use crate::dialog::Dialog;
 use crate::drafts::Key;
 use crate::leaving::{self, About, Host, How, Leaving, Reply};
-use crate::menus::{self, Answering, Command, Item, Seen};
+use crate::menus::{self, Answering, Command, Item, List, Seen};
 use crate::quitting;
 use crate::screen::Screen;
 use crate::wire::Order;
@@ -352,6 +352,11 @@ impl App {
             is_in_shell,
         };
         menus::item(command, seen)
+    }
+
+    /// The items of `list` in a menu that opens now, by their titles.
+    pub fn listed(&self, list: List) -> Vec<(String, Command)> {
+        menus::listed(list, self.menus())
     }
 
     /// What the user did by choosing `command`. It is told as [`Event::Did`].

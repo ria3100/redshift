@@ -60,6 +60,7 @@ use redshift_protocol::contract::{
     Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
     WorktreeNote,
 };
+use redshift_protocol::message::{AgentOption, Setup};
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
 /// shown rather than hidden.
@@ -715,9 +716,8 @@ fn header(
     live: Option<&Live>,
 ) -> Option<SessionHeader> {
     let agent = redshift_agent::agent(&session.agent);
-    let offers: Option<&Offers> = agents.offers.get(&session.agent);
-    let works = live.is_some_and(|live| live.working_since.is_some());
     let project = workspace.project(&session.project)?;
+    let setup = setup(session, branches.contains_key(&project.path), agents, live);
     Some(SessionHeader {
         id: session.id.clone(),
         title: session.name().to_owned(),
@@ -726,43 +726,28 @@ fn header(
         monogram: monogram(&project.name),
         path: with_tilde(workspace.path_of(session)?),
         branch: branch_of(workspace, session, branches),
-        place: match session.place {
-            Place::Folder => SessionPlace::Folder,
-            Place::NewWorktree => SessionPlace::NewWorktree,
-            Place::Worktree(_) | Place::Cleared(_) => SessionPlace::Worktree,
-        },
-        can_choose_place: !session.has_begun()
-            && !works
-            && session.place.is_open()
-            && branches.contains_key(&project.path),
+        place: setup.place,
+        can_choose_place: setup.can_choose_place,
         latest_main: None,
         starts_at: None,
         agent: agent_name(&session.agent),
-        agent_id: session.agent.clone().into(),
+        agent_id: setup.agent,
         can_choose_agent: can_choose_agent(session, live),
         bot: bot_of(workspace, bots, session),
-        cannot_go_on: agent
-            .is_none()
+        cannot_go_on: (!setup.can_go_on)
             .then(|| tr!("agent-unknown", agent = agent_name(&session.agent))),
-        mode: agent_mode(session.mode),
-        modes: agent.map_or_else(Vec::new, |agent| {
-            let all = agent.abilities().modes.iter();
-            all.copied().map(agent_mode).collect()
-        }),
+        mode: setup.mode,
+        modes: setup.modes,
         accepts: agent.map_or(AcceptedWork::Edits, |agent| {
             accepted(agent.abilities().accepts)
         }),
-        delegation: agent
-            .filter(|agent| can_have_workers(*agent))
-            .map(|_| delegation(session.delegation)),
-        can_choose_delegation: live.is_none_or(Live::can_choose_delegation),
-        model: session.model.clone(),
+        delegation: setup.delegation,
+        can_choose_delegation: setup.can_choose_delegation,
+        model: setup.model,
         model_name: model_name(session, agents, live),
-        models: models(agent, offers),
-        effort: session.effort.clone(),
-        efforts: offers.map_or_else(Vec::new, |offers| {
-            effort_items(offers.efforts_of(session.model.as_deref()))
-        }),
+        models: setup.models,
+        effort: setup.effort,
+        efforts: setup.efforts,
         publish: None,
         watch: None,
         watched_pull: None,
@@ -787,6 +772,55 @@ fn header(
         limit: None,
         is_lost: session.is_lost(),
     })
+}
+
+/// The choices below the message field, which the menu bar has too.
+pub(crate) fn setup(
+    session: &Session,
+    is_repository: bool,
+    agents: &Agents,
+    live: Option<&Live>,
+) -> Setup {
+    let agent = redshift_agent::agent(&session.agent);
+    let offers: Option<&Offers> = agents.offers.get(&session.agent);
+    let works = live.is_some_and(|live| live.working_since.is_some());
+    let can_choose_agent = can_choose_agent(session, live);
+    let items = agent_items(agents, None, session.has_bot()).into_iter();
+    Setup {
+        agent: session.agent.clone().into(),
+        agents: items
+            .map(|item| AgentOption {
+                can_be_chosen: can_choose_agent && !item.needs_setup && item.refusal.is_none(),
+                id: item.id,
+                name: item.name,
+            })
+            .collect(),
+        can_go_on: agent.is_some(),
+        model: session.model.clone(),
+        models: models(agent, offers),
+        effort: session.effort.clone(),
+        efforts: offers.map_or_else(Vec::new, |offers| {
+            effort_items(offers.efforts_of(session.model.as_deref()))
+        }),
+        mode: agent_mode(session.mode),
+        modes: agent.map_or_else(Vec::new, |agent| {
+            let all = agent.abilities().modes.iter();
+            all.copied().map(agent_mode).collect()
+        }),
+        delegation: agent
+            .filter(|agent| can_have_workers(*agent))
+            .map(|_| delegation(session.delegation)),
+        can_choose_delegation: live.is_none_or(Live::can_choose_delegation),
+        place: match session.place {
+            Place::Folder => SessionPlace::Folder,
+            Place::NewWorktree => SessionPlace::NewWorktree,
+            Place::Worktree(_) | Place::Cleared(_) => SessionPlace::Worktree,
+        },
+        can_choose_place: !session.has_begun()
+            && !works
+            && session.place.is_open()
+            && is_repository,
+    }
 }
 
 /// The model as the user chose it, or the default with the one that it turned out to be.

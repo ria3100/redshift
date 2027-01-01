@@ -799,23 +799,8 @@ impl State {
     /// How the session's agent is to work.
     fn set_up(&mut self, action: Action) {
         match action {
-            Action::SetModel { session, model } => {
-                if let Some(live) = self.lives.get_mut(&session) {
-                    live.using = None;
-                    live.exchange.context = None;
-                }
-                if let Some(session) = self.workspace.session_mut(&session) {
-                    let offers = self.agents.offers_of(&session.agent);
-                    session.model = model;
-                    session.effort = (session.effort.take())
-                        .filter(|effort| !offers.lacks_effort(session.model.as_deref(), effort));
-                }
-            }
-            Action::SetEffort { session, effort } => {
-                if let Some(session) = self.workspace.session_mut(&session) {
-                    session.effort = effort;
-                }
-            }
+            Action::SetModel { session, model } => self.set_model(&session, model),
+            Action::SetEffort { session, effort } => self.set_effort(&session, effort),
             Action::SetMode { session, mode } => {
                 self.set_mode(&session, mode.into());
             }
@@ -1206,6 +1191,40 @@ impl State {
             None => entry.comments.push(comment),
         }
         self.screens.mark_changes(session);
+    }
+
+    /// Only one that the agent offers.
+    fn set_model(&mut self, session: &str, model: Option<String>) {
+        let Some(entry) = self.workspace.session_mut(session) else {
+            return;
+        };
+        let offers = self.agents.offers_of(&entry.agent);
+        let is_offered = |id: &String| offers.models.iter().any(|known| known.id == *id);
+        if entry.model == model || !model.as_ref().is_none_or(is_offered) {
+            return;
+        }
+        entry.model = model;
+        entry.effort = (entry.effort.take())
+            .filter(|effort| !offers.lacks_effort(entry.model.as_deref(), effort));
+        if let Some(live) = self.lives.get_mut(session) {
+            live.using = None;
+            live.exchange.context = None;
+        }
+    }
+
+    /// Only one that the model has.
+    fn set_effort(&mut self, session: &str, effort: Option<String>) {
+        let Some(entry) = self.workspace.session_mut(session) else {
+            return;
+        };
+        let offers = self.agents.offers_of(&entry.agent);
+        let offered = offers.efforts_of(entry.model.as_deref());
+        if effort
+            .as_ref()
+            .is_none_or(|id| offered.iter().any(|known| known.id == *id))
+        {
+            entry.effort = effort;
+        }
     }
 
     /// A stricter mode applies at once, also to a working agent.

@@ -36,6 +36,7 @@ menu-stop = 停止
 menu-resume-queue = 保留中のメッセージを再開
 menu-resume-queue-later = 保留中のメッセージをリセット後に再開
 menu-delete-session = セッションを削除…
+menu-nothing-listed = 選べる項目はありません
 menu-view = 表示
 menu-toggle-sidebar = サイドバーを表示／非表示
 menu-toggle-changes = 変更を表示／非表示

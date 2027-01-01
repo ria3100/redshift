@@ -36,6 +36,7 @@ menu-stop = Stop
 menu-resume-queue = Resume Queue
 menu-resume-queue-later = Resume Queue After Reset
 menu-delete-session = Delete Session…
+menu-nothing-listed = Nothing to Choose
 menu-view = View
 menu-toggle-sidebar = Show or Hide Sidebar
 menu-toggle-changes = Show or Hide Changes

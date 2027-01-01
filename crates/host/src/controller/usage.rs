@@ -249,6 +249,9 @@ mod tests {
         state.happened("a", full(850));
         state.set_up(choose());
         assert_eq!(shown(&state), None, "another model has other limits");
+        state.happened("a", full(850));
+        state.set_up(choose());
+        assert_eq!(shown(&state), Some(850), "it is the same");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -275,7 +278,8 @@ mod tests {
         assert_eq!(shown(&state), "Default (Haiku 5.5)");
         state.set_up(set(Some("opus")));
         assert_eq!(shown(&state), "Opus");
-        state.set_up(set(Some("gone")));
+        // The agent offered it before.
+        state.workspace.session_mut("a").unwrap().model = Some("gone".into());
         assert_eq!(shown(&state), "gone");
         std::fs::remove_dir_all(folder).unwrap();
     }

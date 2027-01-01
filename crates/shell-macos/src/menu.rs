@@ -9,17 +9,17 @@ use std::cell::RefCell;
 
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
-use objc2::{MainThreadMarker, MainThreadOnly as _, sel};
+use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSApplication, NSMenu, NSMenuDelegate, NSMenuItem};
-use objc2_foundation::NSString;
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 use redshift_i18n::tr;
 use redshift_protocol::contract::{SnoozeUntil, Step};
-use redshift_screen::menus::Command;
+use redshift_screen::menus::{Command, List};
 
 use crate::app::APP_NAME;
 use crate::cocoa::menu_item;
 use crate::shortcuts::{self, Does, Standard};
-use crate::updates;
+use crate::{run, updates};
 
 thread_local! {
     /// The item of macOS that is hidden, and the key it had.
@@ -27,8 +27,8 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
-/// What the items are for, by the action that each sends. Without those of the list of commands to
-/// run, which name theirs.
+/// What the items are for, by the action that each sends. Without those of a [`List`], which have
+/// theirs with them.
 fn commands() -> [(Sel, Command); 56] {
     [
         (sel!(openSettings:), Command::OpenSettings),
@@ -105,9 +105,9 @@ fn commands() -> [(Sel, Command); 56] {
 /// `None` for an item that macOS answers, or Sparkle.
 pub(crate) fn command_of(item: &NSMenuItem) -> Option<Command> {
     let action = item.action()?;
-    if action == sel!(runOperation:) {
-        let id = item.representedObject()?.downcast::<NSString>().ok()?;
-        return Some(Command::RunOperation(id.to_string()));
+    if action == sel!(chooseListed:) {
+        let listed = item.representedObject()?.downcast::<Listed>().ok()?;
+        return Some(listed.ivars().clone());
     }
     sent_by(action)
 }
@@ -191,16 +191,70 @@ enum Entry {
     Item(String, Sel),
     Line,
     Menu(String, Vec<Self>),
-    /// The list of commands to run.
-    Operations(String),
+    /// Filled each time it opens.
+    List(String, List),
 }
 
-/// `lister` fills the menu of operations each time it opens.
-pub(crate) fn build(
-    mtm: MainThreadMarker,
-    lister: &ProtocolObject<dyn NSMenuDelegate>,
-) -> Retained<NSMenu> {
-    let main = menu(mtm, "", bar(), lister);
+define_class!(
+    /// What an item of a [`List`] is for.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RedshiftListed"]
+    #[ivars = Command]
+    struct Listed;
+);
+
+impl Listed {
+    fn new(mtm: MainThreadMarker, command: Command) -> Retained<Self> {
+        let this = mtm.alloc().set_ivars(command);
+        // SAFETY: `init` of `NSObject` has no preconditions.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+define_class!(
+    /// Fills the menu of a [`List`].
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RedshiftLister"]
+    #[ivars = List]
+    struct Lister;
+
+    unsafe impl NSObjectProtocol for Lister {}
+
+    unsafe impl NSMenuDelegate for Lister {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            fill(self.mtm(), menu, *self.ivars());
+        }
+    }
+);
+
+impl Lister {
+    fn new(mtm: MainThreadMarker, list: List) -> Retained<Self> {
+        let this = mtm.alloc().set_ivars(list);
+        // SAFETY: `init` of `NSObject` has no preconditions.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+fn fill(mtm: MainThreadMarker, menu: &NSMenu, list: List) {
+    menu.removeAllItems();
+    let items = run::listed(list);
+    if items.is_empty() {
+        // Without an action it cannot be chosen.
+        menu.addItem(&menu_item(mtm, &tr!("menu-nothing-listed"), None, ""));
+    }
+    for (title, command) in items {
+        let item = menu_item(mtm, &title, Some(sel!(chooseListed:)), "");
+        // SAFETY: The item keeps the object, which is taken for one of its class when it is chosen.
+        unsafe { item.setRepresentedObject(Some(&Listed::new(mtm, command))) };
+        menu.addItem(&item);
+    }
+}
+
+pub(crate) fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let main = menu(mtm, "", bar());
     let at = |place: isize| main.itemAtIndex(place)?.submenu();
     if let (Some(app), Some(updates)) = (at(0), updates::command(mtm)) {
         app.insertItem_atIndex(&updates, 1);
@@ -210,29 +264,28 @@ pub(crate) fn build(
     main
 }
 
-fn menu(
-    mtm: MainThreadMarker,
-    title: &str,
-    entries: Vec<Entry>,
-    lister: &ProtocolObject<dyn NSMenuDelegate>,
-) -> Retained<NSMenu> {
+fn menu(mtm: MainThreadMarker, title: &str, entries: Vec<Entry>) -> Retained<NSMenu> {
     let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
-    let hold = |title: &str, held: &NSMenu| {
+    let hold = |title: &str, submenu: &NSMenu| {
         let holder = menu_item(mtm, title, None, "");
-        holder.setSubmenu(Some(held));
+        holder.setSubmenu(Some(submenu));
         menu.addItem(&holder);
+        holder
     };
     for entry in entries {
         match entry {
             Entry::Item(title, action) => add(mtm, &menu, &title, action),
             Entry::Line => menu.addItem(&NSMenuItem::separatorItem(mtm)),
             Entry::Menu(title, entries) => {
-                hold(&title, &self::menu(mtm, &title, entries, lister));
+                hold(&title, &self::menu(mtm, &title, entries));
             }
-            Entry::Operations(title) => {
-                let list = self::menu(mtm, &title, Vec::new(), lister);
-                list.setDelegate(Some(lister));
-                hold(&title, &list);
+            Entry::List(title, list) => {
+                let submenu = self::menu(mtm, &title, Vec::new());
+                let lister = Lister::new(mtm, list);
+                submenu.setDelegate(Some(ProtocolObject::from_ref(&*lister)));
+                // SAFETY: Nothing takes the object for anything. The menu holds its delegate weakly,
+                // so the item keeps it.
+                unsafe { hold(&title, &submenu).setRepresentedObject(Some(&lister)) };
             }
         }
     }
@@ -305,7 +358,7 @@ fn bar() -> Vec<Entry> {
             tr!("operation-run-menu"),
             vec![
                 item(tr!("operation-run"), sel!(runFirstOperation:)),
-                Entry::Operations(tr!("operation-all")),
+                Entry::List(tr!("operation-all"), List::Operations),
                 item(tr!("operation-stop-all"), sel!(stopOperations:)),
                 Entry::Line,
                 item(tr!("terminal-new"), sel!(newTerminal:)),
@@ -366,6 +419,13 @@ fn session_entries() -> Entry {
             item(tr!("lost-renew"), sel!(renewConversation:)),
             item(tr!("attach-choose"), sel!(attachFiles:)),
             item(tr!("rewind-undo-menu"), sel!(undoStartingOver:)),
+            Entry::Line,
+            Entry::List(tr!("agent-title"), List::Agents),
+            Entry::List(tr!("model-title"), List::Models),
+            Entry::List(tr!("effort-title"), List::Efforts),
+            Entry::List(tr!("mode-title"), List::Modes),
+            Entry::List(tr!("delegation-title"), List::Delegation),
+            Entry::List(tr!("place-title"), List::Places),
             Entry::Line,
             item(tr!("publish-commit"), sel!(commitChanges:)),
             item(tr!("publish-push"), sel!(pushBranch:)),
@@ -430,7 +490,7 @@ mod tests {
         let of = |entry| match entry {
             Entry::Item(_, action) => vec![action],
             Entry::Menu(_, entries) => actions(entries),
-            Entry::Line | Entry::Operations(_) => Vec::new(),
+            Entry::Line | Entry::List(..) => Vec::new(),
         };
         entries.into_iter().flat_map(of).collect()
     }

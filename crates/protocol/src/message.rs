@@ -16,8 +16,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
 use crate::contract::{
-    Action, ChangesSnapshot, ChatSnapshot, Departure, ErrandsSnapshot, LimitOffer,
-    SettingsSnapshot, Sharing, SidePanel, SidebarSnapshot, Step, TerminalSnapshot, Writing,
+    Action, AgentMode, ChangesSnapshot, ChatSnapshot, DelegationChoice, Departure, EffortItem,
+    ErrandsSnapshot, LimitOffer, ModelItem, SessionPlace, SettingsSnapshot, Sharing, SidePanel,
+    SidebarSnapshot, Step, TerminalSnapshot, Writing,
 };
 use crate::link::{Sent, Way};
 
@@ -215,6 +216,37 @@ redshift_shape::contract! {
             has_pull: bool,
             /// What can be done about its branch now.
             steps: Vec<Step>,
+            setup: Option<Setup>,
+        }
+
+        /// How the agent of a session works, and what else the user can choose.
+        struct Setup {
+            /// The ID of the agent.
+            agent: String,
+            agents: Vec<AgentOption>,
+            /// This version knows the agent, so the conversation can go on.
+            can_go_on: bool,
+            /// `None` is the default.
+            model: Option<String>,
+            /// Empty until they are known.
+            models: Vec<ModelItem>,
+            /// `None` is the default.
+            effort: Option<String>,
+            /// Those that the model has.
+            efforts: Vec<EffortItem>,
+            mode: AgentMode,
+            modes: Vec<AgentMode>,
+            /// `None` if the agent cannot leave work to workers.
+            delegation: Option<DelegationChoice>,
+            can_choose_delegation: bool,
+            place: SessionPlace,
+            can_choose_place: bool,
+        }
+
+        struct AgentOption {
+            id: String,
+            name: String,
+            can_be_chosen: bool,
         }
 
         #[derive(Eq)]
