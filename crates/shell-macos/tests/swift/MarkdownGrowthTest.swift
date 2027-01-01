@@ -9,7 +9,7 @@ import Foundation
 
 private let parts = [
     "a **b** c\nnext", "# h `x`", "Title\n===", "Title\n---", "a\n-", "a\n2. b", "---", "* * *",
-    "- a\n- b\n  - c\n\n    more\n- [ ] task", "- a\n  1. b\n     - c\n\n       d\n\n  e", "1. a\n\n2. b", "3. c\n4. d", "+ x\n\n\n\n+ y", "-", "1) a\n\n\n   b",
+    "- a\n- b\n  - c\n\n    more\n- [ ] task", "- a\n  1. b\n     - c\n\n       d\n\n  e", "1. a\n\n2. b", "1. a\n1. b\n1. c", "1. a\n3. b\n4. c\n\n4. d", "1. a\n2) b\n3) c", "- a\n* b\n+ c", "- a\n1. b\n2. c", "0. a\n1. b", "- a\n - b\n- c", "  - a\n- b\n  - c", "- a\nlazy\n- b", "> - a\n- b", "|a|\n|-|\n- b", "3. c\n4. d", "+ x\n\n\n\n+ y", "-", "1) a\n\n\n   b",
     "- a\n\nb", "text\n- item\ntext", "-     code\n\n      more", "10. a\n\n    b",
     "> q\n> r\n>\n> s", "> x\n\n> y", "> q\nlazy", "- > a\n\n  > b", "> - a\n>\n>   b", "> ```\n> a\n\nb",
     "|a|b|\n|-|-|\n|c|d `e`|", "|a|\n|-|\n|b|\nc",
@@ -27,7 +27,7 @@ private let others = [
     "[ref]: http://a.b", "> [ref]: http://a.b", "- [ref]: <http://a.b>", "[re\nf]: http://a.b", "[ref]:\nhttp://a.b", "[r\\]f]: http://a.b",
     "<div>\nx\n\ny\n</div>", "<!-- a\n\nb -->", "<pre>\na\n\nb</pre>", "- <!-- a\n\nb -->", "a <b>c</b>\n\n</b>", "<details>\n<summary>s</summary>\n\n```\na\n\nb\n```\n\n</details>",
     "<div>\n```\n\nb\n\nc\n```", "<div>\n- a\n\n  ```\nb\n\nc\n  ```", "<b>x</b> y\n```\na\n\nb\n```", "<PRE>\na\n\n# b\n</PRE>", "<?a\n\n# b\n?>", "-\n\n  ```\n  a\n\nb\n  ```", "-\n  a\n\n  ```\n  b\n\n  c\n  ```", "<div>\n[ref]: a\n\n[ref]: b\n</div>",
-    "a\r\n\r\nb", "```\r\na\r\n\r\nb\r\n```", "a\r\r[ref]: http://a.b",
+    "a\r\n\r\nb", "```\r\na\r\n\r\nb\r\n```", "```\na\n\n```\r\n\n# b\n\nc", "1) a\n1. b\n2. c", "1. a\n2. b\nlazy\n1. c\n2. d", "- a\nlazy\n\n  b\n  ```\nx\n\ny\n  ```", "1.\n\n5. b\n6. c", "a\n2. b\n1. c", "a\r\r[ref]: http://a.b",
 ]
 
 @main
@@ -52,7 +52,8 @@ enum MarkdownGrowthTest {
             grow(some.joined(separator: chance.next(2) == 0 ? "\n" : "\n\n"), by: 5 + chance.next(19))
         }
         replace()
-        let result = Result(different: different, whole: size(of: long), parsed: cost(of: long), definedLate: cost(of: long + "[a]: http://a.b\n\nb"))
+        let result = Result(different: different, whole: size(of: long), parsed: cost(of: long), definedLate: cost(of: long + "[a]: http://a.b\n\nb"),
+                            lists: ["- one `a`\n", "1. one\n      - two\n"].map { cost(of: list(of: $0)) })
         try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(result))
     }
 
@@ -61,6 +62,8 @@ enum MarkdownGrowthTest {
         let whole: Int
         let parsed: Int
         let definedLate: Int
+        /// Of lists as long as the other text.
+        let lists: [Int]
     }
 
     private static func check(_ text: String) {
@@ -89,6 +92,10 @@ enum MarkdownGrowthTest {
     }
 
     private static let long = String(repeating: "## h\n\n1. one\n\n   ```sh\n   x\n\n   y\n   ```\n2. two\n\n<b>text</b> `d`\n\n```\na[0]: b\n\nc\n```\n\n", count: 40)
+
+    private static func list(of item: String) -> String {
+        (0 ..< size(of: long) / size(of: item)).map { item.replacing("1.", with: "\($0 + 1).") }.joined()
+    }
 
     private static func size(of text: String) -> Int { text.utf8.count }
 

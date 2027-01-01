@@ -10,6 +10,8 @@ import SwiftUI
 
 private let listIndent: CGFloat = 20
 private let quoteBar: CGFloat = 2
+/// How many blocks are compared and laid out as one.
+private let partSize = 16
 
 /// Drawn again only when its text changes, or the keyboard comes to or leaves it.
 struct Markdown: View, Equatable {
@@ -25,38 +27,68 @@ struct Markdown: View, Equatable {
     var body: some View {
         let file = { (text: String, isLink: Bool) in linksFiles ? FileLink.found(in: text, isLink: isLink) : nil }
         let blocks = row?.blocks(of: source, file: file) ?? markdownBlocks(source, canOpen: canOpen, file: file, visible: visible)
-        let marks = marks(in: blocks)
+        let (pieces, count) = pieces(of: blocks)
         VStack(alignment: .leading, spacing: Spacing.medium) {
-            ForEach(blocks.indices, id: \.self) { index in
-                MarkdownBlockView(block: blocks[index], marks: marks[index], row: row, part: .copy(blocks[..<index].count { $0.kind == .code }))
+            ForEach(Array(stride(from: 0, to: pieces.count, by: partSize)), id: \.self) { start in
+                MarkdownPart(pieces: Array(pieces[start ..< min(start + partSize, pieces.count)]), row: row).equatable()
             }
         }
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .findFrame(find, count: marks.last?.count ?? 0)
+        .findFrame(find, count: count)
     }
 
-    /// For each block those of its texts, and how many places there are up to its end.
-    private func marks(in blocks: [MarkdownBlock]) -> [(texts: [FindMark?], count: Int)] {
-        guard let find else { return blocks.map { _ in ([], 0) } }
+    /// Also tells how many places there are that the user looks for.
+    private func pieces(of blocks: [MarkdownBlock]) -> ([MarkdownPiece], Int) {
+        var codes = 0
         var count = 0
-        return blocks.map { block in
-            let texts = block.texts.map { text in
-                let mark = find.after(count)
-                count += findRanges(of: find.text, in: text).count
-                return Optional(mark)
+        let pieces = blocks.map { block in
+            let marks = find.map { find in
+                block.texts.map { text in
+                    let mark = find.after(count)
+                    count += findRanges(of: find.text, in: text).count
+                    return Optional(mark)
+                }
             }
-            return (texts, count)
+            defer { if block.kind == .code { codes += 1 } }
+            return MarkdownPiece(block: block, marks: marks ?? [], code: codes)
+        }
+        return (pieces, count)
+    }
+}
+
+private nonisolated struct MarkdownPiece: Equatable {
+    let block: MarkdownBlock
+    /// Those of its texts.
+    let marks: [FindMark?]
+    /// How many blocks of code come before it.
+    let code: Int
+}
+
+/// Blocks that follow each other. Those that are as before are not drawn again.
+private struct MarkdownPart: View, Equatable {
+    let pieces: [MarkdownPiece]
+    let row: RowModel?
+
+    nonisolated static func == (a: MarkdownPart, b: MarkdownPart) -> Bool { a.row === b.row && a.pieces == b.pieces }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
+            ForEach(pieces.indices, id: \.self) { MarkdownBlockView(piece: pieces[$0], row: row).equatable() }
         }
     }
 }
 
-private struct MarkdownBlockView: View {
-    let block: MarkdownBlock
-    let marks: (texts: [FindMark?], count: Int)
+private struct MarkdownBlockView: View, Equatable {
+    let piece: MarkdownPiece
     let row: RowModel?
-    let part: RowPart
     @Environment(\.textSizes) private var sizes
+
+    nonisolated static func == (a: MarkdownBlockView, b: MarkdownBlockView) -> Bool { a.row === b.row && a.piece == b.piece }
+
+    private var block: MarkdownBlock { piece.block }
+    private var marks: [FindMark?] { piece.marks }
+    private var part: RowPart { .copy(piece.code) }
 
     var body: some View {
         switch block.kind {
@@ -94,7 +126,7 @@ private struct MarkdownBlockView: View {
         }
     }
 
-    private var mark: FindMark? { marks.texts.first ?? nil }
+    private var mark: FindMark? { marks.first ?? nil }
 
     private func prose(_ text: AttributedString) -> some View {
         LinkedText(text: inline(text).marking(mark))
@@ -113,7 +145,7 @@ private struct MarkdownBlockView: View {
                     GridRow {
                         ForEach(0 ..< columns, id: \.self) { column in
                             let text = column < row.count ? row[column] : AttributedString()
-                            let mark = column < row.count && !marks.texts.isEmpty ? marks.texts[firsts[index] + column] : nil
+                            let mark = column < row.count && !marks.isEmpty ? marks[firsts[index] + column] : nil
                             LinkedText(text: inline(text).marking(mark))
                                 .findSide(mark, in: inline(text))
                                 .textRole(.body, weight: index == 0 ? .semibold : .regular)
@@ -127,7 +159,7 @@ private struct MarkdownBlockView: View {
             }
             .padding(.vertical, Spacing.small)
         }
-        .findAnchor(marks.texts, inRows: rows.map { $0.map { String($0.characters) } })
+        .findAnchor(marks, inRows: rows.map { $0.map { String($0.characters) } })
     }
 
     /// Inline code gets a fill; the rest is drawn by `Text` from the marks of the parser.

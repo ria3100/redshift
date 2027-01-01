@@ -7,7 +7,7 @@
 
 import Foundation
 
-struct MarkdownBlock: Equatable {
+nonisolated struct MarkdownBlock: Equatable {
     enum Kind: Equatable {
         case paragraph
         case heading(Int)

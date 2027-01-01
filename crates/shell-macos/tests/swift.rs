@@ -210,6 +210,7 @@ fn a_text_that_grows_reads_as_the_whole_does() {
         whole: usize,
         parsed: usize,
         defined_late: usize,
+        lists: Vec<usize>,
     }
     let program = build_all(
         "markdown-growth",
@@ -224,6 +225,9 @@ fn a_text_that_grows_reads_as_the_whole_does() {
     let result: Result = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result.different, Vec::<String>::new());
     assert!(result.parsed < result.whole * 3, "{}", result.parsed);
+    for parsed in result.lists {
+        assert!(parsed < result.whole * 3, "{parsed}");
+    }
     assert!(
         result.defined_late > result.parsed + result.whole,
         "a definition is for all of it"
