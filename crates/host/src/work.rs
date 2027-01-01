@@ -35,6 +35,7 @@ use crate::login_path::login_path;
 use crate::operation::shell;
 use crate::process::{command_of, find_program};
 use crate::rewind::from_git;
+use crate::snapshot::with_tilde;
 
 pub(crate) mod latest;
 mod pull;
@@ -376,10 +377,11 @@ pub(crate) fn bring_back(repository: &Repository, cleared: &Cleared) -> Result<S
     };
     let _alone = ADDING.lock().unwrap_or_else(PoisonError::into_inner);
     let restored = repository.restore_worktree(&worktree.root, &branch);
-    let folder = |path: &Path| visible(&path.display().to_string()).into_owned();
     let name = || cleared.branch.clone();
     let head = restored.map_err(|problem| match problem {
-        Unrestored::FolderTaken => tr!("clearing-folder-taken", folder = folder(&worktree.root)),
+        Unrestored::FolderTaken => {
+            tr!("clearing-folder-taken", folder = with_tilde(&worktree.root))
+        }
         Unrestored::NoBranch => tr!("clearing-no-branch", branch = name()),
         Unrestored::OtherBranch => tr!("clearing-other-branch", branch = name()),
         Unrestored::Git(error) => visible(&error.to_string()).into_owned(),
@@ -390,7 +392,10 @@ pub(crate) fn bring_back(repository: &Repository, cleared: &Cleared) -> Result<S
     if let Err(error) = repository.clear_worktree(&worktree.root, false) {
         log::could_not_for("remove a worktree", format_args!("{error:?}"));
     }
-    Err(tr!("clearing-no-folder", folder = folder(&worktree.folder)))
+    Err(tr!(
+        "clearing-no-folder",
+        folder = with_tilde(&worktree.folder)
+    ))
 }
 
 /// Deletes the worktree, and its branch if nothing came of that and `drops_branch`. Fails with the
@@ -966,6 +971,28 @@ mod tests {
             .current_dir(folder)
             .status();
         assert!(status.unwrap().success(), "{args:?}");
+    }
+
+    #[test]
+    fn a_folder_that_is_in_the_way_of_a_worktree_is_named_in_one_line() {
+        let fixture = Fixture::new();
+        let taken = fixture.folder.join("a\nb");
+        std::fs::create_dir(&taken).unwrap();
+        let cleared = Cleared {
+            worktree: Worktree {
+                root: taken.clone(),
+                folder: taken.clone(),
+                ..fixture.worktree.clone()
+            },
+            branch: "fix".into(),
+            head: fixture.worktree.base.clone(),
+            without_branch: false,
+            at: 0,
+        };
+        let why = bring_back(&fixture.repository, &cleared).unwrap_err();
+        let folder = with_tilde(&taken);
+        assert!(!folder.contains('\n'));
+        assert_eq!(why, tr!("clearing-folder-taken", folder = folder));
     }
 
     #[test]
