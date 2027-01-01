@@ -121,10 +121,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("redshift-lock-{}", std::process::id()));
         let lock = Arc::new(SharedLock::try_take(&path).unwrap().unwrap());
         let fd = lock.file.as_raw_fd();
-        let (other, has) = start(&mut shell(&format!(
-            "if (: <&{fd}) 2>/dev/null; then echo yes; else echo no; fi; read x"
-        )));
-        assert_eq!(has, "no", "the file is closed in others");
+        // SAFETY: A plain system call.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert_eq!(flags, libc::FD_CLOEXEC, "the file is closed in others");
+        let (other, _) = start(&mut shell("echo; read x"));
         let mut with = shell("/bin/sleep 60 >/dev/null 2>&1 </dev/null & echo $!; read x");
         let (with, helper) = start(lock.share(&mut with));
         drop(lock);
