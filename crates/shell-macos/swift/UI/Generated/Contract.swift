@@ -297,15 +297,17 @@ nonisolated public struct PickedSessions: Codable, Hashable, Sendable {
     public var canUnarchive: UInt32
     public var canSnooze: UInt32
     public var canEndSnooze: UInt32
+    public var canDelete: UInt32
     public var archiveStops: Bool
 
-    public init(count: UInt32, canMarkUnread: UInt32, canArchive: UInt32, canUnarchive: UInt32, canSnooze: UInt32, canEndSnooze: UInt32, archiveStops: Bool) {
+    public init(count: UInt32, canMarkUnread: UInt32, canArchive: UInt32, canUnarchive: UInt32, canSnooze: UInt32, canEndSnooze: UInt32, canDelete: UInt32, archiveStops: Bool) {
         self.count = count
         self.canMarkUnread = canMarkUnread
         self.canArchive = canArchive
         self.canUnarchive = canUnarchive
         self.canSnooze = canSnooze
         self.canEndSnooze = canEndSnooze
+        self.canDelete = canDelete
         self.archiveStops = archiveStops
     }
 }
@@ -3956,6 +3958,7 @@ nonisolated public enum OnSessions: Codable, Hashable, Sendable {
     case unarchive
     case snooze(until: SnoozeUntil)
     case endSnooze
+    case delete
 
     private enum CodingKeys: String, CodingKey {
         case type, until
@@ -3974,6 +3977,8 @@ nonisolated public enum OnSessions: Codable, Hashable, Sendable {
             self = .snooze(until: try container.decode(SnoozeUntil.self, forKey: .until))
         case "endSnooze":
             self = .endSnooze
+        case "delete":
+            self = .delete
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -3993,6 +3998,8 @@ nonisolated public enum OnSessions: Codable, Hashable, Sendable {
             try container.encode(until, forKey: .until)
         case .endSnooze:
             try container.encode("endSnooze", forKey: .type)
+        case .delete:
+            try container.encode("delete", forKey: .type)
         }
     }
 }

@@ -89,6 +89,7 @@ pub(crate) fn can(item: &SessionItem, what: &OnSessions) -> bool {
         OnSessions::Unarchive {} => item.archived,
         OnSessions::Snooze { .. } => item.can_snooze,
         OnSessions::EndSnooze {} => item.snoozed_until.is_some(),
+        OnSessions::Delete {} => item.can_delete,
     }
 }
 
@@ -103,6 +104,7 @@ pub(crate) fn sum_up(count: usize, items: &[&SessionItem]) -> PickedSessions {
         can_unarchive: those(|it| it.archived),
         can_snooze: those(|it| it.can_snooze),
         can_end_snooze: those(|it| it.snoozed_until.is_some()),
+        can_delete: those(|it| it.can_delete),
         archive_stops: items.iter().any(|it| it.can_archive && it.archive_stops),
     }
 }

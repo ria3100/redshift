@@ -5,6 +5,9 @@
 removal-runs = 動作中のものを停止し、削除の準備中
 removal-left-title = 削除しませんでした
 removal-not-stopped = セッションのフォルダで動いているものを停止できませんでした。
+# While several are being deleted.
+removal-of-session = 「{ $session }」: { $what }
+removal-sessions-busy = ほかの { $count } 件は、今は削除できないため残ります。
 removal-failed-title = 削除前のコマンドが失敗しました
 removal-failed-message = { $result }。このまま worktree を削除しますか？
 removal-long-title = 削除前のコマンドがまだ動いています

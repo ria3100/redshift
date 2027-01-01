@@ -13,8 +13,8 @@ use redshift_core::text::visible;
 use redshift_i18n::tr;
 use redshift_protocol::contract::{
     Action, HostSheets, InboxList, ListedBot, ListedIcon, ListedSchedule, ListedSchedules,
-    ListedSession, OnSessions, PickedSessions, ProjectCopy, ProjectItem, SessionList, SidebarHost,
-    SidebarMachine, SidebarPlace, SidebarSnapshot,
+    ListedSession, OnSessions, OperationMarkState, PickedSessions, ProjectCopy, ProjectItem,
+    SessionList, SidebarHost, SidebarMachine, SidebarPlace, SidebarSnapshot,
 };
 use redshift_protocol::machines::Machine;
 use redshift_protocol::message::{
@@ -138,7 +138,10 @@ fn latest_first(at: Option<i64>) -> Reverse<i64> {
 }
 
 fn can_go_on_to(entry: &SessionEntry) -> bool {
-    !entry.item.archived && entry.item.snoozed_until.is_none()
+    let item = &entry.item;
+    let mark = item.operation.as_ref();
+    let is_going = mark.is_some_and(|mark| mark.state == OperationMarkState::Removing);
+    !item.archived && item.snoozed_until.is_none() && !is_going
 }
 
 impl Lists {

@@ -5,6 +5,13 @@
 removal-runs = Stopping what runs here and cleaning up
 removal-left-title = Nothing was deleted
 removal-not-stopped = Something that runs in the session’s folder could not be stopped.
+# While several are being deleted.
+removal-of-session = “{ $session }”: { $what }
+removal-sessions-busy =
+    { $count ->
+        [one] 1 more session stays, as it cannot be deleted now.
+       *[other] { $count } more sessions stay, as they cannot be deleted now.
+    }
 removal-failed-title = The cleanup command failed
 removal-failed-message = { $result }. Delete the worktree anyway?
 removal-long-title = The cleanup command is still running

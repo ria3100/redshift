@@ -561,7 +561,8 @@ impl App {
                 screen.act(Action::DoToSessions { sessions, what }, now, does);
             }
         }
-        if self.sidebar.leave_picked() {
+        // Those that are not deleted stay picked, as when the user does not agree.
+        if *what != (OnSessions::Delete {}) && self.sidebar.leave_picked() {
             self.show_sidebar(does);
         }
     }
@@ -2132,6 +2133,7 @@ mod tests {
         entries.selected = Some("urgent".into());
         for entry in &mut entries.sessions {
             entry.item.can_archive = entry.item.id != "works";
+            entry.item.can_delete = true;
         }
         trial.app.sidebar.came(entries);
         trial.app.sidebar.set_reached(&HostId::Own, true);
@@ -2148,8 +2150,6 @@ mod tests {
         let item = trial.app.menu_item(&Command::Archive, false, trial.now);
         assert_eq!(item.title, Some("Archive (1)".into()));
         assert!(item.is_enabled);
-        let delete = trial.app.menu_item(&Command::Delete, false, trial.now);
-        assert!(!delete.is_enabled);
 
         let [(host, archive)] = &trial.app.chosen(&Command::Archive)[..] else {
             panic!("it is one action");
@@ -2161,6 +2161,14 @@ mod tests {
         assert_eq!(about_lists(&does), [sent, "lists"]);
         assert_eq!(count(&trial), None);
         assert!(trial.app.chosen(&Command::Archive).is_empty(), "no session");
+
+        act(&mut trial, pick("works", false));
+        let what = OnSessions::Delete {};
+        let deletes = act(&mut trial, Action::DoToPicked { what });
+        let sent = r#"DoToSessions { sessions: ["urgent", "works"], what: Delete }"#;
+        assert_eq!(deletes, [sent]);
+        assert_eq!(count(&trial), Some(2), "the user is asked first");
+        act(&mut trial, Action::LeavePicked);
 
         act(&mut trial, pick("works", true));
         assert!(count(&trial) > Some(1));

@@ -20,6 +20,12 @@ dialog-remove-project-message =
 dialog-remove-project-button = Remove
 dialog-delete-session-title = Delete “{ $title }”?
 dialog-delete-session-message = The conversation is deleted from Redshift. Changes the agent made to files stay.
+dialog-delete-sessions-title =
+    { $count ->
+        [one] Delete 1 session?
+       *[other] Delete { $count } sessions?
+    }
+dialog-delete-sessions-message = The conversations are deleted from Redshift. Changes the agents made in a project’s folder stay.
 dialog-delete-bot-title = Move the bot’s folder “{ $folder }” to the Trash?
 dialog-delete-bot-message = What the bot remembers goes with it. Its sessions stay and go on without its instructions.
 dialog-delete-project-bot-message = The bot’s sessions keep its instructions and skills. Nothing is committed.

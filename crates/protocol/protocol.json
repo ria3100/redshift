@@ -1983,6 +1983,7 @@
     "OnSessions": {
       "oneOf": {
         "archive": {},
+        "delete": {},
         "endSnooze": {},
         "markUnread": {},
         "snooze": {
@@ -2095,6 +2096,7 @@
       "fields": {
         "archiveStops": "bool",
         "canArchive": "u32",
+        "canDelete": "u32",
         "canEndSnooze": "u32",
         "canMarkUnread": "u32",
         "canSnooze": "u32",

@@ -74,6 +74,11 @@ pub(super) enum About {
         session: String,
         kept: Option<Kept>,
     },
+    /// Several, and how many more cannot be deleted now.
+    DeleteSessions {
+        goes: Vec<Tidied>,
+        busy: usize,
+    },
     /// Sessions of a schedule that have nothing to lose.
     Tidy {
         goes: Vec<Tidied>,
@@ -328,6 +333,7 @@ impl State {
                     button: tr!("dialog-delete-button"),
                 }
             }
+            About::DeleteSessions { goes, busy } => self.question_of_sessions(goes, *busy)?,
             About::Tidy { goes } => self.question_of_tidying(goes)?,
             About::Cleanup { removal, run, runs } => {
                 self.question_of_cleanup(removal, run, *runs)?
@@ -339,11 +345,8 @@ impl State {
                 ..
             } => {
                 self.workspace.session(session)?;
-                self.is_removal(removal).then(|| Question::Confirm {
-                    title: tr!("removal-changed-title"),
-                    message: removal::losses(tr!("removal-changed-message"), kept.left.as_ref()),
-                    button: tr!("dialog-delete-button"),
-                })?
+                let is_there = self.is_removal(removal);
+                is_there.then(|| self.question_of_change(removal, kept))?
             }
             About::DeleteSchedule { schedule } => {
                 let count = self.count_schedules(|other| other.id == *schedule);
@@ -557,6 +560,9 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
         }
         (About::DeleteSession { session, kept }, Answer::Confirmed) => {
             removal::begin_session(at, session, kept);
+        }
+        (About::DeleteSessions { goes, .. }, Answer::Confirmed) => {
+            removal::begin_sessions(at, goes);
         }
         (About::Tidy { goes }, Answer::Confirmed) => removal::tidy_next(at, goes),
         (About::DeleteSchedule { schedule }, Answer::Confirmed) => {
@@ -814,6 +820,27 @@ mod tests {
             }),
             moment: None,
         }
+    }
+
+    #[test]
+    fn several_sessions_are_deleted_after_one_question() {
+        let _app = App::new();
+        let goes = vec![("a".to_owned(), Some(kept(1))), ("b".to_owned(), None)];
+        on(|state| state.ask_user(AT, About::DeleteSessions { goes, busy: 1 }));
+        let (id, question) = asked();
+        let Question::Confirm { title, message, .. } = question else {
+            panic!("it is to be confirmed");
+        };
+        assert_eq!(title, tr!("dialog-delete-sessions-title", count = 2));
+        for part in [
+            tr!("removal-worktrees-stay", count = 1),
+            tr!("removal-sessions-busy", count = 1),
+        ] {
+            assert!(message.contains(&part), "{message}");
+        }
+        assert!(!is_removing("a") && !is_removing("b"));
+        answered(AT, &id, Answer::Confirmed);
+        assert!(is_removing("a") && is_removing("b"), "both at once");
     }
 
     #[test]

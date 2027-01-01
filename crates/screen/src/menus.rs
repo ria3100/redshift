@@ -524,6 +524,7 @@ impl Around {
                 until: until.clone(),
             },
             Command::EndSnooze => OnSessions::EndSnooze {},
+            Command::Delete => OnSessions::Delete {},
             _ => return None,
         };
         self.picks.sessions().map(|_| Action::DoToPicked { what })
@@ -638,7 +639,9 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         Command::EditBot | Command::ShowMemory => selected.bot.is_some(),
         Command::CopyFolder => selected.has_folder,
         Command::Reveal => selected.can_reveal,
-        Command::Delete => selected.can_delete,
+        Command::Delete => {
+            return Item::enabled(selected.can_delete).titled(tr!("menu-delete-session"));
+        }
         Command::RunFirstOperation => {
             let has_first = !selected.operations.is_empty();
             return Item::enabled(has_first && selected.can_run).titled(run_title(selected));
@@ -713,8 +716,10 @@ fn item_of_picked(command: &Command, around: Around) -> Option<Item> {
             let count = picked.can_end_snooze;
             (count, tr!("sidebar-picked-snooze-end", count = count))
         }
-        // Not to another one than the user has before them.
-        Command::Delete => return Some(Item::default()),
+        Command::Delete => {
+            let count = picked.can_delete;
+            (count, tr!("sidebar-picked-delete", count = count))
+        }
         _ => return None,
     };
     Some(Item::enabled(count > 0).titled(title))
@@ -1691,6 +1696,7 @@ mod tests {
             Command::Snooze(SnoozeUntil::NextWeek),
             Command::Snooze(SnoozeUntil::Choose),
             Command::EndSnooze,
+            Command::Delete,
             Command::RunFirstOperation,
             Command::LeaveRedo,
         ];

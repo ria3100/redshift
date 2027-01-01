@@ -138,8 +138,8 @@ use crate::snapshot::{self, Branches};
 use crate::work::{self, Preparation, Prepared, Preparing};
 use redshift_protocol::contract::{
     Action, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
-    ComposePlace, Decision, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel,
-    SidebarPlace,
+    ComposePlace, Decision, OnSessions, QuestionAnswer, SessionProgress, SettingsSnapshot,
+    SidePanel, SidebarPlace,
 };
 use redshift_protocol::message::{self, SessionEntry, SidebarEntries, ToScreen};
 
@@ -737,6 +737,10 @@ fn perform(at: ScreenId, action: Action) {
     match action {
         Action::RemoveProject { project } => removal::remove_project(at, project),
         Action::DeleteSession { session } => removal::delete_session(at, &session),
+        Action::DoToSessions {
+            sessions,
+            what: OnSessions::Delete {},
+        } => removal::delete_sessions(at, sessions),
         Action::TidySchedule { schedule } => removal::tidy(at, &schedule),
         other => {
             with(|state| state.perform(at, other));

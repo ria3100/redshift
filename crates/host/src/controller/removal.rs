@@ -38,6 +38,8 @@ enum Subject {
         id: String,
         /// What the user was told would be lost.
         shown: Kept,
+        /// Its worktree stays, as more would be lost with it than the user was told.
+        leaves_worktree: bool,
     },
     Project {
         id: String,
@@ -89,27 +91,32 @@ impl Going {
         goes.map(|(session, _)| session.clone()).collect()
     }
 
-    /// Which worktrees go, and which stay and why.
     fn about_worktrees(&self) -> Vec<String> {
-        let count = |is: &dyn Fn(Option<&Left>) -> bool| {
-            let looked = self.looked.iter();
-            looked.filter(|(_, left)| is(left.as_ref())).count()
-        };
-        let go = count(&loses_nothing);
-        let unknown = count(&|left| left.is_none());
-        let stay = self.looked.len() - go - unknown;
-        let mut parts = Vec::new();
-        if go > 0 {
-            parts.push(tr!("removal-worktrees-go", count = go));
-        }
-        if stay > 0 {
-            parts.push(tr!("removal-worktrees-stay", count = stay));
-        }
-        if unknown > 0 {
-            parts.push(tr!("removal-worktrees-unknown", count = unknown));
-        }
-        parts
+        let looked = self.looked.iter().map(|(_, left)| left.as_ref());
+        about_worktrees(&looked.collect::<Vec<_>>())
     }
+}
+
+/// Which worktrees go, and which stay and why, by what each has.
+fn about_worktrees(looked: &[Option<&Left>]) -> Vec<String> {
+    let count = |is: &dyn Fn(Option<&Left>) -> bool| {
+        let looked = looked.iter();
+        looked.filter(|left| is(**left)).count()
+    };
+    let go = count(&loses_nothing);
+    let unknown = count(&|left| left.is_none());
+    let stay = looked.len() - go - unknown;
+    let mut parts = Vec::new();
+    if go > 0 {
+        parts.push(tr!("removal-worktrees-go", count = go));
+    }
+    if stay > 0 {
+        parts.push(tr!("removal-worktrees-stay", count = stay));
+    }
+    if unknown > 0 {
+        parts.push(tr!("removal-worktrees-unknown", count = unknown));
+    }
+    parts
 }
 
 #[cfg(test)]
@@ -122,6 +129,7 @@ impl Removal {
             subject: Subject::Session {
                 id: session.to_owned(),
                 shown: Kept::default(),
+                leaves_worktree: false,
             },
             since: 1,
             then: Vec::new(),
@@ -359,8 +367,62 @@ pub(super) fn begin_session(at: ScreenId, session: String, kept: Option<Kept>) {
 }
 
 fn begin_one(at: ScreenId, id: String, kept: Option<Kept>, then: Vec<Tidied>) {
-    let shown = kept.unwrap_or_default();
-    begin(at, Subject::Session { id, shown }, then);
+    let subject = Subject::Session {
+        id,
+        shown: kept.unwrap_or_default(),
+        leaves_worktree: false,
+    };
+    begin(at, subject, then);
+}
+
+/// Looks at all their worktrees first. Those with which something would be lost stay.
+pub(super) fn delete_sessions(at: ScreenId, mut sessions: Vec<String>) {
+    if let [session] = &sessions[..] {
+        return delete_session(at, session);
+    }
+    let found = with(|state| {
+        sessions.retain(|session| state.workspace.session(session).is_some());
+        let all = sessions.len();
+        sessions.retain(|session| state.can_delete(session));
+        let members = sessions
+            .iter()
+            .filter_map(|session| state.workspace.session(session));
+        (
+            members.map(member).collect::<Vec<_>>(),
+            all - sessions.len(),
+        )
+    });
+    let Some((members, busy)) = found.filter(|(members, _)| !members.is_empty()) else {
+        return;
+    };
+    work::spawn(move || {
+        let worktrees = (members.iter())
+            .filter_map(|(session, worktree)| Some((session.clone(), worktree.clone()?)));
+        let mut looked: HashMap<_, _> = work::look_at_all(worktrees.collect(), inspect)
+            .into_iter()
+            .collect();
+        // Of a worktree that is not there nothing was found, and only Git has to forget it.
+        let goes = members.into_iter().map(|(session, _)| {
+            let kept = looked.remove(&session);
+            (session, kept)
+        });
+        let goes = goes.collect();
+        on_main(move || {
+            with(|state| state.ask_user(at, About::DeleteSessions { goes, busy }));
+        });
+    });
+}
+
+/// Each by itself, so that one that cannot be deleted does not keep the others.
+pub(super) fn begin_sessions(at: ScreenId, goes: Vec<Tidied>) {
+    for (id, kept) in goes {
+        let subject = Subject::Session {
+            id,
+            leaves_worktree: kept.as_ref().is_some_and(|kept| !kept.loses_nothing()),
+            shown: kept.unwrap_or_default(),
+        };
+        begin(at, subject, Vec::new());
+    }
 }
 
 /// `intro`, and what goes with a worktree.
@@ -399,6 +461,10 @@ fn begin(at: ScreenId, subject: Subject, then: Vec<Tidied>) {
             runs.extend(state.close_shells(session));
         }
         let goes = match &subject {
+            Subject::Session {
+                leaves_worktree: true,
+                ..
+            } => Some(Vec::new()),
             Subject::Session { .. } => None,
             Subject::Project { goes, .. } => Some(goes.clone()),
         };
@@ -465,12 +531,13 @@ fn to_clean_up(going: Vec<Member>, goes: Option<&[String]>) -> Vec<String> {
 /// Nothing is removed; `problem` says why if it was not the user who left it.
 fn leave(id: &str, problem: Option<fn() -> String>) {
     with(|state| {
+        let title = state.told_apart(id, tr!("removal-left-title"));
         let removal = state.removals.iter().position(|removal| removal.id == id);
         let Some(removal) = removal.map(|at| state.removals.remove(at)) else {
             return;
         };
         if let Some(problem) = problem {
-            state.tell_user(Some(removal.at), || (tr!("removal-left-title"), problem()));
+            state.tell_user(Some(removal.at), || (title.clone(), problem()));
         }
     });
     refresh_soon();
@@ -689,6 +756,18 @@ fn finish(id: &str) {
             leave(id, None);
             drop_project(at, &project, &goes);
         }
+        (
+            Some(Subject::Session {
+                id: session,
+                leaves_worktree: true,
+                ..
+            }),
+            _,
+        ) => {
+            leave(id, None);
+            drop_session(at, &session, None);
+            tidy_next(at, then);
+        }
         (Some(Subject::Session { shown, .. }), Some((session, Some(worktree)))) => {
             let id = id.to_owned();
             work::spawn(move || {
@@ -700,7 +779,7 @@ fn finish(id: &str) {
         }
         (Some(Subject::Session { id: session, .. }), _) => {
             leave(id, None);
-            drop_session(at, &session, Loss::Nothing);
+            drop_session(at, &session, Some(Loss::Nothing));
             tidy_next(at, then);
         }
         (None, _) => {}
@@ -729,7 +808,7 @@ fn delete_unless_changed(id: &str, session: String, shown: &Kept, kept: Kept, th
 pub(super) fn end_changed(at: ScreenId, id: &str, goes: Option<(&str, Kept)>) {
     leave(id, None);
     if let Some((session, kept)) = goes {
-        drop_session(at, session, Loss::Agreed(kept));
+        drop_session(at, session, Some(Loss::Agreed(kept)));
     }
 }
 
@@ -763,8 +842,9 @@ fn drop_project(at: ScreenId, project: &str, goes: &[String]) {
     });
 }
 
-/// A worktree with which more than `loss` would be lost stays, and the user is told.
-fn drop_session(at: ScreenId, session: &str, loss: Loss) {
+/// A worktree with which more than `loss` would be lost stays, and the user is told. Without `loss` it
+/// stays as it is.
+fn drop_session(at: ScreenId, session: &str, loss: Option<Loss>) {
     with(|state| {
         let (project, worktree) = match state.workspace.session(session) {
             Some(entry) => (
@@ -779,7 +859,7 @@ fn drop_session(at: ScreenId, session: &str, loss: Loss) {
             crate::rewind::release(project, session.to_owned(), true);
         }
         state.show_what_is_left();
-        if let (Some(project), Some(worktree)) = (project, worktree) {
+        if let (Some(project), Some(worktree), Some(loss)) = (project, worktree, loss) {
             work::remove(project, worktree, loss, move |root, reason| {
                 tell_kept(at, &root, &reason);
             });
@@ -800,6 +880,54 @@ fn tell_kept(at: ScreenId, root: &Path, reason: &str) {
 }
 
 impl State {
+    /// `title`, and of which session, while several are being deleted.
+    fn told_apart(&self, id: &str, title: String) -> String {
+        let subject = self.removals.iter().find(|removal| removal.id == id);
+        let session = match subject.map(|removal| &removal.subject) {
+            Some(Subject::Session { id, .. }) if self.removals.len() > 1 => {
+                self.workspace.session(id)
+            }
+            _ => None,
+        };
+        match session.map(Session::name).filter(|name| !name.is_empty()) {
+            Some(name) => tr!(
+                "removal-of-session",
+                session = name.to_owned(),
+                what = title
+            ),
+            None => title,
+        }
+    }
+
+    pub(super) fn question_of_sessions(&self, goes: &[Tidied], busy: usize) -> Option<Question> {
+        let goes: Vec<_> = (goes.iter())
+            .filter(|(session, _)| {
+                self.workspace.session(session).is_some() && self.can_delete(session)
+            })
+            .collect();
+        let worktrees = goes.iter().filter_map(|(_, kept)| kept.as_ref());
+        let looked: Vec<_> = worktrees.map(|kept| kept.left.as_ref()).collect();
+        let mut parts = vec![tr!("dialog-delete-sessions-message")];
+        parts.extend(about_worktrees(&looked));
+        parts.extend(self.about_stopping(goes.iter().map(|(session, _)| &**session)));
+        if busy > 0 {
+            parts.push(tr!("removal-sessions-busy", count = busy));
+        }
+        (!goes.is_empty()).then(|| Question::Confirm {
+            title: tr!("dialog-delete-sessions-title", count = goes.len()),
+            message: parts.join("\n\n"),
+            button: tr!("dialog-delete-button"),
+        })
+    }
+
+    pub(super) fn question_of_change(&self, id: &str, kept: &Kept) -> Question {
+        Question::Confirm {
+            title: self.told_apart(id, tr!("removal-changed-title")),
+            message: losses(tr!("removal-changed-message"), kept.left.as_ref()),
+            button: tr!("dialog-delete-button"),
+        }
+    }
+
     /// What to ask about the cleanup command `run`. `None` if it ended since, or if it is not
     /// waited for any more.
     pub(super) fn question_of_cleanup(&self, id: &str, run: &str, runs: bool) -> Option<Question> {
@@ -813,7 +941,7 @@ impl State {
         let output = end_of(&state.output);
         Some(if runs {
             Question::Choose {
-                title: tr!("removal-long-title"),
+                title: self.told_apart(id, tr!("removal-long-title")),
                 message: tr!("removal-long-message"),
                 output,
                 choices: vec![
@@ -830,7 +958,7 @@ impl State {
         } else {
             let result = result(&state).unwrap_or_default();
             Question::Choose {
-                title: tr!("removal-failed-title"),
+                title: self.told_apart(id, tr!("removal-failed-title")),
                 message: tr!("removal-failed-message", result = result),
                 output,
                 choices: vec![

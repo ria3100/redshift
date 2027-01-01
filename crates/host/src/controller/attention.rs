@@ -120,6 +120,8 @@ impl State {
                 };
                 self.snooze_all(at, &sessions, until.until(now(), time_offset));
             }
+            // Is done in `removal.rs`.
+            OnSessions::Delete {} => {}
             OnSessions::EndSnooze {} => {
                 for session in &sessions {
                     if let Some(session) = self.workspace.session_mut(session) {
@@ -142,6 +144,7 @@ impl State {
             OnSessions::Unarchive {} => entry.archived,
             OnSessions::Snooze { .. } => entry.can_be_snoozed(activity),
             OnSessions::EndSnooze {} => entry.snoozed_until.is_some(),
+            OnSessions::Delete {} => self.can_delete(session),
         }
     }
 

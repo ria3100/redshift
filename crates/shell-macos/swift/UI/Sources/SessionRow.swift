@@ -75,6 +75,9 @@ struct PickedMenu: View {
         }
         Divider()
         Button(L10n.sidebarPickedLeave) { rust.send(.leavePicked) }
+        Divider()
+        Button(L10n.sidebarPickedDelete(count: Int(picked.canDelete)), role: .destructive) { rust.send(.doToPicked(what: .delete)) }
+            .disabled(picked.canDelete == 0)
     }
 
     private func item(_ title: (Int) -> String, _ count: UInt32, _ what: OnSessions) -> some View {

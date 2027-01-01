@@ -46,6 +46,7 @@ sidebar-picked-snooze = スヌーズ（{ $count }）
 # `time` is one of the times of Snooze, such as “For 1 Hour”.
 sidebar-picked-snooze-until = { $time }（{ $count }）
 sidebar-picked-snooze-end = スヌーズを解除（{ $count }）
+sidebar-picked-delete = 削除（{ $count }）…
 
 ## Labels that are in English in every language, unlike what VoiceOver and tooltips say.
 

@@ -215,6 +215,7 @@ redshift_shape::contract! {
         can_unarchive: u32,
         can_snooze: u32,
         can_end_snooze: u32,
+        can_delete: u32,
         /// Commands run in some of them, which archiving stops.
         archive_stops: bool,
     }
@@ -1964,6 +1965,8 @@ redshift_shape::contract! {
         Unarchive {},
         Snooze { until: SnoozeUntil },
         EndSnooze {},
+        /// Asks once for all.
+        Delete {},
     }
 
     enum PullState { Draft, Open, Merged, Closed }
