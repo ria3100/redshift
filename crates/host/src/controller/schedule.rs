@@ -344,7 +344,7 @@ impl State {
                     }
                 }
             }
-            Action::RunSchedule { schedule } if !self.is_busy(&schedule) => {
+            Action::RunSchedule { schedule } if self.can_run(&schedule) => {
                 self.scheduling.tried_room.remove(&schedule);
                 self.examine(&schedule, Some(Cause::Hand));
             }
@@ -1265,11 +1265,11 @@ impl State {
     }
 
     fn edit_schedule(&mut self, at: ScreenId, schedule: Option<String>) {
-        let is_gone = |id: &String| self.scheduling.kept.get(id).is_none();
+        let is_refused = |id: &String| !self.scheduling.kept.get(id).is_some_and(can_edit);
         let Some(screen) = self.screens.get_mut(at) else {
             return;
         };
-        if screen.schedule_sheet.is_some() || schedule.as_ref().is_some_and(is_gone) {
+        if screen.schedule_sheet.is_some() || schedule.as_ref().is_some_and(is_refused) {
             return;
         }
         screen.schedule_history = None;
@@ -1465,6 +1465,10 @@ impl State {
             } else {
                 self.agents.first().into()
             },
+            first_times: Trigger::first(now(), time_offset)
+                .iter()
+                .map(trigger_item)
+                .collect(),
             least_apart: LEAST_APART,
             most_apart: MOST_APART,
             refused: sheet.refused.clone(),
@@ -1485,6 +1489,9 @@ impl State {
         let plan = &schedule.plan;
         let project = self.workspace.project(&plan.project);
         let obstacle = self.scheduling.obstacles.get(&schedule.id);
+        let is_past = schedule.has_passed(now());
+        let sessions = snapshot::count(self.workspace.begun_by(&schedule.id).count());
+        let checks_worktrees = self.looking.is_told(&Group::Schedule(schedule.id.clone()));
         ScheduleItem {
             id: schedule.id.clone(),
             name: schedule_name(schedule),
@@ -1503,13 +1510,13 @@ impl State {
             effort: plan.effort.clone(),
             mode: agent_mode(plan.mode),
             on: schedule.on,
-            is_past: schedule.has_passed(now()),
+            can_switch: schedule.on || !is_past,
+            is_past,
+            can_edit: can_edit(schedule),
+            can_run: self.can_run(&schedule.id),
             next: schedule.next(now(), time_offset).map(seconds),
             is_owed: schedule.on && schedule.owed,
-            waits_for: ((schedule.on && schedule.owed)
-                || self.scheduling.by_hand.contains(&schedule.id))
-            .then(|| self.holder_for(&schedule.id))
-            .flatten(),
+            waits_for: self.waits_for(schedule),
             problem: if schedule.gave_up() {
                 Some(tr!("schedules-gave-up"))
             } else {
@@ -1520,12 +1527,27 @@ impl State {
                 .flatten()
                 .map(seconds),
             can_review: matches!(obstacle, Some(Obstacle::NotAgreed { .. })),
-            sessions: snapshot::count(self.workspace.begun_by(&schedule.id).count()),
+            sessions,
+            can_delete_sessions: sessions > 0 && !checks_worktrees,
             can_tidy: obstacle == Some(&Obstacle::TooManyWorktrees),
-            checks_worktrees: self.looking.is_told(&Group::Schedule(schedule.id.clone())),
+            checks_worktrees,
             is_busy: self.is_busy(&schedule.id),
             last: schedule.runs.first().map(|run| self.run_of(run)),
         }
+    }
+
+    /// Whom it waits for, once it is to begin.
+    fn waits_for(&self, schedule: &Schedule) -> Option<FolderHolder> {
+        let is_due =
+            (schedule.on && schedule.owed) || self.scheduling.by_hand.contains(&schedule.id);
+        is_due.then(|| self.holder_for(&schedule.id)).flatten()
+    }
+
+    /// Whether the user can begin a run now.
+    fn can_run(&self, id: &str) -> bool {
+        self.scheduling.kept.get(id).is_some_and(|schedule| {
+            can_edit(schedule) && !self.is_busy(id) && self.waits_for(schedule).is_none()
+        })
     }
 
     fn run_of(&self, run: &Run) -> ScheduleRun {
@@ -1740,6 +1762,11 @@ fn chosen_trigger(
         }
         (None, _) => Ok(trigger),
     }
+}
+
+/// Saving would replace a trigger that this version does not know.
+fn can_edit(schedule: &Schedule) -> bool {
+    !matches!(schedule.plan.trigger, Trigger::Unknown(_))
 }
 
 fn trigger_item(trigger: &Trigger) -> ScheduleTrigger {
@@ -2312,6 +2339,48 @@ mod tests {
             state.schedule_item(entry)
         });
         assert!(!item.on && item.is_past);
+    }
+
+    #[test]
+    fn what_can_be_done_with_a_schedule_is_said_with_it() {
+        let app = App::new();
+        let item = || {
+            on(|state| {
+                let entry = state.scheduling.kept.get(&app.schedule).unwrap();
+                state.schedule_item(entry)
+            })
+        };
+        let schedule = || app.schedule.clone();
+        let ready = item();
+        assert!(ready.can_edit && !ready.can_run && ready.can_switch);
+        on(|state| state.end_run("a", Some(Outcome::Done), 1));
+        assert!(item().can_run && !item().can_delete_sessions);
+        on(|state| state.workspace.sessions[0].schedule = Some(schedule()));
+        assert!(item().can_delete_sessions);
+
+        on(|state| {
+            let entry = state.scheduling.kept.get_mut(&schedule()).unwrap();
+            entry.plan.trigger = Trigger::Unknown(serde_json::json!({"type": "webhook"}));
+        });
+        let unknown = item();
+        assert!(!unknown.can_edit && !unknown.can_run);
+        on(|state| {
+            let schedule = Some(schedule());
+            state.perform_schedule(AT, Action::EditSchedule { schedule });
+        });
+        assert!(on(|state| state
+            .screens
+            .get(AT)
+            .unwrap()
+            .schedule_sheet
+            .is_none()));
+
+        on(|state| {
+            let entry = state.scheduling.kept.get_mut(&schedule()).unwrap();
+            entry.plan.trigger = Trigger::Once { at: 1 };
+            entry.on = false;
+        });
+        assert!(!item().can_switch && item().can_edit);
     }
 
     #[test]

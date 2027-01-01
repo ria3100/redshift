@@ -77,7 +77,7 @@ struct ScheduleHistoryView: View {
             if item.checksWorktrees { ChecksWorktrees() }
             Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }
                 .buttonStyle(.normal)
-                .disabled(item.checksWorktrees || isAway)
+                .disabled(!item.canDeleteSessions || isAway)
         }
     }
 
@@ -88,7 +88,7 @@ struct ScheduleHistoryView: View {
                 .disabled(!item.canEdit || isAway)
             Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }
                 .buttonStyle(.normal)
-                .disabled(item.isBusy || item.waitsFor != nil || !item.canEdit || isAway)
+                .disabled(!item.canRun || isAway)
             Spacer()
             Button(L10n.schedulesHistoryClose, action: close)
                 .buttonStyle(.primary)
@@ -151,7 +151,7 @@ private struct RunRow: View {
         if let due = run.due { details.append(L10n.schedulesRunDue(time: timeOfDue(due))) }
         if run.byHand { details.append(L10n.schedulesByHand) }
         if run.stateText.saysMore { details.append(run.stateText.full) }
-        return details + run.skipped.map { L10n.schedulesSkipped(count: Int($0.times), why: $0.why.word) }
+        return details + run.skippedTexts
     }
 
     /// Without the day if the run began on that.
@@ -160,6 +160,11 @@ private struct RunRow: View {
         guard Calendar.current.isDate(dueDate, inSameDayAs: began) else { return shortTime(due) }
         return DateFormatter.localizedString(from: dueDate, dateStyle: .none, timeStyle: .short)
     }
+}
+
+extension ScheduleRun {
+    /// The times that passed because of it.
+    var skippedTexts: [String] { skipped.map { L10n.schedulesSkipped(count: Int($0.times), why: $0.why.word) } }
 }
 
 extension SkipReason {

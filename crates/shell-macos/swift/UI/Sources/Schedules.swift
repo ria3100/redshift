@@ -84,7 +84,7 @@ private struct ScheduleRow: View {
 
     var body: some View {
         let project = item.projectName ?? L10n.schedulesGoneProject
-        VStack(alignment: .leading, spacing: Spacing.small) {
+        VStack(alignment: .leading, spacing: 0) {
             Button(action: edit) {
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     HStack(spacing: Spacing.standard) {
@@ -115,7 +115,6 @@ private struct ScheduleRow: View {
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryTextOnGlass)
                     .materialInk()
-                    if item.isBusy, let run = item.last { RunNote(run: run) }
                     if let problem = item.problem { Problem(problem, onGlass: true) }
                 }
                 .padding(.horizontal, rowLeading)
@@ -130,23 +129,26 @@ private struct ScheduleRow: View {
             .overlay(alignment: .topTrailing) {
                 Toggle(L10n.schedulesOnNamed(name: item.name, project: project), isOn: isOn)
                     .formSwitch()
-                    .disabled(item.isPast && !item.on)
+                    .disabled(!item.canSwitch)
                     .padding(.trailing, rowLeading)
                     .padding(.top, Spacing.standard - Spacing.tight)
+            }
+            if let run = item.last {
+                LastRun(run: run, name: item.name) { send(.showScheduleHistory(schedule: item.id)) }
             }
             if item.canReview {
                 remedy(L10n.schedulesReview, .reviewScheduledBot(schedule: item.id))
             }
             if item.canTidy {
                 remedy(L10n.schedulesTidy, .tidySchedule(schedule: item.id))
-                    .disabled(item.checksWorktrees)
+                    .disabled(!item.canDeleteSessions)
             }
         }
         .contextMenu {
             Button(L10n.schedulesEdit, action: edit).disabled(!item.canEdit)
             Button(L10n.schedulesHistory) { send(.showScheduleHistory(schedule: item.id)) }
-            Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }.disabled(item.isBusy || item.waitsFor != nil || !item.canEdit)
-            Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }.disabled(item.sessions == 0 || item.checksWorktrees)
+            Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }.disabled(!item.canRun)
+            Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }.disabled(!item.canDeleteSessions)
             Divider()
             Button(L10n.schedulesDelete, role: .destructive) { send(.deleteSchedule(schedule: item.id)) }
         }
@@ -158,7 +160,7 @@ private struct ScheduleRow: View {
         Button { send(action) } label: { Text(title).materialInk() }
             .buttonStyle(.normal)
             .padding(.leading, rowLeading)
-            .padding(.bottom, Spacing.small)
+            .padding(.vertical, Spacing.small)
     }
 
     private var isOn: Binding<Bool> {
@@ -167,9 +169,6 @@ private struct ScheduleRow: View {
 
     private func tooltip(_ project: String) -> String {
         var lines = [L10n.schedulesEditNamed(name: item.name, project: project)]
-        if let run = item.last {
-            lines.append(L10n.schedulesLast(result: run.stateText.full, time: shortTime(run.at, in: .middleOfSentence)))
-        }
         if let holder = item.waitsFor { lines.append(holder.text) }
         if let machine { lines.append(machine.label) }
         return lines.joined(separator: "\n")
@@ -205,16 +204,61 @@ struct ScheduleOutlook: View {
     }
 }
 
-/// What goes on in a row on the window's glass.
-private struct RunNote: View {
+/// How the last run went, and when. Leads to the history.
+private struct LastRun: View {
     let run: ScheduleRun
+    /// Of the schedule.
+    let name: String
+    let showHistory: () -> Void
 
     var body: some View {
-        HStack(spacing: Spacing.small) {
-            StateDot(meaning: run.meaning, text: run.stateText, onGlass: true)
-            StateWord(meaning: run.meaning, text: run.stateText, onGlass: true)
+        Button(action: showHistory) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
+                StateDot(meaning: run.meaning, text: run.stateText, onGlass: true)
+                VStack(alignment: .leading, spacing: Spacing.tight) {
+                    // The time goes below a result that leaves no room for it.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Spacing.small) {
+                            result.fixedSize()
+                            Text(verbatim: "·").accessibilityHidden(true)
+                            time
+                        }
+                        VStack(alignment: .leading, spacing: Spacing.tight) {
+                            result.fixedSize(horizontal: false, vertical: true)
+                            time
+                        }
+                    }
+                    ForEach(run.skippedTexts, id: \.self) {
+                        Text(verbatim: $0).materialInk().fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.forward").accessibilityHidden(true).materialInk()
+            }
+            .textRole(.caption)
+            .foregroundStyle(ColorRole.secondaryTextOnGlass)
+            .padding(.horizontal, rowLeading)
+            .padding(.vertical, Spacing.tight)
+            .contentShape(.rect)
         }
-        .textRole(.caption, weight: .semibold)
+        .buttonStyle(.row())
+        .help(L10n.schedulesHistoryNamed(name: name))
+        .accessibilityLabel(spoken)
+        .accessibilityHint(L10n.schedulesHistoryNamed(name: name))
+    }
+
+    private var spoken: String {
+        let last = L10n.schedulesLast(result: run.stateText.full, time: shortTime(run.at, in: .middleOfSentence))
+        return ([last] + run.skippedTexts).formatted(.list(type: .and, width: .narrow))
+    }
+
+    private var result: some View {
+        StateWord(meaning: run.meaning, text: StateText(run.stateText.full), onGlass: true)
+            .textRole(.caption, weight: .semibold)
+    }
+
+    private var time: some View {
+        Text(verbatim: shortTime(run.at)).lineLimit(1).materialInk()
     }
 }
 
@@ -248,11 +292,6 @@ struct Problem: View {
         }
         .textRole(.caption)
     }
-}
-
-extension ScheduleItem {
-    /// Saving would replace a trigger that this version does not know.
-    var canEdit: Bool { trigger != .unknown }
 }
 
 extension FolderHolder {

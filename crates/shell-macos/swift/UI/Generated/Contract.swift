@@ -1217,6 +1217,7 @@ nonisolated public struct ScheduleList: Codable, Hashable, Sendable {
 nonisolated public struct ScheduleSheet: Codable, Hashable, Sendable {
     public var id: String
     public var item: ScheduleItem?
+    public var firstTimes: [ScheduleTrigger]
     public var project: String?
     public var bot: BotChoice?
     public var projects: [ScheduleProject]
@@ -1226,9 +1227,10 @@ nonisolated public struct ScheduleSheet: Codable, Hashable, Sendable {
     public var mostApart: UInt32
     public var refused: ScheduleRefused?
 
-    public init(id: String, item: ScheduleItem?, project: String?, bot: BotChoice?, projects: [ScheduleProject], agents: [ScheduleAgent], defaultAgent: String, leastApart: UInt32, mostApart: UInt32, refused: ScheduleRefused?) {
+    public init(id: String, item: ScheduleItem?, firstTimes: [ScheduleTrigger], project: String?, bot: BotChoice?, projects: [ScheduleProject], agents: [ScheduleAgent], defaultAgent: String, leastApart: UInt32, mostApart: UInt32, refused: ScheduleRefused?) {
         self.id = id
         self.item = item
+        self.firstTimes = firstTimes
         self.project = project
         self.bot = bot
         self.projects = projects
@@ -1255,7 +1257,10 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
     public var effort: String?
     public var mode: AgentMode
     public var on: Bool
+    public var canSwitch: Bool
     public var isPast: Bool
+    public var canEdit: Bool
+    public var canRun: Bool
     public var next: Double?
     public var isOwed: Bool
     public var waitsFor: FolderHolder?
@@ -1263,12 +1268,13 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
     public var limitResetsAt: Double?
     public var canReview: Bool
     public var sessions: UInt32
+    public var canDeleteSessions: Bool
     public var canTidy: Bool
     public var checksWorktrees: Bool
     public var isBusy: Bool
     public var last: ScheduleRun?
 
-    public init(id: String, name: String, bot: ScheduleBot?, project: String, projectName: String?, instruction: String, place: SchedulePlace, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, isPast: Bool, next: Double?, isOwed: Bool, waitsFor: FolderHolder?, problem: String?, limitResetsAt: Double?, canReview: Bool, sessions: UInt32, canTidy: Bool, checksWorktrees: Bool, isBusy: Bool, last: ScheduleRun?) {
+    public init(id: String, name: String, bot: ScheduleBot?, project: String, projectName: String?, instruction: String, place: SchedulePlace, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, canSwitch: Bool, isPast: Bool, canEdit: Bool, canRun: Bool, next: Double?, isOwed: Bool, waitsFor: FolderHolder?, problem: String?, limitResetsAt: Double?, canReview: Bool, sessions: UInt32, canDeleteSessions: Bool, canTidy: Bool, checksWorktrees: Bool, isBusy: Bool, last: ScheduleRun?) {
         self.id = id
         self.name = name
         self.bot = bot
@@ -1283,7 +1289,10 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
         self.effort = effort
         self.mode = mode
         self.on = on
+        self.canSwitch = canSwitch
         self.isPast = isPast
+        self.canEdit = canEdit
+        self.canRun = canRun
         self.next = next
         self.isOwed = isOwed
         self.waitsFor = waitsFor
@@ -1291,6 +1300,7 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
         self.limitResetsAt = limitResetsAt
         self.canReview = canReview
         self.sessions = sessions
+        self.canDeleteSessions = canDeleteSessions
         self.canTidy = canTidy
         self.checksWorktrees = checksWorktrees
         self.isBusy = isBusy

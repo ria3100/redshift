@@ -372,13 +372,14 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
   screen since it was opened, saving keeps it open with a warning above the buttons, as in the schedule editor. The same
   warning names the commands that have a name but no text; a row with neither is left out.
 - **Schedules** (`Schedules.swift`) are listed in the sidebar: for each its name (the first line of its instruction), times, project, its bot if it has one, a switch, and what goes on,
-  the next run or what is in the way, with a button that helps. The last run is in the tooltip. A run that waits for the project's folder names the session that goes on
+  the next run or what is in the way, with a button that helps. Below, once it has run, a line says how the last run went, in the words of the history,
+  and when, with the times that passed because of it; it opens the history. A run that waits for the project's folder names the session that goes on
   there, in two lines at most; the history has a button that opens it.
-  A run has the same dot, colors and words as a session, in the row while it goes on and in the history, a sheet of its own from
+  A run has the same dot, colors and words as a session, in that line and in the history, a sheet of its own from
   the row's menu, where the line below has what
   the word leaves out, the time it was for if it began late, and how many times passed because of it. Schedules in a bot's menu
   lists only those of that bot, with a button that shows all. A click on a row opens the editor, a sheet, and so do the plus
-  and New Schedule… in the File menu. It stays when the sidebar goes back to the sessions. The history opens them, and has Run Now, the editor and the deletion of sessions.
+  and New Schedule… in the File menu. The host says what a new one begins with and which actions can be used. It stays when the sidebar goes back to the sessions. The history opens them, and has Run Now, the editor and the deletion of sessions.
 - **The schedule editor** (`ScheduleEditor.swift`) needs no bot. In a new schedule, choosing one fills in the agent and model that it has, unless the user changed them. The files of one that comes with the repository can be looked at
   and agreed to in a sheet above the editor, which keeps what was typed. It can always save; what is missing or wrong is said below the group that it is about, and goes
   with the next change. Runs repeat on days, chosen with a round button each, at an interval of hours and minutes, whose

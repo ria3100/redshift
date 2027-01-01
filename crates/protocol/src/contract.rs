@@ -864,6 +864,8 @@ redshift_shape::contract! {
     struct ScheduleSheet {
         id: String,
         item: Option<ScheduleItem>,
+        /// What each way to repeat begins with; a new schedule has the first.
+        first_times: Vec<ScheduleTrigger>,
         /// The project and the bot a new one is for at first.
         project: Option<String>,
         bot: Option<BotChoice>,
@@ -894,8 +896,13 @@ redshift_shape::contract! {
         effort: Option<String>,
         mode: AgentMode,
         on: bool,
-        /// Its only time has passed, so it cannot be turned on.
+        /// Not while it is off and its only time has passed.
+        can_switch: bool,
+        /// Its only time has passed.
         is_past: bool,
+        /// Saving would not replace a trigger that this version does not know.
+        can_edit: bool,
+        can_run: bool,
         /// Seconds since 1970.
         next: Option<f64>,
         /// Its time has come, and it has not begun yet.
@@ -910,6 +917,8 @@ redshift_shape::contract! {
         can_review: bool,
         /// The sessions it began that are still there.
         sessions: u32,
+        /// There are some, and they are not being looked at.
+        can_delete_sessions: bool,
         /// They have too many worktrees.
         can_tidy: bool,
         /// These are looked at before the user is asked whether to delete the sessions, which takes long.

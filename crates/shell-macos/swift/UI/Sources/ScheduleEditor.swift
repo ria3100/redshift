@@ -8,7 +8,6 @@ import SwiftUI
 private let sheetWidth: CGFloat = 580
 /// The content scrolls beyond this height.
 private let contentHeight: CGFloat = 460
-private let morning = 9 * minutesPerHour
 
 /// What the user chose, before it is saved.
 private struct Choices: Equatable {
@@ -30,16 +29,18 @@ private struct Choices: Equatable {
     var instruction = ""
     var place = SchedulePlace.worktree
     var when = When.days
-    var days = workdays
-    var at = morning
-    var apart = minutesPerHour
-    var moment = Choices.tomorrow
+    var days: Set<UInt32> = []
+    var at: UInt32 = 0
+    var apart: UInt32 = 0
+    var moment = Date.distantPast
     var agent = ""
     var model: String?
     var effort: String?
     var mode = AgentMode.auto
 
     init(_ sheet: ScheduleSheet) {
+        // The first is taken last, and so is the way that is chosen.
+        for trigger in sheet.firstTimes.reversed() { take(trigger) }
         guard let item = sheet.item else {
             project = sheet.project ?? sheet.projects.first?.id ?? ""
             bot = sheet.bot
@@ -55,16 +56,16 @@ private struct Choices: Equatable {
         model = item.model
         effort = item.effort
         mode = item.mode
-        switch item.trigger {
+        take(item.trigger)
+    }
+
+    private mutating func take(_ trigger: ScheduleTrigger) {
+        switch trigger {
         case let .every(minutes): (when, apart) = (.interval, minutes)
         case let .days(days, at): (when, self.days, self.at) = (.days, Set(days), at)
         case let .once(at): (when, moment) = (.once, Date(timeIntervalSince1970: Double(at)))
         case .unknown: break
         }
-    }
-
-    private static var tomorrow: Date {
-        Calendar.current.date(byAdding: .day, value: 1, to: timeOfToday(morning)) ?? Date()
     }
 
     private mutating func begin(with agent: ScheduleAgent?, _ id: String) {

@@ -74,6 +74,7 @@ schedules-ask-warning = It stops at the first command that needs your approval, 
 schedules-run-now = Run Now
 schedules-runs = History
 schedules-history = History…
+schedules-history-named = Show the history of { $name }
 schedules-history-edit = Edit…
 schedules-history-close = Close
 schedules-no-runs = It has not run yet.

@@ -17,6 +17,11 @@ pub(crate) const DAY: i64 = 24 * HOUR;
 pub const LEAST_APART: u32 = 30;
 /// And at most this many. What is rarer goes by days.
 pub const MOST_APART: u32 = DAY_MINUTES;
+/// The time of day that a new schedule begins with.
+const FIRST_AT: u32 = 9 * 60;
+/// From Monday to Friday.
+const FIRST_DAYS: std::ops::Range<u32> = 0..5;
+const FIRST_APART: u32 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -49,6 +54,29 @@ pub enum Flaw {
 }
 
 impl Trigger {
+    /// What each way to repeat begins with in a new schedule, the one that it has first. A single
+    /// moment is tomorrow.
+    pub fn first(now: i64, offset_at: impl Fn(i64) -> i64) -> [Self; 3] {
+        let every_day = |at| Self::Days {
+            days: (0..7).collect(),
+            at,
+        };
+        let next = |at, from| every_day(at).next(from, from, &offset_at);
+        let tomorrow = next(0, now).and_then(|midnight| next(FIRST_AT, midnight));
+        [
+            Self::Days {
+                days: FIRST_DAYS.collect(),
+                at: FIRST_AT,
+            },
+            Self::Every {
+                minutes: FIRST_APART,
+            },
+            Self::Once {
+                at: tomorrow.unwrap_or(now + DAY),
+            },
+        ]
+    }
+
     pub fn flaw(&self) -> Option<Flaw> {
         match self {
             Self::Every { minutes } if *minutes < LEAST_APART => Some(Flaw::TooOften),
@@ -182,6 +210,31 @@ mod tests {
         std::iter::successors(next(&from), next)
             .take(count)
             .collect()
+    }
+
+    #[test]
+    fn a_new_schedule_begins_on_workdays_and_a_single_moment_is_tomorrow() {
+        const NINE: i64 = 9 * HOUR;
+        let ahead = |_| 9 * HOUR;
+        // Early and late on a day that is 1 January 1970 by the clock on the wall.
+        for now in [-8 * HOUR, 14 * HOUR] {
+            let [days, every, once] = Trigger::first(now, ahead);
+            let workdays = (0..5).collect();
+            assert_eq!(
+                days,
+                Trigger::Days {
+                    days: workdays,
+                    at: 540
+                }
+            );
+            assert_eq!(every, Trigger::Every { minutes: 60 });
+            assert_eq!(
+                once,
+                Trigger::Once {
+                    at: DAY + NINE - 9 * HOUR
+                }
+            );
+        }
     }
 
     #[test]

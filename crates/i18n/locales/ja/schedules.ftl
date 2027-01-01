@@ -68,6 +68,7 @@ schedules-ask-warning = 許可が必要なコマンドがあると、そこで�
 schedules-run-now = 今すぐ実行
 schedules-runs = 履歴
 schedules-history = 履歴…
+schedules-history-named = 「{ $name }」の履歴を表示
 schedules-history-edit = 編集…
 schedules-history-close = 閉じる
 schedules-no-runs = まだ実行していません。

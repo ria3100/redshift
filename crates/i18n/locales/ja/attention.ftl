@@ -47,7 +47,7 @@ put-away-snoozed =
         [1] スヌーズしました
        *[other] { $count } 件をスヌーズしました
     }
-put-away-stopped = 止めたコマンドとターミナルは戻りません
+put-away-stopped = 停止したコマンドと閉じたターミナルは戻りません
 put-away-undo = 元に戻す
 put-away-undone = { $count } 件を戻しました。{ $left } 件は変わっていたため、そのままです
 put-away-undo-archive = 片付けを元に戻す

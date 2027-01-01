@@ -47,7 +47,7 @@ put-away-snoozed =
         [one] Snoozed
        *[other] Snoozed { $count }
     }
-put-away-stopped = Stopped commands and terminals stay closed
+put-away-stopped = Stopped commands and closed terminals do not come back
 put-away-undo = Undo
 put-away-undone = Brought back { $count }. Left { $left } that had changed.
 put-away-undo-archive = Undo Archive
