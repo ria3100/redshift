@@ -104,6 +104,7 @@ pull-reopening = 未解決に変更中…
 pull-not-settled = 変更できませんでした
 pull-ended = マージまたはクローズされた PR には、Redshift から書き込めません
 pull-thread-gone = スレッドが見つかりません
+pull-thread-unread = このスレッドは、ここに表示されていません。ブラウザで確認してください。
 pull-locked = GitHub で会話がロックされています
 pull-post-no-permission = この操作をする権限がありません
 pull-left = 送信していない文

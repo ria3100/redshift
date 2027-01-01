@@ -278,7 +278,13 @@ private struct PullPageView: View {
             if page.talks.isEmpty, !page.moreTalks { note(L10n.pullNoComments) }
             comment
         }
-        ForEach(model.lost(among: page.talks), id: \.self) { left(at: $0, .gone) }
+        ForEach(model.lost(among: page.talks), id: \.self) { place in
+            VStack(alignment: .leading, spacing: Spacing.standard) {
+                // Not all of them were read.
+                if page.moreTalks { reason(L10n.pullThreadUnread, opensPage: true) } else { note(PostObstacle.gone.title) }
+                left(at: place)
+            }
+        }
         ForEach(page.talks, id: \.id) { talk($0) }
         if page.moreTalks { note(L10n.pullMore) }
     }
@@ -506,13 +512,7 @@ private struct PullPageView: View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
             if let place = model.place(.pull) {
                 if let obstacle = page.cannotComment {
-                    HStack(spacing: Spacing.standard) {
-                        note(obstacle.title)
-                        Spacer(minLength: 0)
-                        if obstacle == .ended {
-                            Button(L10n.pullBrowser) { send(.openPull(session: session)) }.buttonStyle(.normal)
-                        }
-                    }
+                    reason(obstacle.title, opensPage: obstacle == .ended)
                     left(at: place)
                 } else if model.isOpen(place) {
                     editor(at: place)
@@ -524,6 +524,17 @@ private struct PullPageView: View {
         }
         .onChange(of: page.posting?.state.title) { _, title in
             if let title { AccessibilityNotification.Announcement(title).post() }
+        }
+    }
+
+    /// Why nothing can be written.
+    private func reason(_ text: String, opensPage: Bool) -> some View {
+        HStack(spacing: Spacing.standard) {
+            note(text)
+            Spacer(minLength: 0)
+            if opensPage {
+                Button(L10n.pullBrowser) { send(.openPull(session: session)) }.buttonStyle(.normal)
+            }
         }
     }
 
@@ -596,11 +607,11 @@ private struct PullPageView: View {
 
     /// What the user wrote where nothing can be said any more.
     @ViewBuilder
-    private func left(at place: ReplyPlace, _ obstacle: PostObstacle? = nil) -> some View {
+    private func left(at place: ReplyPlace) -> some View {
         let text = model.reply(at: place)
         if !text.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.standard) {
-                note([L10n.pullLeft, obstacle?.title].compactMap(\.self).joined(separator: " · "))
+                note(L10n.pullLeft)
                 Text(verbatim: text).textRole(.body).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 Button(L10n.pullLeftDelete) { model.write("", at: place) }.buttonStyle(.normal)
             }

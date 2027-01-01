@@ -124,6 +124,7 @@ pull-reopening = Unresolving…
 pull-not-settled = The thread wasn’t changed
 pull-ended = Redshift can’t write to a pull request that was merged or closed
 pull-thread-gone = The thread wasn’t found
+pull-thread-unread = This thread isn’t shown here. Check it in the browser.
 pull-locked = The conversation is locked on GitHub
 pull-post-no-permission = You don’t have permission to do this
 pull-left = Not posted
