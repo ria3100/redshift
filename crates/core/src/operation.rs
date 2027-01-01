@@ -20,6 +20,8 @@ const PORT_TRIES: u16 = 200;
 /// After SIGTERM and after SIGKILL.
 const GRACE: Duration = Duration::from_secs(5);
 const LAST_WAIT: Duration = Duration::from_secs(2);
+/// What [`Stop`] takes at most.
+pub const LONGEST_STOP: Duration = GRACE.saturating_add(LAST_WAIT);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -24,7 +24,7 @@ use redshift_protocol::marks::identity;
 /// An agent first ends the commands it runs.
 pub(crate) const GRACE: Duration = Duration::from_secs(5);
 const LAST_WAIT: Duration = Duration::from_secs(2);
-/// An agent and what it leaves have ended by then, as far as they can be ended.
+/// What an agent and then what it leaves take at most.
 pub(crate) const LONGEST_END: Duration = GRACE.saturating_add(LAST_WAIT);
 const POLL: Duration = Duration::from_millis(50);
 /// A process that ends cannot be read for a few milliseconds before it is gone.

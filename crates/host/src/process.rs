@@ -9,12 +9,13 @@ use std::io::{BufRead as _, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use redshift_agent::Program;
 use redshift_core::log;
+use redshift_core::operation::LONGEST_STOP;
 use redshift_os::group::{Member, Pack, Signal, tell_child, wait_for_end};
 use redshift_os::local::UnixStream;
 use redshift_os::on_main;
@@ -33,6 +34,7 @@ use crate::sudden::Programs;
 const ERROR_TAIL: usize = 1000;
 /// For the looks at the processes that end, which take longer on a busy Mac.
 const SLACK: Duration = Duration::from_secs(3);
+const LAST_SIGNAL: Duration = Duration::from_secs(1);
 
 /// What a process reports, on the main thread.
 pub(crate) enum Report {
@@ -82,22 +84,47 @@ struct Shared {
     is_told: bool,
 }
 
-/// How many processes are being ended.
-static ENDING: Mutex<usize> = Mutex::new(0);
-static ENDED: Condvar = Condvar::new();
+/// The processes that are being ended.
+static ENDINGS: Endings = Endings::new();
+
+struct Endings {
+    all: Mutex<Vec<Arc<Mutex<Shared>>>>,
+    fewer: Condvar,
+}
 
 /// A process that is being ended.
-struct Ending;
+struct Ending {
+    process: Arc<Mutex<Shared>>,
+    among: &'static Endings,
+}
 
-impl Ending {
-    fn new() -> Self {
-        *ENDING.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        Self
+impl Endings {
+    const fn new() -> Self {
+        Self {
+            all: Mutex::new(Vec::new()),
+            fewer: Condvar::new(),
+        }
+    }
+
+    fn all(&self) -> MutexGuard<'_, Vec<Arc<Mutex<Shared>>>> {
+        self.all.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&'static self, process: Arc<Mutex<Shared>>) -> Ending {
+        self.all().push(process.clone());
+        Ending {
+            process,
+            among: self,
+        }
     }
 
     /// Runs `end` on a thread of its own. `None` if there cannot be one.
-    fn begin(end: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
-        let ending = Self::new();
+    fn begin(
+        &'static self,
+        process: Arc<Mutex<Shared>>,
+        end: impl FnOnce() + Send + 'static,
+    ) -> Option<JoinHandle<()>> {
+        let ending = self.add(process);
         std::thread::Builder::new()
             .name("agent-end".into())
             .spawn(move || {
@@ -107,29 +134,64 @@ impl Ending {
             .inspect_err(|error| eprintln!("redshift: could not start a thread: {error}"))
             .ok()
     }
+
+    /// Waits until all have ended, and kills those that have not within `limit`. As a signal may not
+    /// return either, that is waited for no longer than `last`.
+    fn settle(&self, limit: Duration, last: Duration) {
+        let (all, waited) = self
+            .fewer
+            .wait_timeout_while(self.all(), limit, |all| !all.is_empty())
+            .unwrap_or_else(PoisonError::into_inner);
+        if !waited.timed_out() {
+            return;
+        }
+        let left = all.clone();
+        drop(all);
+        let mut untold = left.len();
+        eprintln!("redshift: {untold} processes did not end in time");
+        let (told, hears) = channel();
+        for process in left {
+            let told = told.clone();
+            let thread = std::thread::Builder::new().name("agent-kill".into());
+            let kills = thread.spawn(move || {
+                if let Some(child) = &lock(&process).child {
+                    tell_child(child, Signal::Kill);
+                }
+                let _ = told.send(());
+            });
+            if let Err(error) = kills {
+                eprintln!("redshift: could not start a thread: {error}");
+            }
+        }
+        drop(told);
+        let began = Instant::now();
+        while untold > 0 {
+            let rest = last.saturating_sub(began.elapsed());
+            if hears.recv_timeout(rest).is_err() {
+                eprintln!("redshift: {untold} of them could not be killed");
+                return;
+            }
+            untold -= 1;
+        }
+    }
 }
 
 impl Drop for Ending {
     fn drop(&mut self) {
-        *ENDING.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        ENDED.notify_all();
+        let mut all = self.among.all();
+        let at = all.iter().position(|one| Arc::ptr_eq(one, &self.process));
+        if let Some(at) = at {
+            all.swap_remove(at);
+        }
+        drop(all);
+        self.among.fewer.notify_all();
     }
 }
 
-/// Waits for the processes that are being ended, but not for good: the system may not answer when
-/// one is looked at. Those that are left stay on record for the next launch.
+/// Waits for the processes that are being ended, but not for good: the system may keep who looks at
+/// one waiting. What cannot be killed either is on record for the next launch.
 pub(crate) fn settle() {
-    settle_within(LONGEST_END + SLACK);
-}
-
-fn settle_within(limit: Duration) {
-    let ending = ENDING.lock().unwrap_or_else(PoisonError::into_inner);
-    let (ending, waited) = ENDED
-        .wait_timeout_while(ending, limit, |ending| *ending > 0)
-        .unwrap_or_else(PoisonError::into_inner);
-    if waited.timed_out() {
-        eprintln!("redshift: {ending} processes did not end in time");
-    }
+    ENDINGS.settle(LONGEST_END.max(LONGEST_STOP) + SLACK, LAST_SIGNAL);
 }
 
 /// How a process is ended.
@@ -154,7 +216,7 @@ fn end_child(
     find: impl FnOnce(i32) -> Option<Member> + Send + 'static,
 ) -> Option<JoinHandle<()>> {
     let theirs = shared.clone();
-    let ends = Ending::begin(move || {
+    let ends = ENDINGS.begin(shared.clone(), move || {
         let found = find(pid.cast_signed());
         let is_ended = found.is_some_and(|agent| end_now(&theirs, agent, how, input));
         if !is_ended && let Some(thread) = thread {
@@ -363,7 +425,7 @@ impl Drop for Process {
     }
 }
 
-fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
+fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -468,15 +530,15 @@ fn lines_of(stdout: ChildStdout, pid: u32) -> Box<dyn Iterator<Item = std::io::R
 }
 
 /// Waits until it has ended. Until then it can be told to.
-fn wait(shared: &Mutex<Shared>, pid: u32) -> Option<ExitStatus> {
+fn wait(process: &Arc<Mutex<Shared>>, pid: u32) -> Option<ExitStatus> {
     wait_for_end(pid.cast_signed());
-    let mut shared = lock(shared);
+    let mut shared = lock(process);
     let (kept, programs) = (shared.kept.take(), shared.programs.end());
     if !shared.is_told && !programs.is_empty() {
         shared.left = Some(Left {
             programs,
             _kept: kept,
-            _ending: Ending::new(),
+            _ending: ENDINGS.add(process.clone()),
         });
     }
     let child = shared.child.take();
@@ -643,16 +705,18 @@ mod tests {
         let began = std::time::Instant::now();
         drop(process);
         assert_eq!(all.map(exists), [true; 2], "it is asked first");
-        settle();
+        all_settle();
         assert!(began.elapsed().as_secs() < 15);
         until_gone(all, "one that is let go");
     }
+
+    const LONG: Duration = Duration::from_secs(20);
 
     /// Fails instead of hanging if `what` waits.
     fn is_soon_done(what: impl FnOnce() + Send + 'static) -> bool {
         let thread = std::thread::spawn(what);
         let began = Instant::now();
-        while !thread.is_finished() && began.elapsed() < Duration::from_secs(20) {
+        while !thread.is_finished() && began.elapsed() < LONG {
             std::thread::sleep(Duration::from_millis(10));
         }
         thread.is_finished()
@@ -738,7 +802,7 @@ mod tests {
             assert!(exists(all[0]) && program(all[0]).is_none());
             if is_let_go {
                 drop(process);
-                settle();
+                all_settle();
             } else {
                 process.force_end().unwrap().join().unwrap();
             }
@@ -747,22 +811,39 @@ mod tests {
         }
     }
 
+    /// Without killing those of other tests.
+    fn all_settle() {
+        ENDINGS.settle(Duration::MAX, Duration::ZERO);
+    }
+
     #[test]
-    fn an_end_that_hangs_is_not_awaited_for_good() {
-        let (goes_on, waits) = channel::<()>();
-        let ending = Ending::begin(move || {
-            let _ = waits.recv();
-        });
-        let began = Instant::now();
-        settle_within(Duration::from_millis(100));
-        let took = began.elapsed();
-        assert!(!ending.as_ref().unwrap().is_finished());
-        assert!(
-            took >= Duration::from_millis(100) && took < LONGEST_END,
-            "{took:?}"
-        );
-        drop(goes_on);
-        ending.unwrap().join().unwrap();
+    fn one_whose_end_hangs_is_killed_and_not_awaited_for_good() {
+        static OWN: Endings = Endings::new();
+        const SHORT: Duration = Duration::from_millis(100);
+        for is_signal_late in [false, true] {
+            let (process, child) = process("trap '' TERM; /bin/sleep 60 & echo $!; wait");
+            let [agent, _] = ids(&process, child);
+            let gate = Gate::default();
+            gate.set(true);
+            let looks = gate.clone();
+            let ending = OWN.begin(process.shared.clone(), move || looks.pass());
+            let signals = is_signal_late.then(|| lock(&process.shared));
+            let last = if is_signal_late { SHORT } else { LONG };
+            let began = Instant::now();
+            OWN.settle(SHORT, last);
+            let took = began.elapsed();
+            assert!(took >= SHORT && took < LONG, "{took:?}");
+            assert!(!ending.as_ref().unwrap().is_finished());
+            if let Some(signals) = signals {
+                assert!(exists(agent), "it was told without the lock");
+                drop(signals);
+            }
+            until_gone([agent; 2], "one whose end hangs");
+            gate.set(false);
+            ending.unwrap().join().unwrap();
+            assert!(OWN.all().is_empty());
+            redshift_os::group::tell(child, Signal::Kill);
+        }
     }
 
     #[test]
