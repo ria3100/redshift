@@ -5,13 +5,11 @@
 //! The PATH of the user's login shell: an app opened from the Finder gets only the system's. The
 //! shell runs what the user's profile says, which may never end.
 
-use std::env::{join_paths, split_paths};
-use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use redshift_core::log;
-use redshift_os::shell::{login_shell, usual_folders};
+use redshift_os::shell::{login_shell, with_usual_folders};
 
 use crate::check;
 use crate::work::spawn;
@@ -63,7 +61,7 @@ pub(crate) fn login_path() -> String {
     let path = state.as_ref().and_then(|asked| asked.path.clone());
     path.unwrap_or_else(|| {
         let own = std::env::var("PATH").unwrap_or_default();
-        fallback(&own, &redshift_protocol::place::home())
+        with_usual_folders(&own, &redshift_protocol::place::home())
     })
 }
 
@@ -76,32 +74,11 @@ fn ask() -> Option<String> {
     (!path.is_empty()).then_some(path)
 }
 
-fn fallback(own: &str, home: &std::path::Path) -> String {
-    let mut folders: Vec<PathBuf> = split_paths(own).filter(|dir| dir.is_absolute()).collect();
-    for folder in usual_folders(home) {
-        if !folders.contains(&folder) {
-            folders.push(folder);
-        }
-    }
-    join_paths(folders)
-        .ok()
-        .and_then(|path| path.into_string().ok())
-        .unwrap_or_else(|| own.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use std::process::Command;
 
     use super::*;
-
-    #[test]
-    fn without_the_shell_the_usual_folders_are_searched() {
-        assert_eq!(
-            fallback("/usr/bin:/bin:/opt/homebrew/bin:odd", "/home".as_ref()),
-            "/usr/bin:/bin:/opt/homebrew/bin:/home/.local/bin:/usr/local/bin:/usr/sbin:/sbin"
-        );
-    }
 
     #[test]
     fn a_shell_that_does_not_end_is_ended() {

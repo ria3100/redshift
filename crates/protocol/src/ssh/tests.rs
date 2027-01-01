@@ -37,12 +37,13 @@ impl Trial {
             program,
             keys: KnownHosts::of(folder.0.join("own")),
             patience: Duration::from_secs(30),
+            login: Login::of_app,
         };
         Self { folder, ssh }
     }
 
     fn connect(&self) -> Result<Connected> {
-        self.ssh.connect(&destination())
+        self.ssh.connect(&destination(), &Stop::default()).result
     }
 
     fn fails(&self) -> Failure {
@@ -123,6 +124,52 @@ fn the_end_of_either_side_is_the_end_of_both() {
         assert!(start.elapsed() < Duration::from_secs(10), "it goes on");
         sleep(POLL);
     }
+}
+
+#[test]
+fn whoever_gives_up_does_not_wait() {
+    // What `ssh` started is ended, too.
+    let trial = Trial::new("sleep 60 & echo $! > \"$folder/pid\"; wait");
+    let (stop, pid) = (Stop::default(), trial.folder.0.join("pid"));
+    let stops = stop.clone();
+    let other = std::thread::spawn(move || {
+        let start = Instant::now();
+        loop {
+            let text = fs::read_to_string(&pid).unwrap_or_default();
+            if text.ends_with('\n') {
+                stops.stop();
+                return (Instant::now(), text.trim().parse().unwrap());
+            }
+            assert!(start.elapsed() < PATIENCE, "it does not start");
+            sleep(POLL);
+        }
+    });
+    let tried = trial.ssh.connect(&destination(), &stop);
+    let ended = Instant::now();
+    assert!(matches!(tried.result, Err(Failure::Stopped)));
+    assert_eq!(tried.name.as_deref(), Some("mac.example"));
+    let (stopped, pid) = other.join().unwrap();
+    assert!(ended.duration_since(stopped) < Duration::from_secs(5));
+    while redshift_os::group::exists(pid) {
+        assert!(ended.elapsed() < Duration::from_secs(10), "it goes on");
+        sleep(POLL);
+    }
+    // Nothing is started any more.
+    fs::remove_file(trial.folder.0.join("asked")).unwrap();
+    let again = trial.ssh.connect(&destination(), &stop).result;
+    assert!(matches!(again, Err(Failure::Stopped)));
+    let looked = trial.ssh.look(&destination(), &stop);
+    assert!(matches!(looked, Err(Failure::Stopped)));
+    assert!(!trial.folder.0.join("asked").exists());
+}
+
+#[test]
+fn a_connection_can_be_ended_from_another_thread() {
+    let ready = "printf '%s {\"state\":\"ready\"}\\n' \"$mark\"; exec sleep 60";
+    let (trial, stop) = (Trial::new(ready), Stop::default());
+    let connected = trial.ssh.connect(&destination(), &stop).result.unwrap();
+    stop.stop();
+    assert_eq!((&connected.stream).read(&mut [0]).unwrap(), 0);
 }
 
 #[test]
@@ -238,15 +285,18 @@ fn a_key_is_taken_from_a_file_that_is_gone_then() {
         ))
     };
     let trial = scan(&format!("echo '{line}' > \"$f\""));
-    assert_eq!(trial.ssh.look(&destination()).unwrap(), key());
+    assert_eq!(
+        trial.ssh.look(&destination(), &Stop::default()).unwrap(),
+        key()
+    );
     let file = fs::read_to_string(trial.folder.0.join("file")).unwrap();
     assert!(!Path::new(file.trim()).parent().unwrap().exists());
     assert!(!trial.ssh.keys.has("mac.example").unwrap(), "nobody agreed");
 
     let another = scan(&format!("echo '{}' > \"$f\"", line.replace("mac.", "pc.")));
-    let looked = another.ssh.look(&destination());
+    let looked = another.ssh.look(&destination(), &Stop::default());
     assert!(matches!(looked, Err(Failure::Other(_))));
-    let none = scan("").ssh.look(&destination());
+    let none = scan("").ssh.look(&destination(), &Stop::default());
     assert!(matches!(none, Err(Failure::Refused(Refusal::NotLetIn))));
 }
 

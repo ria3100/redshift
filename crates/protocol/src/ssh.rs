@@ -10,7 +10,7 @@ use std::fs;
 use std::io::{Error, ErrorKind, Read, Result as IoResult};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{Builder, sleep};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,10 @@ use redshift_os::wait::has_input;
 
 use crate::known_hosts::{HostKey, KnownHosts, Trouble, is_known, name_of};
 use crate::opening::{Opened, Standing, new_mark, read};
+
+mod login;
+
+use login::Login;
 
 const SSH: &str = "/usr/bin/ssh";
 /// What `ssh` ends with for a failure of its own.
@@ -119,6 +123,8 @@ pub enum Failure {
     /// What the Redshift there said, which was not [`Standing::Ready`].
     Told(Opened),
     Late,
+    /// [`Stop::stop`] was called.
+    Stopped,
     /// The app's own file of keys, or one of the user's, cannot be used.
     Keys(Trouble),
     Io(Error),
@@ -142,7 +148,7 @@ impl Failure {
         match &self {
             Self::Io(error) => log::could_not(what, error),
             // It was noted where it happened.
-            Self::Keys(_) => {}
+            Self::Keys(_) | Self::Stopped => {}
             Self::Refused(refusal) => log::could_not_for(what, format_args!("{refusal:?}")),
             Self::Other(_) => log::could_not_for(what, "ssh failed"),
             Self::NoRedshift => log::could_not_for(what, "there is no Redshift"),
@@ -156,14 +162,22 @@ impl Failure {
 
 pub type Result<T> = std::result::Result<T, Failure>;
 
-/// A connection with the host of another machine, which has said that it is ready. It ends when this
-/// is dropped.
+/// What became of [`Ssh::connect`].
+#[derive(Debug)]
+pub struct Tried {
+    /// The name of the machine in files of keys, once that is known.
+    pub name: Option<String>,
+    pub result: Result<Connected>,
+}
+
+/// A connection with the host of another machine, which has said that it is ready.
 #[derive(Debug)]
 pub struct Connected {
     /// The host's first envelope comes next. Only `ssh` has the other end.
     pub stream: UnixStream,
     pub opened: Opened,
-    _ssh: Running,
+    /// The connection ends when this is dropped.
+    pub ssh: Running,
 }
 
 /// How `ssh` is run.
@@ -172,6 +186,7 @@ pub struct Ssh {
     program: PathBuf,
     keys: KnownHosts,
     patience: Duration,
+    login: fn() -> Login,
 }
 
 impl Default for Ssh {
@@ -180,24 +195,37 @@ impl Default for Ssh {
             program: SSH.into(),
             keys: KnownHosts::own(),
             patience: PATIENCE,
+            login: Login::of_user,
         }
     }
 }
 
 impl Ssh {
-    /// Connects to the host there. This can take up to a minute.
-    ///
-    /// # Errors
-    ///
-    /// There is no connection, or the host does not let this one in.
-    pub fn connect(&self, to: &Destination) -> Result<Connected> {
-        self.try_to_connect(to)
-            .map_err(|failure| failure.note("connect to another machine"))
+    /// Connects to the host there. This can take up to a minute, so it is not for the main thread.
+    pub fn connect(&self, to: &Destination, stop: &Stop) -> Tried {
+        let until = Instant::now() + self.patience;
+        let settings = self.settings(to, stop, until);
+        let name = settings.as_ref().ok().map(|settings| settings.name.clone());
+        let result = settings
+            .and_then(|settings| self.connect_with(&settings, to, stop, until))
+            .map_err(|failure| {
+                let failure = if stop.is_stopped() {
+                    Failure::Stopped
+                } else {
+                    failure
+                };
+                failure.note("connect to another machine")
+            });
+        Tried { name, result }
     }
 
-    fn try_to_connect(&self, to: &Destination) -> Result<Connected> {
-        let until = Instant::now() + self.patience;
-        let settings = self.settings(to, until)?;
+    fn connect_with(
+        &self,
+        settings: &Settings,
+        to: &Destination,
+        stop: &Stop,
+        until: Instant,
+    ) -> Result<Connected> {
         let mut command = self.command();
         // One file or the other: with both, a key that changed in one could be hidden by the other.
         if self.keys.has(&settings.name)? && !settings.is_known()? {
@@ -209,14 +237,14 @@ impl Ssh {
         command
             .stdin(stdio(other.try_clone()?))
             .stdout(stdio(other));
-        let mut ssh = Running::start(command)?;
+        let mut ssh = Running::start(command, stop)?;
         match opening(&stream, &mark, until)? {
             Line::Said(said) if said == MISSING => Err(Failure::NoRedshift),
             Line::Said(said) => match read(&said) {
                 Ok(opened) if opened.state == Standing::Ready => Ok(Connected {
                     stream,
                     opened,
-                    _ssh: ssh,
+                    ssh,
                 }),
                 Ok(opened) => Err(Failure::Told(opened)),
                 Err(_) => Err(Failure::NoLine),
@@ -235,24 +263,29 @@ impl Ssh {
     }
 
     /// The key of a machine that is not known yet, for the user to compare. It asks for nothing else
-    /// there.
+    /// there. It takes as long as [`Ssh::connect`].
     ///
     /// # Errors
     ///
     /// The machine cannot be reached, or does not show one key.
-    pub fn look(&self, at: &Destination) -> Result<HostKey> {
-        self.try_to_look(at)
-            .map_err(|failure| failure.note("look at the key of a machine"))
+    pub fn look(&self, at: &Destination, stop: &Stop) -> Result<HostKey> {
+        self.try_to_look(at, stop).map_err(|failure| {
+            let failure = if stop.is_stopped() {
+                Failure::Stopped
+            } else {
+                failure
+            };
+            failure.note("look at the key of a machine")
+        })
     }
 
-    fn try_to_look(&self, at: &Destination) -> Result<HostKey> {
+    fn try_to_look(&self, at: &Destination, stop: &Stop) -> Result<HostKey> {
         let until = Instant::now() + self.patience;
-        let settings = self.settings(at, until)?;
+        let settings = self.settings(at, stop, until)?;
         let folder = Scratch::new()?;
         let file = folder.0.join("key");
-        let mut command = Command::new(&self.program);
+        let mut command = self.bare_command();
         command
-            .arg("-T")
             // Before the other, as the first value counts.
             .args(["-o", "StrictHostKeyChecking=accept-new"])
             .args(["-o", "PreferredAuthentications=none"])
@@ -260,7 +293,7 @@ impl Ssh {
             .args(own_keys(&file)?);
         command.args(options()).args(["--", at.as_str(), "true"]);
         command.stdin(Stdio::null()).stdout(Stdio::null());
-        let (_, words) = Running::start(command)?.end(until)?;
+        let (_, words) = Running::start(command, stop)?.end(until)?;
         let text = match fs::read_to_string(&file) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => return Err(why(&words)),
@@ -270,18 +303,25 @@ impl Ssh {
     }
 
     fn command(&self) -> Command {
+        let mut command = self.bare_command();
+        command.args(options());
+        command
+    }
+
+    fn bare_command(&self) -> Command {
         let mut command = Command::new(&self.program);
-        command.arg("-T").args(options());
+        command.arg("-T");
+        (self.login)().give_to(&mut command);
         command
     }
 
     /// What the user's settings say of the machine. It is not connected to.
-    fn settings(&self, of: &Destination, until: Instant) -> Result<Settings> {
+    fn settings(&self, of: &Destination, stop: &Stop, until: Instant) -> Result<Settings> {
         let mut command = self.command();
         command.args(["-G", "--", of.as_str()]);
         let (told, output) = UnixStream::pair()?;
         command.stdin(Stdio::null()).stdout(stdio(output));
-        let mut ssh = Running::start(command)?;
+        let mut ssh = Running::start(command, stop)?;
         let mut text = Vec::new();
         if !read_until(&told, until, |byte| {
             text.push(byte);
@@ -423,18 +463,55 @@ fn read_until(
     }
 }
 
-/// An `ssh`, which ends with this, as does what it started.
+/// Gives up what waits for another machine, from any thread. `ssh` ends at once then.
+#[derive(Debug, Clone, Default)]
+pub struct Stop(Arc<Mutex<Stopping>>);
+
+#[derive(Debug, Default)]
+struct Stopping {
+    is_stopped: bool,
+    /// The group of what runs now. Its leader was not waited for, so the ID is still its own.
+    group: Option<i32>,
+}
+
+impl Stop {
+    pub fn stop(&self) {
+        let mut stopping = self.lock();
+        stopping.is_stopped = true;
+        if let Some(group) = stopping.group {
+            tell_group(group, Signal::Kill);
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.lock().is_stopped
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Stopping> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// An `ssh`. When this is dropped it is ended, as is what it started, and waited for: that is not
+/// for the main thread.
 #[derive(Debug)]
-struct Running {
+pub struct Running {
     child: Child,
+    stop: Stop,
     complaint: Arc<Mutex<Vec<u8>>>,
     reads: std::thread::JoinHandle<()>,
 }
 
 impl Running {
     /// The command has to be dropped for the other side of what it holds to end, so it is taken.
-    fn start(mut command: Command) -> IoResult<Self> {
+    fn start(mut command: Command, stop: &Stop) -> Result<Self> {
+        let mut stopping = stop.lock();
+        if stopping.is_stopped {
+            return Err(Failure::Stopped);
+        }
         let mut child = lead_group(command.stderr(Stdio::piped())).spawn()?;
+        stopping.group = i32::try_from(child.id()).ok();
+        drop(stopping);
         let complaint = Arc::default();
         let from = child.stderr.take();
         let to = Arc::clone(&complaint);
@@ -446,12 +523,13 @@ impl Running {
         match reads {
             Ok(reads) => Ok(Self {
                 child,
+                stop: stop.clone(),
                 complaint,
                 reads,
             }),
             Err(error) => {
-                end(&mut child);
-                Err(error)
+                end(&mut child, stop);
+                Err(error.into())
             }
         }
     }
@@ -459,7 +537,7 @@ impl Running {
     /// Waits for its end, and returns what it complained of.
     fn end(&mut self, until: Instant) -> Result<(ExitStatus, String)> {
         let status = loop {
-            if let Some(status) = self.child.try_wait()? {
+            if let Some(status) = has_ended(&mut self.child, &self.stop)? {
                 break status;
             }
             if Instant::now() >= until {
@@ -481,17 +559,26 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        end(&mut self.child);
+        end(&mut self.child, &self.stop);
     }
 }
 
-fn end(child: &mut Child) {
-    // Once it was waited for, its ID may be that of another group.
-    if let Ok(None) = child.try_wait() {
-        if let Ok(leader) = i32::try_from(child.id()) {
-            tell_group(leader, Signal::Kill);
+/// Once it was waited for, its ID may be that of another group.
+fn has_ended(child: &mut Child, stop: &Stop) -> IoResult<Option<ExitStatus>> {
+    let mut stopping = stop.lock();
+    let status = child.try_wait()?;
+    if status.is_some() {
+        stopping.group = None;
+    }
+    Ok(status)
+}
+
+fn end(child: &mut Child, stop: &Stop) {
+    while let Ok(None) = has_ended(child, stop) {
+        if let Some(group) = stop.lock().group {
+            tell_group(group, Signal::Kill);
         }
-        let _ = child.wait();
+        sleep(Duration::from_millis(1));
     }
 }
 

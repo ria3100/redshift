@@ -4,6 +4,7 @@
 
 //! The user's login shell, and where programs usually are.
 
+use std::env::{join_paths, split_paths};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -71,9 +72,31 @@ pub fn usual_folders(home: &Path) -> impl Iterator<Item = PathBuf> {
     std::iter::once(own_programs(home)).chain(shared)
 }
 
+/// The PATH `own` with the folders that programs are usually in at its end.
+pub fn with_usual_folders(own: &str, home: &Path) -> String {
+    let mut folders: Vec<PathBuf> = split_paths(own).filter(|dir| dir.is_absolute()).collect();
+    for folder in usual_folders(home) {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    join_paths(folders)
+        .ok()
+        .and_then(|path| path.into_string().ok())
+        .unwrap_or_else(|| own.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_usual_folders_are_searched_after_the_others() {
+        assert_eq!(
+            with_usual_folders("/usr/bin:/bin:/opt/homebrew/bin:odd", "/home".as_ref()),
+            "/usr/bin:/bin:/opt/homebrew/bin:/home/.local/bin:/usr/local/bin:/usr/sbin:/sbin"
+        );
+    }
 
     #[test]
     fn a_user_without_a_shell_of_their_own_has_that_of_the_system() {
