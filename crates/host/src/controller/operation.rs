@@ -1198,8 +1198,13 @@ mod tests {
     fn a_port_stays_while_an_agent_was_told_it() {
         let _app = App::new(&[]);
         on(|state| {
-            let port = state.port("a").unwrap();
-            let used = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+            // Another test may be faster to take it.
+            let (port, used) = loop {
+                let port = state.port("a").unwrap();
+                if let Ok(used) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+                    break (port, used);
+                }
+            };
             let (agent, _heard) = caller(idle());
             state.lives.get_mut("a").unwrap().exchange.agent = Some(agent);
             assert_eq!(state.port("a"), Some(port));
