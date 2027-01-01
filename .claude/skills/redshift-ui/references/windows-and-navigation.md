@@ -104,6 +104,8 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
   that would cut worktrees off, with the names of their sessions. Cancel is the default.
 - ⇧⌘[ and ⇧⌘] go to the previous and the next session that the chosen tab shows, from top to bottom and round again
   (`Workspace::beside`), past what is folded.
+- ⌘1 to ⌘9 go to the first nine of the same list, counted from the top with the selected one. They are listed under
+  "Go to Session" in the Session menu, off where there is no session of that number.
 - **Rename…** in the same menus asks for a name in a dialog, with the present one selected. The given name stands
   everywhere before the automatic one, which goes on by itself and comes back when the field is left empty
   (`Session::name`). It is off until something was sent. The branch and the folder keep their names.

@@ -19,6 +19,9 @@ use crate::guard::{Guard, Target};
 use crate::put_away::can_undo;
 use crate::questions::{Asked, Current};
 
+/// As many sessions of the sidebar have a number, at most.
+pub const NUMBERED: u8 = 9;
+
 /// One of the app. Those that macOS answers are not here, nor is that for updates, which only the app
 /// itself knows of.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +51,8 @@ pub enum Command {
     NextWaiting,
     PreviousSession,
     NextSession,
+    /// The one of that number from the top of the sidebar, counted from 1 to [`NUMBERED`].
+    SessionAt(u8),
     Allow,
     Deny,
     GoToWaiting,
@@ -452,6 +457,8 @@ pub struct Around {
     pub others_wait: bool,
     /// It shows another session.
     pub has_beside: bool,
+    /// How many of the sessions that it shows have a number.
+    pub numbered: u8,
 }
 
 /// The approval that the menu answers which is open: the one that waited the longest when it opened.
@@ -501,6 +508,7 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         }
         Command::NextWaiting => seen.around.others_wait,
         Command::PreviousSession | Command::NextSession => seen.around.has_beside,
+        Command::SessionAt(number) => *number <= seen.around.numbered,
         Command::Allow | Command::Deny => seen.answering.target.is_some(),
         Command::GoToWaiting => seen.guard.has_waiting(),
         Command::FindInChat | Command::FindNext | Command::FindPrevious => {
@@ -714,6 +722,7 @@ impl Command {
                 | Self::NextWaiting
                 | Self::PreviousSession
                 | Self::NextSession
+                | Self::SessionAt(_)
                 | Self::GoToWaiting
                 | Self::AttachFiles
                 | Self::ChooseEffort
@@ -845,7 +854,7 @@ impl Command {
             | Self::NewTerminal
             | Self::StopOperations
             | Self::EditCommands => return self.on_runs(selected),
-            // The window does these, or `actions` did.
+            // The window does these, or `actions` or the app did.
             Self::OpenLicenses
             | Self::OpenHelp
             | Self::ReportProblem
@@ -873,6 +882,7 @@ impl Command {
             | Self::UndoPutAway
             | Self::PreviousSession
             | Self::NextSession
+            | Self::SessionAt(_)
             | Self::Allow
             | Self::Deny
             | Self::GoToWaiting
@@ -946,7 +956,7 @@ mod tests {
     use crate::drafts::Drafts;
     use crate::questions::{Inquiry, Questions};
 
-    fn all() -> [Command; 74] {
+    fn all() -> [Command; 83] {
         [
             Command::OpenLicenses,
             Command::OpenHelp,
@@ -973,6 +983,15 @@ mod tests {
             Command::NextWaiting,
             Command::PreviousSession,
             Command::NextSession,
+            Command::SessionAt(1),
+            Command::SessionAt(2),
+            Command::SessionAt(3),
+            Command::SessionAt(4),
+            Command::SessionAt(5),
+            Command::SessionAt(6),
+            Command::SessionAt(7),
+            Command::SessionAt(8),
+            Command::SessionAt(9),
             Command::Allow,
             Command::Deny,
             Command::GoToWaiting,
@@ -1663,6 +1682,14 @@ mod tests {
     }
 
     #[test]
+    fn a_number_can_be_chosen_only_if_a_session_has_it() {
+        let mut trial = Trial::default();
+        trial.around.numbered = 2;
+        let can = |number| trial.item(&Command::SessionAt(number)).is_enabled;
+        assert_eq!([1, 2, 3, NUMBERED].map(can), [true, true, false, false]);
+    }
+
+    #[test]
     fn the_bot_is_that_of_the_session() {
         let mut trial = Trial::with(|it| it.bot = Some(bot()));
         let does = |kind| json!({ "type": kind, "project": "p", "bot": "b" });
@@ -1713,6 +1740,15 @@ mod tests {
             Command::TogglePull,
             Command::ToggleTerminal,
             Command::GoToMessage,
+            Command::SessionAt(1),
+            Command::SessionAt(2),
+            Command::SessionAt(3),
+            Command::SessionAt(4),
+            Command::SessionAt(5),
+            Command::SessionAt(6),
+            Command::SessionAt(7),
+            Command::SessionAt(8),
+            Command::SessionAt(9),
             Command::Allow,
             Command::Deny,
             Command::GoToWaiting,

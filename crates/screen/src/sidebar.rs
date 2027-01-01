@@ -22,7 +22,7 @@ use redshift_protocol::message::{
 
 use crate::clock::Clock;
 use crate::hosts::HostId;
-use crate::menus::Around;
+use crate::menus::{Around, NUMBERED};
 
 pub(crate) struct Sidebar {
     layout: Layout,
@@ -535,19 +535,34 @@ impl Sidebar {
             lists_projects: self.layout.tab == Tab::Projects,
             others_wait: self.waiting() > 0,
             has_beside: self.beside(true).is_some(),
+            numbered: u8::try_from(self.openable(None).len())
+                .unwrap_or(NUMBERED)
+                .min(NUMBERED),
         }
+    }
+
+    /// The session of that number of those that show, counted from 1 at the top.
+    pub(crate) fn at(&self, number: u8) -> Option<String> {
+        let place = usize::from(number).checked_sub(1)?;
+        let shown = self.openable(None);
+        shown.get(place).map(|row| row.id().to_owned())
     }
 
     /// The other sessions that show and can be opened, in their order: those below that one, then those
     /// from the top down to it.
     fn shown_after(&self, session: Option<&str>) -> Vec<Row<'_>> {
-        // One in a closed list still has its place.
+        after(self.openable(session), session)
+    }
+
+    /// The sessions that show and can be opened, from top to bottom, and `session` in its place also
+    /// where its list is closed.
+    fn openable(&self, session: Option<&str>) -> Vec<Row<'_>> {
         let all = self.sections().into_iter().flat_map(|section| {
             let is_open = section.is_open;
             let sessions = section.sessions.into_iter();
             sessions.filter(move |row| row.of.is_front() && (is_open || row.is_at(session)))
         });
-        after(all.collect(), session)
+        all.collect()
     }
 
     fn sections(&self) -> Vec<Section<'_>> {
@@ -1098,6 +1113,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_numbers_go_from_the_top_of_what_shows() {
+        let numbered = |sidebar: &Sidebar| (1..=NUMBERED).map_while(|it| sidebar.at(it)).collect();
+        let mut sidebar = sidebar(entries());
+        let inbox: Vec<String> = numbered(&sidebar);
+        let all = ["urgent", "less", "done", "works", "new", "late", "old"];
+        assert_eq!(inbox, all);
+        assert_eq!(usize::from(sidebar.around().numbered), inbox.len());
+        assert_eq!(sidebar.at(0), None);
+        assert_eq!(sidebar.at(sidebar.around().numbered + 1), None);
+        let mut of = entries();
+        of.selected = Some("old".into());
+        sidebar.came(of);
+        let with_selected: Vec<String> = numbered(&sidebar);
+        assert_eq!(with_selected, inbox, "the selected one has its number too");
+        open(&mut sidebar, SidebarGroup::Sessions, false);
+        let closed: Vec<String> = numbered(&sidebar);
+        assert_eq!(
+            closed,
+            ["urgent", "less", "done", "works"],
+            "not those of a closed list"
+        );
+        show(&mut sidebar, SidebarTab::Projects);
+        let projects: Vec<String> = numbered(&sidebar);
+        assert_eq!(
+            projects,
+            ["less", "late", "works", "new", "done", "old", "urgent"]
+        );
+        for project in ["x", "y"].map(str::to_owned) {
+            act(&mut sidebar, &Action::SetExpanded { project, on: false });
+        }
+        assert_eq!((sidebar.around().numbered, sidebar.at(1)), (0, None));
+    }
+
+    #[test]
     fn the_next_that_waits_goes_by_the_inbox_whatever_shows() {
         let mut sidebar = sidebar(entries());
         open(&mut sidebar, SidebarGroup::NeedsYou, false);
@@ -1272,6 +1321,10 @@ pub(crate) mod tests {
         sidebar.came(of);
         assert_eq!((sidebar.waiting(), sidebar.beside(true)), (0, None));
         assert!(sidebar.snapshot().unwrap().others_wait, "there");
+        assert_eq!(
+            (sidebar.around().numbered, sidebar.at(1).as_deref()),
+            (1, Some("late"))
+        );
     }
 
     #[test]

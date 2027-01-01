@@ -140,7 +140,7 @@ const fn standard(standard: Standard, strokes: &'static [Stroke]) -> Shortcut {
 
 /// Not here on purpose: allowing and denying, as what is asked is to be read before, and the steps
 /// that make work public.
-static TABLE: [Shortcut; 37] = [
+static TABLE: [Shortcut; 46] = [
     command(Command::OpenSettings, &[on(",", COMMAND)]),
     command(Command::QuitAndStop, &[on("q", COMMAND_OPTION)]),
     command(Command::NewSession, &[on("n", COMMAND)]),
@@ -161,6 +161,15 @@ static TABLE: [Shortcut; 37] = [
     // What ⇧[ and ⇧] type: AppKit finds no item by the bracket and Shift.
     command(Command::PreviousSession, &[on("{", COMMAND)]),
     command(Command::NextSession, &[on("}", COMMAND)]),
+    command(Command::SessionAt(1), &[on("1", COMMAND)]),
+    command(Command::SessionAt(2), &[on("2", COMMAND)]),
+    command(Command::SessionAt(3), &[on("3", COMMAND)]),
+    command(Command::SessionAt(4), &[on("4", COMMAND)]),
+    command(Command::SessionAt(5), &[on("5", COMMAND)]),
+    command(Command::SessionAt(6), &[on("6", COMMAND)]),
+    command(Command::SessionAt(7), &[on("7", COMMAND)]),
+    command(Command::SessionAt(8), &[on("8", COMMAND)]),
+    command(Command::SessionAt(9), &[on("9", COMMAND)]),
     command(Command::Stop, &[on(".", COMMAND)]),
     command(Command::SendNextQueued, &[on(RETURN, COMMAND_SHIFT)]),
     command(Command::ChooseEffort, &[on("e", COMMAND_SHIFT)]),
@@ -472,6 +481,15 @@ mod tests {
 
     fn key(typed: &str) -> Key {
         match typed {
+            "1" => Key::Digit1,
+            "2" => Key::Digit2,
+            "3" => Key::Digit3,
+            "4" => Key::Digit4,
+            "5" => Key::Digit5,
+            "6" => Key::Digit6,
+            "7" => Key::Digit7,
+            "8" => Key::Digit8,
+            "9" => Key::Digit9,
             "a" => Key::A,
             "c" => Key::C,
             "d" => Key::D,

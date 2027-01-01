@@ -14,7 +14,7 @@ use objc2_app_kit::{NSApplication, NSMenu, NSMenuDelegate, NSMenuItem};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString, ns_string};
 use redshift_i18n::tr;
 use redshift_protocol::contract::{SnoozeUntil, Step};
-use redshift_screen::menus::{Command, List, Row};
+use redshift_screen::menus::{Command, List, NUMBERED, Row};
 
 use crate::app::APP_NAME;
 use crate::cocoa::menu_item;
@@ -27,8 +27,8 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
-/// What the items are for, by the action that each sends. Without those of a [`List`], which have
-/// theirs with them.
+/// What the items are for, by the action that each sends. Without those of a [`List`] and those of
+/// [`Entry::Command`], which have theirs with them.
 fn commands() -> [(Sel, Command); 73] {
     [
         (sel!(openSettings:), Command::OpenSettings),
@@ -257,6 +257,8 @@ enum Entry {
     Item(String, Sel),
     /// Not seen, and there only for its keys: what it does is shown elsewhere.
     Keys(String, Sel),
+    /// Of a command that is told apart by a value, which the item keeps.
+    Command(String, Command),
     Line,
     Menu(String, Vec<Self>),
     /// Filled each time it opens.
@@ -319,16 +321,22 @@ fn fill(mtm: MainThreadMarker, menu: &NSMenu, list: List) {
                 NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(&title), mtm)
             }
             Row::Line => NSMenuItem::separatorItem(mtm),
-            Row::Item(title, command) => {
-                let item = menu_item(mtm, &title, Some(sel!(chooseListed:)), "");
-                // SAFETY: The item keeps the object, which is taken for one of its class when it is
-                // chosen.
-                unsafe { item.setRepresentedObject(Some(&Listed::new(mtm, command))) };
-                item
-            }
+            Row::Item(title, command) => command_item(mtm, &title, command),
         };
         menu.addItem(&item);
     }
+}
+
+/// An item that keeps its command, with the keys of that.
+fn command_item(mtm: MainThreadMarker, title: &str, command: Command) -> Retained<NSMenuItem> {
+    let item = menu_item(mtm, title, Some(sel!(chooseListed:)), "");
+    if let [stroke, ..] = shortcuts::strokes(&Does::Command(command.clone())) {
+        item.setKeyEquivalent(&NSString::from_str(stroke.key));
+        item.setKeyEquivalentModifierMask(stroke.held);
+    }
+    // SAFETY: The item keeps the object, which is taken for one of its class when it is chosen.
+    unsafe { item.setRepresentedObject(Some(&Listed::new(mtm, command))) };
+    item
 }
 
 pub(crate) fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
@@ -356,6 +364,9 @@ fn menu(mtm: MainThreadMarker, title: &str, entries: Vec<Entry>) -> Retained<NSM
         match entry {
             Entry::Item(title, action) => add(mtm, &menu, &title, action, 1),
             Entry::Keys(title, action) => add(mtm, &menu, &title, action, 0),
+            Entry::Command(title, command) => {
+                menu.addItem(&command_item(mtm, &title, command));
+            }
             Entry::Line => menu.addItem(&NSMenuItem::separatorItem(mtm)),
             Entry::Menu(title, entries) => {
                 hold(&title, &self::menu(mtm, &title, entries));
@@ -507,6 +518,7 @@ fn session_entries() -> Entry {
             item(tr!("menu-next-waiting"), sel!(nextWaiting:)),
             item(tr!("menu-previous-session"), sel!(previousSession:)),
             item(tr!("menu-next-session"), sel!(nextSession:)),
+            Entry::Menu(tr!("menu-select-session"), numbered_entries()),
             Entry::Line,
             item(tr!("approval-allow"), sel!(allowApproval:)),
             item(tr!("approval-deny"), sel!(denyApproval:)),
@@ -576,6 +588,14 @@ fn session_entries() -> Entry {
     )
 }
 
+fn numbered_entries() -> Vec<Entry> {
+    let entry = |number| {
+        let title = tr!("menu-session-at", number = number);
+        Entry::Command(title, Command::SessionAt(number))
+    };
+    (1..=NUMBERED).map(entry).collect()
+}
+
 fn item(title: String, action: Sel) -> Entry {
     Entry::Item(title, action)
 }
@@ -601,10 +621,11 @@ mod tests {
         }
     }
 
-    fn actions(entries: Vec<Entry>) -> Vec<Sel> {
+    fn done(entries: Vec<Entry>) -> Vec<Does> {
         let of = |entry| match entry {
-            Entry::Item(_, action) | Entry::Keys(_, action) => vec![action],
-            Entry::Menu(_, entries) => actions(entries),
+            Entry::Item(_, action) | Entry::Keys(_, action) => does(action).into_iter().collect(),
+            Entry::Command(_, command) => vec![Does::Command(command)],
+            Entry::Menu(_, entries) => done(entries),
             Entry::Line | Entry::List(..) => Vec::new(),
         };
         entries.into_iter().flat_map(of).collect()
@@ -612,10 +633,9 @@ mod tests {
 
     #[test]
     fn every_shortcut_of_a_menu_is_in_the_menu_bar_once() {
-        let mut actions = actions(bar());
+        let mut done = done(bar());
         // It is there while the host is shared.
-        actions.push(sel!(quitAndStop:));
-        let done: Vec<_> = actions.into_iter().filter_map(does).collect();
+        done.extend(does(sel!(quitAndStop:)));
         for of_menu in shortcuts::of_menus() {
             let count = done.iter().filter(|it| *it == of_menu).count();
             assert_eq!(count, 1, "{of_menu:?}");

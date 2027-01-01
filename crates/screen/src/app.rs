@@ -841,6 +841,11 @@ impl App {
 
     /// What the user did by choosing `command`. It is told as [`Event::Did`].
     pub fn chosen(&mut self, command: &Command) -> Vec<Action> {
+        if let Command::SessionAt(number) = command {
+            let session = self.sidebar.at(*number);
+            let select = session.map(|session| Action::SelectSession { session });
+            return select.into_iter().collect();
+        }
         command.actions(self.own.menus(), &mut self.answering)
     }
 
@@ -1938,6 +1943,11 @@ mod tests {
         let to = |session: &str| [format!("SelectSession {{ session: {session:?} }}")];
         assert_eq!(act(Action::NextWaiting), to("less"));
         assert_eq!(act(Action::SelectBeside { forward: false }), to("urgent"));
+        let second = trial.app.chosen(&Command::SessionAt(2));
+        let session = "less".into();
+        assert_eq!(second, [Action::SelectSession { session }]);
+        assert_eq!(trial.app.chosen(&Command::SessionAt(menus::NUMBERED)), []);
+        let mut act = |action| about_lists(&trial.app.on(did(action), trial.now));
         let (project, on) = ("x".into(), true);
         let opens = act(Action::SetInactiveExpanded { project, on });
         assert_eq!(
