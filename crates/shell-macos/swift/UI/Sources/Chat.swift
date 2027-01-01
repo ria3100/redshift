@@ -1526,9 +1526,9 @@ private struct Composer: View {
                 } else {
                     if !snapshot.queue.isEmpty { queue }
                     if snapshot.comments > 0 { comments }
-                    QuoteList(quotes: snapshot.quotes) { rust.send(.removeQuote(session: session.id, quote: $0.id)) }
                 }
                 if snapshot.redo?.undoes != true {
+                    QuoteList(quotes: snapshot.quotes) { rust.send(.removeQuote(session: session.id, quote: $0.id)) }
                     if !snapshot.attachments.isEmpty {
                         AttachmentList(files: snapshot.attachments, session: session.id, show: snapshot.canShowFiles ? {
                             rust.send(.showAttachment(session: session.id, path: $0.path))
@@ -1695,7 +1695,7 @@ private struct Composer: View {
 
     /// There is nothing to send.
     private var isBlank: Bool {
-        (model.snapshot.comments == 0 && model.snapshot.quotes.isEmpty || model.snapshot.redo != nil) && model.snapshot.attachments.isEmpty && model.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (model.snapshot.comments == 0 || model.snapshot.redo != nil) && model.snapshot.quotes.isEmpty && model.snapshot.attachments.isEmpty && model.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// The comments on the changes that go with the message.
