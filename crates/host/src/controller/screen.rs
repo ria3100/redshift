@@ -1016,6 +1016,10 @@ mod tests {
         };
         app.state.follow_errands();
         assert_eq!(shown(&app), ["e2", "e1"]);
+        let menus = app.state.menus(app.screen(ONE));
+        let listed = menus.selected.unwrap().errands.into_iter();
+        let listed: Vec<_> = listed.map(|errand| errand.id).collect();
+        assert_eq!(listed, ["e2", "e1"], "the last one first");
         let talks = |app: &App| {
             let talks = &app.state.lives["a"].errands.talks;
             let mut talks: Vec<_> = talks.keys().cloned().collect();

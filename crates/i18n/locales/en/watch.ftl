@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 watch-menu = Watch Pull Request
+watch-decline-menu = Do Not Watch Pull Request
 watch-title = Watch #{ $number }
 watch-help = Looks at the pull request every 2 minutes while Redshift runs. When checks fail, conflicts appear or someone who can write to the repository leaves review comments, the agent fixes it and commits.
 watch-auto-push = Push Fixes Automatically

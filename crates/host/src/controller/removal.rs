@@ -1065,7 +1065,9 @@ mod tests {
                 let screen = state.screens.get(AT).unwrap();
                 let project = &state.sidebar(screen).projects[0];
                 let sessions: Vec<_> = project.sessions.iter().map(|it| it.can_delete).collect();
-                let selected = state.menus(screen).selected.unwrap().can_delete;
+                let menus = state.menus(screen);
+                assert_eq!(menus.projects[0].can_be_removed, project.can_remove);
+                let selected = menus.selected.unwrap().can_delete;
                 (
                     sessions,
                     selected,

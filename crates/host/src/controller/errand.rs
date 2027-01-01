@@ -1278,7 +1278,7 @@ impl Live {
     }
 
     /// The last one in the conversation that `errand` is in: a worker goes on in its own.
-    fn last_of<'a>(&'a self, errand: &'a Errand) -> &'a Errand {
+    pub(super) fn last_of<'a>(&'a self, errand: &'a Errand) -> &'a Errand {
         let mut errands = self.exchange.timeline.errands().rev();
         let last = errands.find(|other| other.talk() == errand.talk());
         last.unwrap_or(errand)

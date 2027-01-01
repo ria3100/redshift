@@ -22,6 +22,7 @@ use crate::leftovers;
 use crate::operation::Stopping;
 use crate::rewind::{self, Around, Files, Job, Outcome, Plan};
 use redshift_protocol::contract::Action;
+use redshift_protocol::message::RedoKind;
 
 /// What the user is about to do instead of sending a new message.
 pub(crate) struct Redo {
@@ -117,6 +118,17 @@ impl State {
     fn redo_mut(&mut self, session: &str) -> Option<&mut Redo> {
         let redo = self.lives.get_mut(session)?.redo.as_mut();
         redo.filter(|redo| !redo.runs)
+    }
+
+    pub(super) fn redo_to_leave(&self, session: &str) -> Option<RedoKind> {
+        let redo = self.lives.get(session)?.redo.as_ref();
+        redo.filter(|redo| !redo.runs).map(|redo| {
+            if matches!(redo.purpose, Purpose::Undo) {
+                RedoKind::Undo
+            } else {
+                RedoKind::Message
+            }
+        })
     }
 
     pub(super) fn is_rewinding(&self, session: &str) -> bool {

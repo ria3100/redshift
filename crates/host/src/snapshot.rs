@@ -752,19 +752,12 @@ fn header(
         publish: None,
         watch: None,
         watched_pull: None,
-        offers_watch: can_watch(live).filter(|pull| session.offers_watch(*pull)),
+        offers_watch: offered_watch(session, live),
         archived: session.archived,
         archive_stops: false,
         worktree_note: worktree_note(session, live),
         snoozed_until: session.snoozed_until.map(seconds),
-        merged: live
-            .filter(|live| session.can_be_archived(live.activity()))
-            .filter(|live| live.publish.has_no_open_pull())
-            .and_then(|live| {
-                let pull = live.publish.pull.as_ref();
-                let merged = pull.filter(|pull| pull.state == publish::PullState::Merged);
-                session.merged(merged.map(|pull| pull.number))
-            }),
+        merged: merged_pull(session, live),
         operations: Vec::new(),
         cannot_run: None,
         stops: Vec::new(),
@@ -773,6 +766,21 @@ fn header(
         limit: None,
         is_lost: session.is_lost(),
     })
+}
+
+/// The pull request that the chat offers to watch.
+pub(crate) fn offered_watch(session: &Session, live: Option<&Live>) -> Option<u32> {
+    can_watch(live).filter(|pull| session.offers_watch(*pull))
+}
+
+/// The pull request that was merged, so that the session can be archived.
+pub(crate) fn merged_pull(session: &Session, live: Option<&Live>) -> Option<u32> {
+    let live = live
+        .filter(|live| session.can_be_archived(live.activity()))
+        .filter(|live| live.publish.has_no_open_pull())?;
+    let pull = live.publish.pull.as_ref();
+    let merged = pull.filter(|pull| pull.state == publish::PullState::Merged);
+    session.merged(merged.map(|pull| pull.number))
 }
 
 /// The choices below the message field, which the menu bar has too.

@@ -485,6 +485,26 @@ define_class!(
             choose(self.mtm(), item);
         }
 
+        #[unsafe(method(declineResume:))]
+        fn decline_resume(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
+        #[unsafe(method(leaveRedo:))]
+        fn leave_redo(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
+        #[unsafe(method(declineWatch:))]
+        fn decline_watch(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
+        #[unsafe(method(keepInList:))]
+        fn keep_in_list(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
         #[unsafe(method(editCommands:))]
         fn edit_commands(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);

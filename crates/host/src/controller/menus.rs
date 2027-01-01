@@ -5,21 +5,47 @@
 //! What the menus can do for what a screen shows.
 
 use redshift_core::queue::QueueState;
+use redshift_core::text::visible;
 use redshift_core::watch::Watch;
 use redshift_core::workspace::{Activity, Session};
 
+use super::looking::Group;
 use super::screen::Screen;
-use super::{State, now};
-use crate::snapshot::{activity_of, can_resume_watch, setup};
-use redshift_protocol::contract::{LimitState, SidebarPlace};
-use redshift_protocol::message::{Menus, Operation, Selected};
+use super::{Live, State, now};
+use crate::snapshot::{
+    self, activity_of, can_resume_watch, merged_pull, offered_watch, setup, with_tilde,
+};
+use redshift_protocol::contract::{ErrandItem, SidebarPlace};
+use redshift_protocol::message::{Menus, Named, ProjectOption, Selected};
+
+/// The last one of each bot and worker.
+fn errands(live: &Live) -> Vec<Named> {
+    let errands = live.exchange.timeline.errands();
+    let last = errands.filter(|errand| live.last_of(errand).id == errand.id);
+    let mut last: Vec<Named> = last
+        .map(|errand| {
+            let ErrandItem { id, name, .. } = snapshot::errand(errand);
+            Named { id, name }
+        })
+        .collect();
+    last.reverse();
+    last
+}
 
 impl State {
     pub(super) fn menus(&self, screen: &Screen) -> Menus {
         Menus {
             work: self.work(),
             is_shared: crate::sharing::is_on(),
-            has_projects: !self.workspace.projects.is_empty(),
+            projects: (self.workspace.projects.iter())
+                .map(|project| ProjectOption {
+                    id: project.id.clone(),
+                    name: visible(&project.name).into_owned(),
+                    path: visible(&with_tilde(&project.path)).into_owned(),
+                    can_be_removed: self.can_remove(&project.id)
+                        && !self.looking.is_told(&Group::Project(project.id.clone())),
+                })
+                .collect(),
             shows_schedules: screen.place == SidebarPlace::Schedules,
             others_wait: self.next_waiting(screen.id).is_some(),
             has_beside: self.beside(screen.id, true).is_some(),
@@ -42,33 +68,39 @@ impl State {
         let queue = session.queue_state(now());
         let is_repository = (self.workspace.project(&session.project))
             .is_some_and(|project| self.branches.contains_key(&project.path));
+        // The chat says that instead.
+        let is_aside = session.archived || session.snoozed_until.is_some();
+        let merged = merged_pull(session, live).filter(|_| !is_aside);
         Selected {
             session: id.to_owned(),
             project: session.project.clone(),
             can_find: live.is_some_and(|live| !live.exchange.timeline.is_empty()),
             is_working: activity != Activity::Idle,
-            is_stopping: live.is_some_and(super::Live::is_stopping),
-            can_force_stop: live.is_some_and(super::Live::can_force_stop),
+            is_stopping: live.is_some_and(Live::is_stopping),
+            can_force_stop: live.is_some_and(Live::can_force_stop),
             has_queue_on_hold: matches!(queue, QueueState::OnHold | QueueState::AtLimit),
             queue_awaits_reset: queue == QueueState::AtLimit,
-            is_booked: (limit.as_ref())
-                .is_some_and(|item| item.can_cancel && item.state == LimitState::Booked),
+            can_decline_resume: limit.as_ref().is_some_and(|item| item.can_cancel),
             limit_offer: limit.as_ref().and_then(|item| item.offer.clone()),
             can_try: limit.is_some_and(|item| item.can_try),
             can_continue: self.can_continue(id),
             worker: self.last_worker(id),
-            asks_to_go_on: live.is_some_and(super::Live::asks_to_go_on),
+            asks_to_go_on: live.is_some_and(Live::asks_to_go_on),
             is_lost: session.is_lost(),
             can_undo: self.can_undo(id),
+            redo: self.redo_to_leave(id),
             operations: operations
                 .into_iter()
-                .map(|item| Operation {
+                .map(|item| Named {
                     id: item.id,
                     name: item.name,
                 })
                 .collect(),
             can_run: obstacle.is_none(),
             runs: self.active_runs(id),
+            runs_again: self.runs_again(id),
+            runs_to_quote: self.runs_to_quote(id),
+            errands: live.map_or_else(Vec::new, errands),
             can_delete: self.can_delete(id),
             can_mark_unread: session.can_be_marked_unread(activity),
             is_archived: session.archived,
@@ -80,10 +112,12 @@ impl State {
             is_snoozed: session.snoozed_until.is_some(),
             can_snooze: session.can_be_snoozed(activity),
             is_watched: watch.is_some(),
+            offers_watch: !is_aside && merged.is_none() && offered_watch(session, live).is_some(),
             can_watch: live.is_some_and(|live| live.publish.watch().is_some()),
             pushes_itself: watch.is_some_and(|watch| watch.auto_push),
             can_resume_watch: watch.is_some_and(|watch| can_resume_watch(watch, live)),
             can_retry_watch: watch.is_some_and(Watch::can_retry),
+            merged,
             has_pull: live.is_some_and(|live| live.publish.pull.is_some()),
             steps: (self.steps(session).1.into_iter())
                 .filter_map(|item| item.obstacle.is_none().then_some(item.step))

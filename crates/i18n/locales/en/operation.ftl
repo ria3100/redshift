@@ -20,6 +20,7 @@ operation-again = Run Again
 operation-open = Open { $address }
 operation-open-help = Open in the browser
 operation-quote-button = Quote in Message
+operation-quote-menu = Quote Output in Message
 operation-quote-help = Puts the end of the output into the message without sending it
 operation-state-runs = Running
 operation-state-lingers = Ended, but what it started still runs

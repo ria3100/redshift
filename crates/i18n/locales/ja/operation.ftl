@@ -20,6 +20,7 @@ operation-again = 再実行
 operation-open = { $address } を開く
 operation-open-help = ブラウザで開く
 operation-quote-button = 入力欄に引用
+operation-quote-menu = 出力を入力欄に引用
 operation-quote-help = 出力の末尾を入力欄に入れる（送信はしない）
 operation-state-runs = 実行中
 operation-state-lingers = 終了。起動したプロセスが動作中

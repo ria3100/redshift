@@ -167,7 +167,7 @@ redshift_shape::contract! {
             work: Work,
             /// The host goes on without the window.
             is_shared: bool,
-            has_projects: bool,
+            projects: Vec<ProjectOption>,
             shows_schedules: bool,
             /// Another session than the selected one waits for the user.
             others_wait: bool,
@@ -190,8 +190,8 @@ redshift_shape::contract! {
             has_queue_on_hold: bool,
             /// It goes on only after the usage limit is reset.
             queue_awaits_reset: bool,
-            /// It goes on by itself after the usage limit, unless the user says that it is not to.
-            is_booked: bool,
+            /// It goes on by itself after the usage limit or asks whether to, and the user can say no.
+            can_decline_resume: bool,
             /// How it can go on after the usage limit.
             limit_offer: Option<LimitOffer>,
             /// The agent can try to go on before the usage limit is reset.
@@ -205,11 +205,19 @@ redshift_shape::contract! {
             is_lost: bool,
             /// The last time it started over can be undone.
             can_undo: bool,
+            /// What is about to start over, which the user can leave.
+            redo: Option<RedoKind>,
             /// Those of its project.
-            operations: Vec<Operation>,
+            operations: Vec<Named>,
             can_run: bool,
             /// The runs that can be stopped.
             runs: Vec<String>,
+            /// Those that can run again, the last one first.
+            runs_again: Vec<Named>,
+            /// Those whose output can go into the message, the last one first.
+            runs_to_quote: Vec<Named>,
+            /// What bots and workers were asked, the last one first.
+            errands: Vec<Named>,
             /// Neither is it being deleted, nor does it start over just now.
             can_delete: bool,
             can_mark_unread: bool,
@@ -226,11 +234,15 @@ redshift_shape::contract! {
             can_snooze: bool,
             is_watched: bool,
             can_watch: bool,
+            /// The chat asks whether to watch its pull request.
+            offers_watch: bool,
             pushes_itself: bool,
             can_resume_watch: bool,
             can_retry_watch: bool,
             /// Its branch has a pull request, open or not.
             has_pull: bool,
+            /// Its pull request that was merged, for which the chat offers to archive it.
+            merged: Option<u32>,
             /// What can be done about its branch now.
             steps: Vec<Step>,
             setup: Option<Setup>,
@@ -267,9 +279,17 @@ redshift_shape::contract! {
         }
 
         #[derive(Eq)]
-        struct Operation {
+        struct Named {
             id: String,
             name: String,
+        }
+
+        struct ProjectOption {
+            id: String,
+            name: String,
+            path: String,
+            /// Neither is it going already, nor are its worktrees being looked at for that.
+            can_be_removed: bool,
         }
     }
 
@@ -729,6 +749,12 @@ redshift_shape::contract! {
     }
 
     names {
+        /// What is started over: the conversation from a message on, or the last time that was done.
+        enum RedoKind {
+            Message,
+            Undo,
+        }
+
         /// Why the program does not get what the user typed or pasted.
         enum Loss {
             /// It has not read what came before.

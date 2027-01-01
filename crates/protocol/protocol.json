@@ -1403,9 +1403,9 @@
     "Menus": {
       "fields": {
         "hasBeside": "bool",
-        "hasProjects": "bool",
         "isShared": "bool",
         "othersWait": "bool",
+        "projects": "[ProjectOption]",
         "selected": "Selected?",
         "showsSchedules": "bool",
         "work": "Work"
@@ -1440,6 +1440,12 @@
         "modifiers": "Modifiers"
       }
     },
+    "Named": {
+      "fields": {
+        "id": "text",
+        "name": "text"
+      }
+    },
     "Notification": {
       "fields": {
         "hasSound": "bool",
@@ -1464,12 +1470,6 @@
         "done": "bool",
         "failures": "bool",
         "sound": "bool"
-      }
-    },
-    "Operation": {
-      "fields": {
-        "id": "text",
-        "name": "text"
       }
     },
     "OperationDraft": {
@@ -1579,6 +1579,14 @@
         "name": "text",
         "path": "text",
         "sessions": "[SessionItem]"
+      }
+    },
+    "ProjectOption": {
+      "fields": {
+        "canBeRemoved": "bool",
+        "id": "text",
+        "name": "text",
+        "path": "text"
       }
     },
     "PublishItem": {
@@ -1701,6 +1709,9 @@
         "state": "RedoState",
         "undoes": "bool"
       }
+    },
+    "RedoKind": {
+      "names": ["message", "undo"]
     },
     "RedoState": {
       "oneOf": {
@@ -1937,6 +1948,7 @@
         "asksToGoOn": "bool",
         "canArchive": "bool",
         "canContinue": "bool",
+        "canDeclineResume": "bool",
         "canDelete": "bool",
         "canFind": "bool",
         "canForceStop": "bool",
@@ -1950,22 +1962,27 @@
         "canTry": "bool",
         "canUndo": "bool",
         "canWatch": "bool",
+        "errands": "[Named]",
         "hasFolder": "bool",
         "hasPull": "bool",
         "hasQueueOnHold": "bool",
         "isArchived": "bool",
-        "isBooked": "bool",
         "isLost": "bool",
         "isSnoozed": "bool",
         "isStopping": "bool",
         "isWatched": "bool",
         "isWorking": "bool",
         "limitOffer": "LimitOffer?",
-        "operations": "[Operation]",
+        "merged": "u32?",
+        "offersWatch": "bool",
+        "operations": "[Named]",
         "project": "text",
         "pushesItself": "bool",
         "queueAwaitsReset": "bool",
+        "redo": "RedoKind?",
         "runs": "[text]",
+        "runsAgain": "[Named]",
+        "runsToQuote": "[Named]",
         "session": "text",
         "setup": "Setup?",
         "steps": "[Step]",

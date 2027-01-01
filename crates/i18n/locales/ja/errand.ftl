@@ -20,6 +20,7 @@ errand-owed-tooltip = 次に送るメッセージと一緒にエージェント�
 errand-show = { $bot } の作業を表示
 errand-close = 閉じる
 errand-choose = 依頼を選択
+errand-show-menu = 依頼を表示
 errand-choice = { $bot }、{ $time }
 errand-state-running = 作業中 { $time }
 errand-state-done = 完了 · { $time }

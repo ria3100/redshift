@@ -29,7 +29,7 @@ thread_local! {
 
 /// What the items are for, by the action that each sends. Without those of a [`List`], which have
 /// theirs with them.
-fn commands() -> [(Sel, Command); 56] {
+fn commands() -> [(Sel, Command); 60] {
     [
         (sel!(openSettings:), Command::OpenSettings),
         (sel!(quitAndStop:), Command::QuitAndStop),
@@ -99,6 +99,10 @@ fn commands() -> [(Sel, Command); 56] {
         (sel!(newTerminal:), Command::NewTerminal),
         (sel!(stopOperations:), Command::StopOperations),
         (sel!(editCommands:), Command::EditCommands),
+        (sel!(declineResume:), Command::DeclineResume),
+        (sel!(leaveRedo:), Command::LeaveRedo),
+        (sel!(declineWatch:), Command::DeclineWatch),
+        (sel!(keepInList:), Command::KeepInList),
     ]
 }
 
@@ -319,6 +323,7 @@ fn bar() -> Vec<Entry> {
                 item(tr!("menu-new-session"), sel!(newSession:)),
                 item(tr!("menu-new-session-in-folder"), sel!(newSessionInFolder:)),
                 item(tr!("menu-add-project"), sel!(addProject:)),
+                Entry::List(tr!("menu-remove-project"), List::Projects),
                 item(tr!("schedules-menu-new"), sel!(newSchedule:)),
                 Entry::Line,
                 item(tr!("menu-close-window"), sel!(performClose:)),
@@ -359,6 +364,8 @@ fn bar() -> Vec<Entry> {
             vec![
                 item(tr!("operation-run"), sel!(runFirstOperation:)),
                 Entry::List(tr!("operation-all"), List::Operations),
+                Entry::List(tr!("operation-again"), List::RunsAgain),
+                Entry::List(tr!("operation-quote-menu"), List::RunsToQuote),
                 item(tr!("operation-stop-all"), sel!(stopOperations:)),
                 Entry::Line,
                 item(tr!("terminal-new"), sel!(newTerminal:)),
@@ -412,13 +419,16 @@ fn session_entries() -> Entry {
             item(tr!("menu-stop"), sel!(stopSession:)),
             item(tr!("delegation-stop-menu"), sel!(stopWorker:)),
             item(tr!("delegation-continue-menu"), sel!(continueRequest:)),
+            Entry::List(tr!("errand-show-menu"), List::Errands),
             item(tr!("menu-resume-queue"), sel!(resumeQueue:)),
             item(tr!("chat-continue"), sel!(continueCutOff:)),
             item(tr!("limit-book"), sel!(resumeAfterLimit:)),
             item(tr!("limit-try-now"), sel!(tryAtLimit:)),
+            item(tr!("limit-cancel"), sel!(declineResume:)),
             item(tr!("lost-renew"), sel!(renewConversation:)),
             item(tr!("attach-choose"), sel!(attachFiles:)),
             item(tr!("rewind-undo-menu"), sel!(undoStartingOver:)),
+            item(tr!("rewind-leave-menu"), sel!(leaveRedo:)),
             Entry::Line,
             Entry::List(tr!("agent-title"), List::Agents),
             Entry::List(tr!("model-title"), List::Models),
@@ -434,6 +444,7 @@ fn session_entries() -> Entry {
             item(tr!("publish-conflicts"), sel!(resolveConflicts:)),
             item(tr!("publish-open"), sel!(openPullRequest:)),
             item(tr!("watch-menu"), sel!(watchPullRequest:)),
+            item(tr!("watch-decline-menu"), sel!(declineWatch:)),
             item(tr!("watch-resume-menu"), sel!(resumeWatch:)),
             item(tr!("watch-retry-menu"), sel!(retryWatch:)),
             item(tr!("watch-auto-push"), sel!(pushAutomatically:)),
@@ -441,6 +452,7 @@ fn session_entries() -> Entry {
             item(tr!("menu-rename-session"), sel!(renameSession:)),
             item(tr!("attention-mark-unread"), sel!(markUnread:)),
             item(tr!("attention-archive"), sel!(archiveSession:)),
+            item(tr!("attention-keep-menu"), sel!(keepInList:)),
             Entry::Menu(
                 tr!("attention-snooze"),
                 vec![

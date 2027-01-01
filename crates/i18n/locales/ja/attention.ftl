@@ -19,6 +19,7 @@ attention-archived-note = 片付け済み。メッセージを送ると元に戻
 attention-merged = #{ $number } はマージ済み
 attention-merged-archive = 片付ける
 attention-merged-keep = 一覧に残す
+attention-keep-menu = 一覧に残す
 attention-snooze = スヌーズ
 attention-snooze-hour = 1時間後まで
 attention-snooze-tomorrow = 明日の 9:00 まで

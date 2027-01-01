@@ -19,6 +19,7 @@ attention-archived-note = Archived. A message brings it back.
 attention-merged = #{ $number } is merged.
 attention-merged-archive = Archive
 attention-merged-keep = Keep in the list
+attention-keep-menu = Keep in List
 attention-snooze = Snooze
 attention-snooze-hour = For 1 Hour
 attention-snooze-tomorrow = Until Tomorrow at 9:00

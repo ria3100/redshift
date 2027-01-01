@@ -774,6 +774,7 @@ mod tests {
     use super::super::testing::{open, take, with_sessions};
     use super::super::{STATE, close_screen, lost, open_screen, shown};
     use super::*;
+    use redshift_protocol::message::RedoKind;
 
     const AT: ScreenId = ScreenId::WINDOW;
 
@@ -1197,6 +1198,13 @@ mod tests {
                 let again = drafts.again.as_ref().unwrap();
                 again.said.revision().to_owned()
             });
+            let can_leave = || {
+                on(|state| {
+                    let screen = state.screens.get(AT).unwrap();
+                    state.menus(screen).selected.unwrap().redo
+                })
+            };
+            assert_eq!(can_leave(), Some(RedoKind::Message));
             on(|state| {
                 state.write(AT, "a", writing, &revision("2", &[&last]));
                 if is_replaced {
@@ -1206,6 +1214,7 @@ mod tests {
                     state.perform(AT, Action::CancelRedo { session });
                 }
             });
+            assert_eq!(can_leave(), None);
             let expected = if is_replaced { "own" } else { "own\n\nnew" };
             assert_eq!(text(), expected);
             save();

@@ -27,7 +27,7 @@ use redshift_protocol::contract::{
     CommandSheet, OperationDraft, OperationItem, OperationKind, OperationMark, OperationMarkState,
     RunItem, RunState,
 };
-use redshift_protocol::message::{Question, ToScreen};
+use redshift_protocol::message::{Named, Question, ToScreen};
 
 /// The last run of an operation in a session.
 pub(crate) struct Entry {
@@ -187,6 +187,22 @@ impl State {
     pub(super) fn active_runs(&self, session: &str) -> Vec<String> {
         let active = (self.operations.of(session)).filter(|entry| entry.run.is_active());
         active.map(|entry| entry.id.clone()).collect()
+    }
+
+    pub(super) fn runs_again(&self, session: &str) -> Vec<Named> {
+        if self.cannot_run(session).is_some() {
+            return Vec::new();
+        }
+        let runs = self.operations.of(session);
+        named(runs.filter(|entry| !entry.is_cleanup))
+    }
+
+    pub(super) fn runs_to_quote(&self, session: &str) -> Vec<Named> {
+        let runs = self.operations.of(session);
+        named(runs.filter(|entry| {
+            let outcome = entry.run.state().course.outcome();
+            entry.can_quote(outcome)
+        }))
     }
 
     pub(super) fn perform_operation(&mut self, at: ScreenId, action: Action) {
@@ -741,6 +757,16 @@ impl State {
     }
 }
 
+/// The last one first.
+fn named<'a>(runs: impl DoubleEndedIterator<Item = &'a Entry>) -> Vec<Named> {
+    runs.rev()
+        .map(|entry| Named {
+            id: entry.id.clone(),
+            name: visible(&entry.operation.name).into_owned(),
+        })
+        .collect()
+}
+
 /// Changes nothing if it fails, and says why.
 fn save_commands(
     project: &mut Project,
@@ -1125,6 +1151,19 @@ mod tests {
         }
         assert!(quoted("echo two; exit 3").ends_with("\n\n> two"));
         assert_eq!(quoted("echo three"), "", "it went well");
+
+        let selected = on(|state| {
+            let screen = state.screens.get(AT).unwrap();
+            state.menus(screen).selected.unwrap()
+        });
+        let of_menu = |runs: Vec<Named>| runs.into_iter().map(|run| run.id).collect::<Vec<_>>();
+        let shown = |is_listed: fn(&RunItem) -> bool| {
+            let mut shown: Vec<_> = runs().filter(is_listed).map(|run| run.id).collect();
+            shown.reverse();
+            shown
+        };
+        assert_eq!(of_menu(selected.runs_to_quote), shown(|run| run.can_quote));
+        assert_eq!(of_menu(selected.runs_again), shown(|run| run.can_run_again));
     }
 
     #[test]

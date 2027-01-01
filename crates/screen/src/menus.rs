@@ -11,7 +11,7 @@ use redshift_protocol::contract::{
     Action, AgentMode, Decision, DelegationChoice, LimitOffer, SessionPlace, SidebarPlace,
     SnoozeUntil, Step,
 };
-use redshift_protocol::message::{Menus, Selected, Setup};
+use redshift_protocol::message::{Menus, Named, ProjectOption, RedoKind, Selected, Setup};
 
 use crate::guard::{Guard, Target};
 
@@ -45,8 +45,8 @@ pub enum Command {
     ContinueRequest,
     ResumeQueue,
     ContinueCutOff,
-    /// Or does not after all.
     ResumeAfterLimit,
+    DeclineResume,
     TryAtLimit,
     RenewConversation,
     AttachFiles,
@@ -74,6 +74,15 @@ pub enum Command {
     EditCommands,
     /// How the session works.
     Choose(Choice),
+    LeaveRedo,
+    DeclineWatch,
+    /// Although its pull request was merged.
+    KeepInList,
+    /// One of a [`List`], by its ID.
+    RemoveProject(String),
+    RunAgain(String),
+    QuoteRun(String),
+    ShowErrand(String),
 }
 
 /// One of a [`List`]. The IDs are those of the host.
@@ -92,7 +101,7 @@ pub enum Choice {
     ProjectFolder,
 }
 
-/// A menu whose items depend on the selected session.
+/// A menu whose items depend on what there is now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum List {
     Operations,
@@ -102,29 +111,72 @@ pub enum List {
     Modes,
     Delegation,
     Places,
+    Projects,
+    RunsAgain,
+    RunsToQuote,
+    Errands,
 }
 
 /// The items of `list` now, by their titles.
 pub fn listed(list: List, menus: &Menus) -> Vec<(String, Command)> {
+    if list == List::Projects {
+        return projects(menus);
+    }
     let Some(selected) = &menus.selected else {
         return Vec::new();
     };
-    if list == List::Operations {
-        let operations = selected.operations.iter();
-        return operations
-            .map(|it| (it.name.clone(), Command::RunOperation(it.id.clone())))
-            .collect();
+    match list {
+        List::Operations => named(&selected.operations, Command::RunOperation),
+        List::RunsAgain => named(&selected.runs_again, Command::RunAgain),
+        List::RunsToQuote => named(&selected.runs_to_quote, Command::QuoteRun),
+        List::Errands => named(&selected.errands, Command::ShowErrand),
+        list => {
+            let choices = selected.setup.as_ref().map(|setup| choices(list, setup));
+            let choices = choices.unwrap_or_default().into_iter();
+            choices
+                .map(|(title, choice)| (title, Command::Choose(choice)))
+                .collect()
+        }
     }
-    let choices = selected.setup.as_ref().map(|setup| choices(list, setup));
-    let choices = choices.unwrap_or_default().into_iter();
-    choices
-        .map(|(title, choice)| (title, Command::Choose(choice)))
+}
+
+/// Two of the same name have their folders with them, as nothing may be asked before one goes.
+fn projects(menus: &Menus) -> Vec<(String, Command)> {
+    let title = |project: &ProjectOption| {
+        let name = project.name.clone();
+        let same = menus.projects.iter().filter(|other| other.name == name);
+        if same.count() > 1 {
+            tr!("menu-project-at", name = name, path = project.path.clone())
+        } else {
+            tr!("menu-project", name = name)
+        }
+    };
+    let projects = menus.projects.iter();
+    projects
+        .map(|project| (title(project), Command::RemoveProject(project.id.clone())))
+        .collect()
+}
+
+/// Those after the first one of the same name have a number.
+fn named(all: &[Named], command: fn(String) -> Command) -> Vec<(String, Command)> {
+    let title = |place: usize| {
+        let name = &all[place].name;
+        let before = all[..place].iter().filter(|other| other.name == *name);
+        match before.count() {
+            0 => name.clone(),
+            count => tr!("menu-numbered", name = name.clone(), number = count + 1),
+        }
+    };
+    let all = all.iter().enumerate();
+    all.map(|(place, it)| (title(place), command(it.id.clone())))
         .collect()
 }
 
 fn choices(list: List, setup: &Setup) -> Vec<(String, Choice)> {
     match list {
-        List::Operations => Vec::new(),
+        List::Operations | List::Projects | List::RunsAgain | List::RunsToQuote | List::Errands => {
+            Vec::new()
+        }
         List::Agents => (setup.agents.iter())
             .map(|agent| (agent.name.clone(), Choice::Agent(agent.id.clone())))
             .collect(),
@@ -301,7 +353,7 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         | Command::ToggleChanges
         | Command::ToggleTerminal => true,
         Command::NewSession | Command::NewSessionInFolder | Command::NewSchedule => {
-            menus.has_projects
+            !menus.projects.is_empty()
         }
         Command::ShowSessions => return Item::enabled(true).marked(!menus.shows_schedules),
         Command::ShowSchedules => return Item::enabled(true).marked(menus.shows_schedules),
@@ -324,9 +376,21 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         }
         Command::ContinueCutOff => selected.can_continue,
         Command::ResumeAfterLimit => {
-            let can_choose = selected.is_booked || selected.limit_offer.is_some();
-            return Item::enabled(can_choose).titled(limit_title(selected));
+            return Item::enabled(selected.limit_offer.is_some()).titled(limit_title(selected));
         }
+        Command::DeclineResume => selected.can_decline_resume,
+        Command::LeaveRedo => {
+            return Item::enabled(selected.redo.is_some()).titled(redo_title(selected));
+        }
+        Command::DeclineWatch => selected.offers_watch,
+        Command::KeepInList => selected.merged.is_some(),
+        Command::RemoveProject(id) => {
+            let mut projects = menus.projects.iter();
+            projects.any(|it| it.id == *id && it.can_be_removed)
+        }
+        Command::RunAgain(id) => has(&selected.runs_again, id),
+        Command::QuoteRun(id) => has(&selected.runs_to_quote, id),
+        Command::ShowErrand(id) => has(&selected.errands, id),
         Command::TryAtLimit => selected.can_try,
         Command::RenewConversation => selected.is_lost,
         Command::AttachFiles | Command::EditCommands => menus.selected.is_some(),
@@ -367,6 +431,17 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
     Item::enabled(is_enabled)
 }
 
+fn has(all: &[Named], id: &str) -> bool {
+    all.iter().any(|it| it.id == id)
+}
+
+fn redo_title(selected: &Selected) -> String {
+    match selected.redo {
+        Some(RedoKind::Undo) => tr!("rewind-undo-leave-menu"),
+        Some(RedoKind::Message) | None => tr!("rewind-leave-menu"),
+    }
+}
+
 fn stop_title(selected: &Selected) -> String {
     if selected.can_force_stop {
         tr!("chat-force-stop")
@@ -385,7 +460,6 @@ fn queue_title(selected: &Selected) -> String {
 
 fn limit_title(selected: &Selected) -> String {
     match selected.limit_offer {
-        _ if selected.is_booked => tr!("limit-cancel"),
         Some(LimitOffer::Now) => tr!("limit-resume"),
         Some(LimitOffer::Again) => tr!("limit-try"),
         Some(LimitOffer::AfterReset) | None => tr!("limit-book"),
@@ -436,6 +510,10 @@ impl Command {
                 | Self::NewTerminal
                 | Self::EditCommands
                 | Self::Choose(Choice::StartBranch)
+                | Self::RemoveProject(_)
+                | Self::RunAgain(_)
+                | Self::QuoteRun(_)
+                | Self::ShowErrand(_)
         )
     }
 
@@ -450,6 +528,9 @@ impl Command {
                 in_folder: *self == Self::NewSessionInFolder,
             },
             Self::AddProject => Action::AddProject,
+            Self::RemoveProject(project) => Action::RemoveProject {
+                project: project.clone(),
+            },
             Self::NewSchedule => Action::EditSchedule { schedule: None },
             Self::ShowSessions => Action::ShowPlace {
                 place: SidebarPlace::Sessions,
@@ -485,8 +566,20 @@ impl Command {
             Self::ContinueRequest => Action::ContinueRequest { session },
             Self::ResumeQueue => Action::ResumeQueue { session },
             Self::ContinueCutOff => Action::ContinueCutOff { session },
-            Self::ResumeAfterLimit if selected.is_booked => Action::CancelResume { session },
             Self::ResumeAfterLimit => Action::ResumeAfterLimit { session },
+            Self::DeclineResume => Action::CancelResume { session },
+            Self::LeaveRedo => Action::CancelRedo { session },
+            Self::DeclineWatch => Action::DeclineWatch { session },
+            Self::KeepInList => {
+                let Some(pull) = selected.merged else {
+                    return Vec::new();
+                };
+                Action::KeepSession { session, pull }
+            }
+            Self::ShowErrand(errand) => Action::ShowErrand {
+                session,
+                errand: errand.clone(),
+            },
             Self::TryAtLimit => Action::TryAtLimit { session },
             Self::RenewConversation => Action::RenewConversation { session },
             Self::AttachFiles => Action::ChooseFiles { session },
@@ -520,6 +613,45 @@ impl Command {
             Self::CopyFolder => Action::CopyFolder { session },
             Self::Reveal => Action::RevealSession { session },
             Self::Delete => Action::DeleteSession { session },
+            Self::Choose(choice) => choice.action(session),
+            Self::RunFirstOperation
+            | Self::RunOperation(_)
+            | Self::RunAgain(_)
+            | Self::QuoteRun(_)
+            | Self::NewTerminal
+            | Self::StopOperations
+            | Self::EditCommands => return self.on_runs(selected),
+            // The window does these, or `actions` did.
+            Self::OpenLicenses
+            | Self::OpenSettings
+            | Self::QuitAndStop
+            | Self::NewSession
+            | Self::NewSessionInFolder
+            | Self::AddProject
+            | Self::RemoveProject(_)
+            | Self::NewSchedule
+            | Self::FindInChat
+            | Self::FindNext
+            | Self::FindPrevious
+            | Self::ToggleSidebar
+            | Self::ShowSessions
+            | Self::ShowSchedules
+            | Self::ToggleChanges
+            | Self::ToggleTerminal
+            | Self::NextWaiting
+            | Self::PreviousSession
+            | Self::NextSession
+            | Self::Allow
+            | Self::Deny
+            | Self::GoToWaiting => return Vec::new(),
+        };
+        vec![action]
+    }
+
+    /// What runs in the session.
+    fn on_runs(&self, selected: &Selected) -> Vec<Action> {
+        let session = selected.session.clone();
+        let action = match self {
             Self::RunFirstOperation => {
                 let Some(first) = selected.operations.first() else {
                     return Vec::new();
@@ -542,29 +674,15 @@ impl Command {
             Self::EditCommands => Action::EditCommands {
                 project: selected.project.clone(),
             },
-            Self::Choose(choice) => choice.action(session),
-            // The window does these, or `actions` did.
-            Self::OpenLicenses
-            | Self::OpenSettings
-            | Self::QuitAndStop
-            | Self::NewSession
-            | Self::NewSessionInFolder
-            | Self::AddProject
-            | Self::NewSchedule
-            | Self::FindInChat
-            | Self::FindNext
-            | Self::FindPrevious
-            | Self::ToggleSidebar
-            | Self::ShowSessions
-            | Self::ShowSchedules
-            | Self::ToggleChanges
-            | Self::ToggleTerminal
-            | Self::NextWaiting
-            | Self::PreviousSession
-            | Self::NextSession
-            | Self::Allow
-            | Self::Deny
-            | Self::GoToWaiting => return Vec::new(),
+            Self::RunAgain(run) => Action::RunAgain {
+                session,
+                run: run.clone(),
+            },
+            Self::QuoteRun(run) => Action::QuoteRun {
+                session,
+                run: run.clone(),
+            },
+            _ => return Vec::new(),
         };
         vec![action]
     }
@@ -575,12 +693,12 @@ mod tests {
     use std::time::Duration;
 
     use redshift_protocol::contract::{ApprovalKey, EffortItem, ModelItem};
-    use redshift_protocol::message::{AgentOption, Operation};
+    use redshift_protocol::message::AgentOption;
     use serde_json::json;
 
     use super::*;
 
-    fn all() -> [Command; 57] {
+    fn all() -> [Command; 61] {
         [
             Command::OpenLicenses,
             Command::OpenSettings,
@@ -639,6 +757,10 @@ mod tests {
             Command::NewTerminal,
             Command::StopOperations,
             Command::EditCommands,
+            Command::DeclineResume,
+            Command::LeaveRedo,
+            Command::DeclineWatch,
+            Command::KeepInList,
         ]
     }
 
@@ -740,7 +862,7 @@ mod tests {
             it.is_watched = true;
             it.is_archived = true;
         });
-        trial.menus.has_projects = true;
+        trial.menus.projects = projects();
         trial.is_closed = true;
         for command in &all() {
             let expected = Item::enabled(*command == Command::OpenLicenses);
@@ -772,7 +894,7 @@ mod tests {
         let cases: [Case; 5] = [
             (|_| {}, &[]),
             (
-                |it| it.has_projects = true,
+                |it| it.projects = projects(),
                 &[
                     Command::NewSession,
                     Command::NewSessionInFolder,
@@ -796,7 +918,7 @@ mod tests {
     #[test]
     fn each_thing_that_the_session_can_do_enables_its_commands() {
         type Case = (fn(&mut Selected), &'static [Command]);
-        let cases: [Case; 38] = [
+        let cases: [Case; 42] = [
             (|_| {}, &[]),
             (
                 |it| it.can_find = true,
@@ -814,7 +936,14 @@ mod tests {
             ),
             (|it| it.can_force_stop = true, &[]),
             (|it| it.has_queue_on_hold = true, &[Command::ResumeQueue]),
-            (|it| it.is_booked = true, &[Command::ResumeAfterLimit]),
+            (|it| it.can_decline_resume = true, &[Command::DeclineResume]),
+            (
+                |it| it.redo = Some(RedoKind::Message),
+                &[Command::LeaveRedo],
+            ),
+            (|it| it.redo = Some(RedoKind::Undo), &[Command::LeaveRedo]),
+            (|it| it.offers_watch = true, &[Command::DeclineWatch]),
+            (|it| it.merged = Some(3), &[Command::KeepInList]),
             (
                 |it| it.limit_offer = Some(LimitOffer::AfterReset),
                 &[Command::ResumeAfterLimit],
@@ -884,9 +1013,20 @@ mod tests {
         }
     }
 
-    fn operations() -> Vec<Operation> {
+    fn projects() -> Vec<ProjectOption> {
+        ["one", "two"]
+            .map(|id| ProjectOption {
+                id: id.into(),
+                name: id.into(),
+                path: format!("~/{id}"),
+                can_be_removed: true,
+            })
+            .into()
+    }
+
+    fn operations() -> Vec<Named> {
         ["Test", "Build"]
-            .map(|name| Operation {
+            .map(|name| Named {
                 id: name.to_lowercase(),
                 name: name.into(),
             })
@@ -926,7 +1066,7 @@ mod tests {
     fn titles_say_what_the_command_does_now() {
         type Case = (fn(&mut Selected), Command, String);
         let run = tr!("operation-run-named", name = "Test");
-        let cases: [Case; 14] = [
+        let cases: [Case; 15] = [
             (|_| {}, Command::Stop, tr!("menu-stop")),
             (
                 |it| it.can_force_stop = true,
@@ -955,10 +1095,11 @@ mod tests {
                 Command::ResumeAfterLimit,
                 tr!("limit-try"),
             ),
+            (|_| {}, Command::LeaveRedo, tr!("rewind-leave-menu")),
             (
-                |it| (it.is_booked, it.limit_offer) = (true, Some(LimitOffer::Now)),
-                Command::ResumeAfterLimit,
-                tr!("limit-cancel"),
+                |it| it.redo = Some(RedoKind::Undo),
+                Command::LeaveRedo,
+                tr!("rewind-undo-leave-menu"),
             ),
             (|_| {}, Command::Archive, tr!("attention-archive")),
             (
@@ -990,6 +1131,7 @@ mod tests {
             Command::ResumeAfterLimit,
             Command::Archive,
             Command::RunFirstOperation,
+            Command::LeaveRedo,
         ];
         assert_eq!(titled, expected);
     }
@@ -1059,9 +1201,9 @@ mod tests {
                 json!({ "type": "resumeAfterLimit" }),
             ),
             (
-                |it| it.is_booked = true,
-                Command::ResumeAfterLimit,
-                json!({ "type": "cancelResume" }),
+                |it| it.merged = Some(3),
+                Command::KeepInList,
+                json!({ "type": "keepSession", "pull": 3 }),
             ),
             (
                 |_| {},
@@ -1129,6 +1271,7 @@ mod tests {
             it.operations = operations();
             it.runs = vec!["1".into()];
             it.worker = Some("e".into());
+            it.merged = Some(3);
         });
         let mut silent = Vec::new();
         let mut done = Vec::new();
@@ -1380,6 +1523,50 @@ mod tests {
         for (list, at, expected) in cases {
             assert_eq!(done(list, at), expected);
         }
+    }
+
+    #[test]
+    fn those_of_the_same_name_are_told_apart() {
+        let mut trial = Trial::with(|it| {
+            it.session = "s".into();
+            let run = |id: &str, name: &str| Named {
+                id: id.into(),
+                name: name.into(),
+            };
+            it.runs_again = vec![run("3", "Test"), run("2", "Build"), run("1", "Test")];
+        });
+        let titles = |trial: &Trial, list| -> Vec<String> {
+            let listed = listed(list, &trial.menus).into_iter();
+            listed.map(|(title, _)| title).collect()
+        };
+        assert_eq!(
+            titles(&trial, List::RunsAgain),
+            ["Test", "Build", "Test (2)"]
+        );
+        let (_, last) = listed(List::RunsAgain, &trial.menus).pop().unwrap();
+        let again = json!({ "type": "runAgain", "session": "s", "run": "1" });
+        assert_eq!(acts(&last, &trial.menus), [again]);
+
+        trial.menus.projects = projects();
+        assert_eq!(titles(&trial, List::Projects), ["one…", "two…"]);
+        trial.menus.projects[1].name = "one".into();
+        assert_eq!(
+            titles(&trial, List::Projects),
+            ["one (~/one)…", "one (~/two)…"]
+        );
+        trial.menus.selected = None;
+        let (_, last) = listed(List::Projects, &trial.menus).pop().unwrap();
+        let removes = json!({ "type": "removeProject", "project": "two" });
+        assert_eq!(
+            acts(&last, &trial.menus),
+            [removes],
+            "without a session too"
+        );
+        assert!(trial.item(&last).is_enabled);
+        trial.menus.projects[1].can_be_removed = false;
+        assert!(!trial.item(&last).is_enabled, "it is going");
+        trial.menus.projects.pop();
+        assert!(!trial.item(&last).is_enabled, "it is gone");
     }
 
     #[test]

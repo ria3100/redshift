@@ -396,7 +396,10 @@ mod tests {
         state.lives.get_mut("a").unwrap().publish.pull = Some(pull(""));
         let offered = |state: &State| {
             let screen = state.screens.get(ScreenId::WINDOW).unwrap();
-            state.chat(screen).session.unwrap().offers_watch
+            let offered = state.chat(screen).session.unwrap().offers_watch;
+            let selected = state.menus(screen).selected.unwrap();
+            assert_eq!(selected.offers_watch, offered.is_some());
+            offered
         };
         assert_eq!(offered(&state), Some(12), "whoever made it");
         let session = "a".to_owned();
@@ -926,6 +929,20 @@ mod tests {
         desk.switch("main");
         desk.read(&both);
         assert_eq!(desk.suggests(), None, "nor about the first again");
+    }
+
+    #[test]
+    fn the_menu_offers_to_keep_a_session_while_the_chat_does() {
+        let mut desk = Desk::new();
+        desk.read(&Hub::new(&[(12, "work", "MERGED")]));
+        let offered = |desk: &Desk| {
+            let screen = desk.state.screens.get(ScreenId::WINDOW).unwrap();
+            desk.state.menus(screen).selected.unwrap().merged
+        };
+        assert_eq!(offered(&desk), desk.suggests());
+        assert_eq!(offered(&desk), Some(12));
+        desk.session().snoozed_until = Some(crate::controller::now() + 60);
+        assert_eq!(offered(&desk), None, "the chat says that it is snoozed");
     }
 
     #[test]

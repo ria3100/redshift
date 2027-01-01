@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 watch-menu = PR を見守る
+watch-decline-menu = PR を見守らない
 watch-title = #{ $number } を見守る
 watch-help = Redshift の起動中、約2分ごとに PR を確認します。チェックの失敗、競合、リポジトリに書き込める人のレビューコメントがあれば、エージェントが修正してコミットします。
 watch-auto-push = 修正を自動でプッシュ

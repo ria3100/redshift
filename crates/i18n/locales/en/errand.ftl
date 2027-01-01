@@ -24,6 +24,7 @@ errand-owed-tooltip = The agent gets it with your next message
 errand-show = Show What { $bot } Did
 errand-close = Close
 errand-choose = Choose Request
+errand-show-menu = Show Request
 errand-choice = { $bot }, { $time }
 errand-state-running = Working for { $time }
 errand-state-done = Done in { $time }

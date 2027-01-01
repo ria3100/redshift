@@ -109,7 +109,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Project headers** are 28pt, body text in the secondary color with a chevron after the name; a click collapses. The
   number of sessions shows only while collapsed. Full path as the tooltip.
   A small spinner after the chevron, "Checking worktrees", stands there while the question about removing the project takes
-  longer than usual; Remove Project… is off meanwhile. A schedule whose sessions are to be deleted shows the same after its
+  longer than usual; Remove Project… and the project in File > Remove Project are off meanwhile. A schedule whose sessions are to be deleted shows the same after its
   bot's name and in its editor.
 - **Session rows** have two lines: the project's monogram, the title (14pt) and a dot for the state; then its word, the branch, the
   age and, at the right, the bot or the agent that works in it. Claude Code is the usual one and is not named, nor in the
